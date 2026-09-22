@@ -46,6 +46,15 @@
 <script>
 // Progressive enhancement: post JSON so the error message can be shown in
 // place. Without JavaScript the form still posts and the API replies.
+// Where to land after signing in. The server puts the page you asked for
+// in ?next=; anything that is not a plain in-app path is ignored, so this
+// cannot be turned into an open redirect by a crafted link.
+function nextTarget() {
+  const raw = new URLSearchParams(window.location.search).get('next') || '';
+  if (!raw.startsWith('/') || raw.startsWith('//')) return 'index.html';
+  return raw;
+}
+
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('msg');
@@ -59,7 +68,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         password: document.getElementById('password').value,
       }),
     });
-    if (res.ok) { window.location.href = 'index.html'; return; }
+    if (res.ok) { window.location.href = nextTarget(); return; }
     const body = await res.json().catch(() => null);
     msg.textContent = (body && body.error && body.error.message) || 'Sign in failed.';
   } catch (err) {

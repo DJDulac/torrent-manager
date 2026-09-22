@@ -53,7 +53,8 @@ web/
   css/
     viz.css               chart palette and marks — see § Data visualisation
   js/
-    main.js               entry point: wiring, routing, lifecycle
+    main.js               entry point: wiring, lifecycle, applying a route
+    router.js             URLs, history, link interception
     content.js            content groups: who holds a release, who is missing it
     upload.js             per-tracker upload rules, and preparing one upload
     overview.js           the homepage: tiles, distributions, throughput
@@ -153,9 +154,7 @@ retry loop. What the client does own:
 
 ## Interaction rules
 
-- **The URL is the state.** Filters, sort, selected torrent and open view all live in the
-  query string, so a view is linkable, bookmarkable and survives reload. `filters.js`
-  owns the mapping in both directions via `history.replaceState`.
+- **The URL is the state**, split by what each half means — see § Routing below.
 - **Selection is explicit.** Checkbox per row, shift-click ranges, a select-all that says
   *"all 412 matching"* versus *"the 50 loaded"* and never quietly means the other one.
 - **Destructive actions name their blast radius.** The delete dialog states the count,
@@ -179,6 +178,49 @@ fails rather than appearing to work.
 
 The `.torrent` download is a real `<a download>` rather than a click handler, so the
 browser handles the attachment itself.
+
+## Routing
+
+Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>` — and Back
+and Forward work the way a reader expects.
+
+**The path is the page; the query is what you are looking at within it.** That split is
+the whole design:
+
+| | Example | History |
+| --- | --- | --- |
+| Path | `/torrents`, `/content/9f2c…` | pushed — this is navigation |
+| Query | `?risk=breached&sort=-size&open=1:3f2a…` | replaced — this is not |
+
+Pushing a filter change would make Back step backwards through someone's keystrokes
+instead of returning them to the page they came from. `router.js` owns the path;
+`filters.js` owns the query and knows nothing about paths.
+
+**One function applies a route.** `applyRoute` in `main.js` is reached identically by a
+nav click, a deep link, Back and Forward, so there is one description of what a URL means
+rather than one per entry point. Everything that changes what is on screen goes through
+the router first and reacts to the result — nothing updates the view and the URL
+separately, which is the arrangement that lets the two drift apart.
+
+**The base URL comes from `import.meta.url`.** `router.js` resolves its own module URL to
+find the application root, so a reverse proxy serving the app under a subpath needs no
+configuration here and nothing has to be templated into the HTML — which matters, because
+these files are served byte-for-byte as committed. The API base is resolved the same way:
+document-relative would break the moment a page has a path of its own, since
+`/content/<key>` would ask for `/content/api/v1/…`.
+
+**Nav entries are real links.** The router intercepts ordinary clicks, so middle-click,
+ctrl-click and "copy link address" all behave, and the status bar shows where a link
+goes. Their `href` is set at startup because only the router knows the base.
+
+**The server serves the shell from an allowlist, not a catch-all.** `appRoutes` in
+`internal/api/api.go` lists the pages; anything else is a 404. A catch-all would make a
+typo render a working-looking page and return a mistyped asset as HTML with a 200, which
+is a confusing way to find out a deploy is broken. A test keeps that list and
+`router.js`'s in step.
+
+An unauthenticated deep link redirects to the login page carrying `?next=`, so signing in
+returns you to the page you asked for.
 
 ## Why the Content view is not in the torrent table
 

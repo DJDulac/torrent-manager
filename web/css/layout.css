@@ -130,3 +130,37 @@ dl.kv dd { margin: 0; word-break: break-word; }
   .summary { display: none; }
   .topbar { gap: var(--sp-2); }
 }
+
+/* Nav entries are links so they behave like links, but they read as the
+   buttons they replaced. */
+.topbar nav a {
+  display: inline-block;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: var(--fs-md);
+  text-decoration: none;
+  cursor: pointer;
+}
+.topbar nav a:hover { background: var(--bg-hover); text-decoration: none; }
+.topbar nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* A filter with no control of its own still has to be visible and
+   clearable, or the list just looks short for no reason. */
+.chip-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 100px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.chip-filter[hidden] { display: none !important; }
+.chip-filter .label { font-variant-numeric: tabular-nums; }
+.chip-filter button { padding: 0 4px; color: inherit; }

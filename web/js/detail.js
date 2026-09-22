@@ -165,7 +165,11 @@ function splitKey(key) {
   return [key.slice(0, i), key.slice(i + 1)];
 }
 
-/** Wire the close affordances once. */
-export function bind() {
-  on($('#drawer-close'), 'click', close);
+/** Wire the close affordances once.
+ *
+ *  The caller supplies onClose so closing can update the URL: the drawer
+ *  is part of the address, and closing it has to leave the address in a
+ *  state that does not reopen it. */
+export function bind(handlers = {}) {
+  on($('#drawer-close'), 'click', handlers.onClose || close);
 }

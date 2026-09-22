@@ -1,16 +1,23 @@
-// The URL is the state. Filters, sort, view and the open torrent all live
-// in the query string, so a view is linkable, bookmarkable and survives a
-// reload.
+// The URL is the state, split by what each half means: the path is the
+// page (router.js owns it), the query is what you are looking at within
+// that page — filters, sort, the open torrent.
+//
+// The split is what makes history usable. Moving between pages is
+// navigation and belongs in history; adjusting a filter is not, and
+// pushing it would make Back step backwards through someone's typing.
 
 import { $, on } from './dom.js';
 import { store } from './store.js';
 
-const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'view', 'open', 'content_key'];
+const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'open', 'content_key'];
 const FLAGS = ['unregistered', 'cross_seed', 'stale'];
 
-/** Read the current filter out of the URL. */
-export function fromURL() {
-  const params = new URLSearchParams(window.location.search);
+/** Read the filter out of a query string. */
+export function fromQuery(query) {
+  const params = query instanceof URLSearchParams
+    ? query
+    : new URLSearchParams(query || window.location.search);
+
   const filter = {};
   for (const field of FIELDS) {
     const value = params.get(field);
@@ -20,12 +27,12 @@ export function fromURL() {
     if (params.get(flag) === 'true') filter[flag] = true;
   }
   if (!filter.sort) filter.sort = '-added_on';
-  if (!filter.view) filter.view = 'torrents';
   return filter;
 }
 
-/** Write a filter back to the URL without adding a history entry. */
-export function toURL(filter) {
+/** Render a filter as a query string. The path is not this module's
+ *  business — the router owns it. */
+export function toQuery(filter) {
   const params = new URLSearchParams();
   for (const field of FIELDS) {
     if (filter[field]) params.set(field, filter[field]);
@@ -33,9 +40,7 @@ export function toURL(filter) {
   for (const flag of FLAGS) {
     if (filter[flag]) params.set(flag, 'true');
   }
-  const query = params.toString();
-  const next = window.location.pathname + (query ? `?${query}` : '');
-  window.history.replaceState(null, '', next);
+  return params;
 }
 
 /** Bind the filter bar to the store. onChange runs after every edit. */

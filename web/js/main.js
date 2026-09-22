@@ -5,7 +5,8 @@ import { $, $$, el, fill, on, setText } from './dom.js';
 import { api } from './api.js';
 import { store } from './store.js';
 import { stream } from './stream.js';
-import { fromURL, toURL, bindFilterBar, populateOptions } from './filters.js';
+import { fromQuery, toQuery, bindFilterBar, populateOptions } from './filters.js';
+import * as router from './router.js';
 import { TorrentTable, bindSorting, renderSortState } from './table.js';
 import * as actions from './actions.js';
 import * as detail from './detail.js';
@@ -36,11 +37,16 @@ async function init() {
 
   renderFilterBar = bindFilterBar((filter) => applyFilter(filter));
   bindSorting((field) => toggleSort(field));
-  detail.bind();
+  detail.bind({ onClose: closeDetail });
   search.bind();
   settings.bind(() => refreshReference());
   overview.bind({ onFilter: (patch) => jumpToTorrents(patch) });
-  content.bind({ onShowInTable: (patch) => jumpToTorrents(patch) });
+  content.bind({
+    onShowInTable: (patch) => jumpToTorrents(patch),
+    // Opening a group is navigation: it gets its own URL, so it can be
+    // linked to and Back closes it.
+    onOpenGroup: (key) => router.navigate('content', { param: key }),
+  });
   bindChrome();
   bindKeyboard();
 
@@ -54,18 +60,61 @@ async function init() {
     if (!$('#view-content').hidden) content.loadScan();
   });
 
-  store.filter = fromURL();
-  renderFilterBar(store.filter);
-  renderSortState(store.filter.sort || '-added_on');
-  showView(store.filter.view || 'overview');
+  // Render the route before any fetch, so the right page is on screen
+  // immediately rather than after a round trip.
+  router.onChange((route) => { applyRoute(route); });
+  router.start();
 
   await refreshReference();
-  await store.load(store.filter);
-  stream.connect();
-  if ((store.filter.view || 'overview') === 'overview') overview.load();
-
-  if (store.filter.open) openDetail(store.filter.open);
   setInterval(() => refreshStats(), 30000);
+}
+
+// ── Routing ───────────────────────────────────────────────────────────────
+
+let currentView = null;
+let loadedQuery = null;
+
+/** Put the application in the state the URL describes.
+ *
+ *  Every way of getting somewhere goes through here — a nav click, a
+ *  deep link, Back, Forward — so there is one description of what a URL
+ *  means rather than one per entry point. */
+async function applyRoute(route) {
+  const filter = fromQuery(route.query);
+  store.filter = filter;
+  renderFilterBar(filter);
+  renderSortState(filter.sort || '-added_on');
+
+  currentView = route.view;
+  showView(route.view);
+
+  // The torrent list also backs the live stream, so it loads once even on
+  // other pages; after that only a changed filter reloads it.
+  await ensureTorrents();
+
+  if (route.view === 'overview') overview.load();
+  if (route.view === 'settings') refreshProwlarr();
+  if (route.view === 'content') content.load({ open: route.param });
+
+  // The drawer follows the query rather than the path: it overlays the
+  // list it was opened from, and the list's filters have to survive it.
+  if (filter.open) detail.open(filter.open);
+  else detail.close();
+}
+
+/** Load the torrent list when the filter it depends on has changed. */
+async function ensureTorrents(force = false) {
+  const query = toQuery(store.filter).toString();
+  if (!force && query === loadedQuery) return;
+  loadedQuery = query;
+  try {
+    await store.load(store.filter);
+    // The stream is reopened only after the matching fetch resolves: a
+    // delta for a torrent the store has not heard of is wasted work.
+    stream.connect();
+  } catch (err) {
+    actions.reportError(err, 'Could not load torrents');
+  }
 }
 
 // ── Reference data shared by several views ────────────────────────────────
@@ -162,17 +211,14 @@ function jumpToRisk() {
 
 // ── Filtering and sorting ─────────────────────────────────────────────────
 
-async function applyFilter(filter) {
-  store.filter = { ...store.filter, ...filter };
-  toURL(store.filter);
-  try {
-    await store.load(store.filter);
-    // The stream is reopened only after the matching fetch resolves: a
-    // delta for a torrent the store has not heard of is wasted work.
-    stream.connect();
-  } catch (err) {
-    actions.reportError(err, 'Could not load torrents');
-  }
+/** Adjust the current page's filter.
+ *
+ *  This replaces rather than pushes: typing in the search box is not
+ *  navigation, and pushing it would make Back step backwards through
+ *  someone's keystrokes instead of returning them to the page before. */
+function applyFilter(filter) {
+  const next = { ...store.filter, ...filter };
+  router.setQuery(toQuery(next));
 }
 
 function toggleSort(field) {
@@ -264,11 +310,10 @@ function renderSelection() {
 // ── Chrome ────────────────────────────────────────────────────────────────
 
 function bindChrome() {
-  for (const btn of $$('.topbar nav button')) {
-    on(btn, 'click', () => {
-      showView(btn.dataset.view);
-      applyFilterQuiet({ view: btn.dataset.view });
-    });
+  // The router intercepts these; the href is set here because only the
+  // router knows the application's base URL.
+  for (const link of $$('.topbar nav a[data-view]')) {
+    link.href = router.href(link.dataset.view);
   }
 
   on($('#select-page'), 'change', (e) => store.selectLoaded(e.target.checked));
@@ -291,6 +336,11 @@ function bindChrome() {
   on($('#add-btn'), 'click', () => actions.add({
     defaults: { instance: instances.length ? instances[0].id : null },
   }));
+  on($('#f-content-clear'), 'click', () => {
+    const filter = { ...store.filter };
+    delete filter.content_key;
+    router.setQuery(toQuery(filter));
+  });
   on($('#load-more'), 'click', () => store.loadMore());
   on($('#logout-btn'), 'click', async () => {
     try { await api.post('auth/logout'); } finally { window.location.href = 'login.html'; }
@@ -299,42 +349,80 @@ function bindChrome() {
   on($('#help-btn'), 'click', showHelp);
 }
 
-function applyFilterQuiet(patch) {
-  store.filter = { ...store.filter, ...patch };
-  toURL(store.filter);
+/** A content-group filter has no control in the filter bar, so without
+ *  this the list would look inexplicably short with nothing to explain it
+ *  or clear it. */
+function renderContentFilterChip() {
+  const chip = $('#f-content-group');
+  const key = store.filter.content_key;
+  chip.hidden = !key;
+  if (key) setText(chip.querySelector('.label'), `One content group · ${key.slice(0, 8)}`);
 }
 
+/** Show one page. Visibility only — loading is applyRoute's job. */
 function showView(view) {
-  const views = ['overview', 'torrents', 'trackers', 'content', 'search', 'settings'];
-  if (!views.includes(view)) view = 'overview';
-  for (const name of views) {
+  for (const name of router.routes()) {
     $(`#view-${name}`).hidden = name !== view;
   }
-  for (const btn of $$('.topbar nav button')) {
-    if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
+  for (const link of $$('.topbar nav a[data-view]')) {
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   }
   // The filter and selection bars belong to the torrent table only.
   $('#filterbar').hidden = view !== 'torrents';
+  renderContentFilterChip();
   if (view !== 'torrents') $('#selection-bar').hidden = true;
-  if (view === 'settings') refreshProwlarr();
-  if (view === 'overview') overview.load();
-  if (view === 'content') content.load();
+  document.title = view === 'overview'
+    ? 'Torrent Manager'
+    : `${view[0].toUpperCase()}${view.slice(1)} · Torrent Manager`;
 }
 
-/** Jump to the torrent table under a filter, from a dashboard link. */
+/** Go to the torrent table under a filter, from a dashboard or content
+ *  link.
+ *
+ *  It starts from a clean filter rather than the one already in force.
+ *  "Show these" has to show exactly those: carrying over a search term or
+ *  a risk filter from wherever the reader happened to be would silently
+ *  AND with the new one and show nothing, which is precisely the bug this
+ *  replaced. Only the sort is kept, because that is a display preference
+ *  rather than a filter.
+ *
+ *  This is navigation, so it pushes: Back returns you to where you were. */
 function jumpToTorrents(patch) {
-  const filter = { ...store.filter, view: 'torrents' };
-  for (const key of ['risk', 'unregistered', 'cross_seed', 'stale', 'content_key']) delete filter[key];
-  Object.assign(filter, patch);
-  renderFilterBar(filter);
-  showView('torrents');
-  applyFilter(filter);
+  router.navigate('torrents', {
+    query: toQuery({ sort: store.filter.sort, ...patch }),
+  });
 }
+
+// Whether this session opened the drawer, so closing it can step back
+// rather than leaving a history entry that would reopen it.
+let drawerPushed = false;
 
 function openDetail(key) {
-  applyFilterQuiet({ open: key });
-  detail.open(key);
+  if (store.filter.open === key) return;
+  router.navigate(currentView, {
+    param: router.route().param,
+    query: toQuery({ ...store.filter, open: key }),
+  });
+  drawerPushed = true;
+}
+
+function closeDetail() {
+  if (!store.filter.open) {
+    detail.close();
+    return;
+  }
+  if (drawerPushed) {
+    // Step back to the entry before the drawer, so Back does not reopen
+    // what was just closed.
+    drawerPushed = false;
+    window.history.back();
+    return;
+  }
+  // Arrived here on a direct link: there is nothing of ours to go back to.
+  const filter = { ...store.filter };
+  delete filter.open;
+  router.setQuery(toQuery(filter));
 }
 
 // ── Keyboard ──────────────────────────────────────────────────────────────
@@ -345,7 +433,7 @@ function bindKeyboard() {
       || document.activeElement?.isContentEditable;
 
     if (e.key === 'Escape') {
-      if (detail.isOpen()) { detail.close(); applyFilterQuiet({ open: '' }); }
+      if (detail.isOpen()) closeDetail();
       return;
     }
     if (typing) return;

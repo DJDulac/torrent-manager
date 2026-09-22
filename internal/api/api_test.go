@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/sse"
 	"github.com/sblah/torrent-manager/internal/store"
 	"github.com/sblah/torrent-manager/internal/upload"
+	"github.com/sblah/torrent-manager/web"
 )
 
 type testServer struct {
@@ -919,5 +921,139 @@ func TestPrepareWithoutAReachableInstance(t *testing.T) {
 	body := decodeBody(t, res)
 	if _, ok := body["error"]; !ok {
 		t.Fatalf("no error envelope: %v", body)
+	}
+}
+
+// ── Routing ───────────────────────────────────────────────────────────────
+
+// Every page has a real URL, so the server has to serve the application
+// shell at each of them.
+func TestAppRoutesServeTheShell(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, path := range []string{
+		"/", "/overview", "/torrents", "/trackers", "/content", "/search", "/settings",
+		"/content/9f2c3d",
+	} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusOK {
+			t.Errorf("%s: status = %d, want 200", path, res.StatusCode)
+			res.Body.Close()
+			continue
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !strings.Contains(string(body), `id="view-overview"`) {
+			t.Errorf("%s did not return the application shell", path)
+		}
+	}
+}
+
+// An allowlist, not a catch-all: a typo must 404 rather than render a
+// working-looking page, and a mistyped asset must not come back as HTML
+// with a 200.
+func TestUnknownPathsAreNotTheApp(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, path := range []string{"/nonsense", "/js/missing.js", "/css/nope.css", "/overview2"} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", path, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+}
+
+// A real asset must win over the shell, or a deploy that lost a file would
+// silently serve HTML where JavaScript was expected.
+func TestAssetsStillWin(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/js/router.js", "")
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if strings.Contains(string(body), "<!doctype html>") {
+		t.Fatal("an asset path returned the application shell")
+	}
+	if res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("Cache-Control = %q", res.Header.Get("Cache-Control"))
+	}
+}
+
+// Signing in should return you to the page you asked for, not dump you on
+// the dashboard.
+func TestUnauthenticatedRouteRedirectsWithNext(t *testing.T) {
+	ts := newTestServer(t)
+
+	res := ts.do(t, http.MethodGet, "/trackers?q=example", "")
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want 302", res.StatusCode)
+	}
+	location := res.Header.Get("Location")
+	if !strings.Contains(location, "login.html") {
+		t.Fatalf("Location = %q", location)
+	}
+	next := mustParseQuery(t, location).Get("next")
+	if next != "/trackers?q=example" {
+		t.Fatalf("next = %q, want the requested page", next)
+	}
+}
+
+func mustParseQuery(t *testing.T, raw string) url.Values {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query()
+}
+
+// The server's allowlist and the frontend's route table describe the same
+// thing in two languages; they have to stay in step or a page 404s while
+// its nav link still points at it.
+func TestServerAndFrontendRoutesAgree(t *testing.T) {
+	source, err := web.FS().Open("js/router.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	raw, err := io.ReadAll(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, rest, ok := strings.Cut(string(raw), "const ROUTES = [")
+	if !ok {
+		t.Fatal("router.js declares no ROUTES array")
+	}
+	list, _, _ := strings.Cut(rest, "]")
+
+	frontend := map[string]bool{}
+	for _, part := range strings.Split(list, ",") {
+		name := strings.Trim(strings.TrimSpace(part), "'\"")
+		if name != "" {
+			frontend[name] = true
+		}
+	}
+	if len(frontend) == 0 {
+		t.Fatalf("parsed no routes from %q", list)
+	}
+
+	for name := range frontend {
+		if !appRoutes[name] {
+			t.Errorf("the frontend routes %q but the server would 404 it", name)
+		}
+	}
+	for name := range appRoutes {
+		if !frontend[name] {
+			t.Errorf("the server serves %q but the frontend has no such page", name)
+		}
 	}
 }

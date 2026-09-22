@@ -2,6 +2,7 @@
 // the error envelope into a real Error so callers can branch on the code.
 
 import { cookie } from './dom.js';
+import { resolve } from './router.js';
 
 /** Error carrying the API's error code and details. */
 export class ApiError extends Error {
@@ -14,12 +15,14 @@ export class ApiError extends Error {
   }
 }
 
-// Relative to the document, so a reverse proxy serving the app under a
-// subpath needs no configuration on this side.
+// Resolved against the application root, never against the document. Once
+// pages have real paths, a document at /content/<key> would resolve a
+// document-relative base to /content/api/v1/… — so the base comes from the
+// router, which derives it from its own module URL.
 const BASE = 'api/v1/';
 
 function url(path, params) {
-  const u = new URL(BASE + path.replace(/^\//, ''), window.location.href);
+  const u = resolve(BASE + path.replace(/^\//, ''));
   if (params) {
     for (const [key, value] of Object.entries(params)) {
       if (value === null || value === undefined || value === '') continue;
@@ -48,8 +51,10 @@ async function request(method, path, { params, body, form, signal } = {}) {
   const res = await fetch(url(path, params), { method, headers, body: payload, signal });
 
   if (res.status === 401) {
-    // The session is gone; the app is unusable until sign-in.
-    window.location.href = 'login.html';
+    // The session is gone; the app is unusable until sign-in. Carry the
+    // page being read, so signing back in returns to it.
+    const here = window.location.pathname + window.location.search;
+    window.location.href = `${resolve('login.html')}?next=${encodeURIComponent(here)}`;
     throw new ApiError(401, 'unauthenticated', 'Session expired');
   }
   if (res.status === 204) return null;

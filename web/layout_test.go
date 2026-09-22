@@ -229,12 +229,11 @@ func TestSpacerRuleOutSpecifiesTheGenericRow(t *testing.T) {
 	}
 }
 
-// A view is described in three places — the nav button, the section, and
-// the router's list — and adding one is exactly the change that silently
+// A view is described in three places — the nav link, the section, and
+// the router's table — and adding one is exactly the change that silently
 // half-lands.
 func TestViewsAgree(t *testing.T) {
 	html := read(t, "index.html")
-	js := read(t, "js/main.js")
 
 	navPattern := regexp.MustCompile(`data-view="([a-z-]+)"`)
 	nav := map[string]bool{}
@@ -248,9 +247,9 @@ func TestViewsAgree(t *testing.T) {
 		sections[m[1]] = true
 	}
 
-	_, rest, ok := strings.Cut(js, "const views = [")
+	_, rest, ok := strings.Cut(read(t, "js/router.js"), "const ROUTES = [")
 	if !ok {
-		t.Fatal("main.js declares no views array")
+		t.Fatal("router.js declares no ROUTES array")
 	}
 	list, _, _ := strings.Cut(rest, "]")
 	router := map[string]bool{}
@@ -296,10 +295,92 @@ func TestExactlyOneViewStartsVisible(t *testing.T) {
 	if len(visible) != 1 {
 		t.Fatalf("views visible on load: %v — want exactly one", visible)
 	}
-	if !strings.Contains(read(t, "js/main.js"), `store.filter.view || 'overview'`) {
-		t.Fatal("the router's default view is not overview")
+	if !strings.Contains(read(t, "js/router.js"), `const DEFAULT_ROUTE = 'overview'`) {
+		t.Fatal("the router's default route is not overview")
 	}
 	if visible[0] != "overview" {
 		t.Fatalf("%q starts visible but the router defaults to overview", visible[0])
+	}
+}
+
+// Each page has its own URL, so the nav must be real links: middle-click,
+// ctrl-click and "copy link address" are not worth losing to a click
+// handler.
+func TestNavEntriesAreLinks(t *testing.T) {
+	html := read(t, "index.html")
+
+	_, nav, ok := strings.Cut(html, "<nav aria-label=\"Views\">")
+	if !ok {
+		t.Fatal("no nav found")
+	}
+	block, _, _ := strings.Cut(nav, "</nav>")
+
+	if strings.Contains(block, "<button") {
+		t.Error("the nav still uses buttons; pages have URLs now")
+	}
+	links := strings.Count(block, "<a ")
+	routed := strings.Count(block, "data-route")
+	if links == 0 || links != routed {
+		t.Errorf("%d nav links but %d carry data-route", links, routed)
+	}
+}
+
+// Filter edits must not land in history, or Back steps backwards through
+// someone's typing instead of returning them to the previous page.
+func TestFilterChangesReplaceRatherThanPush(t *testing.T) {
+	main := cssComment.ReplaceAllString(read(t, "js/main.js"), "")
+
+	_, body, ok := strings.Cut(main, "function applyFilter(")
+	if !ok {
+		t.Fatal("main.js has no applyFilter")
+	}
+	block, _, _ := strings.Cut(body, "\n}")
+	if !strings.Contains(block, "setQuery") {
+		t.Error("applyFilter does not replace the query")
+	}
+	if strings.Contains(block, "navigate(") && !strings.Contains(block, "setQuery") {
+		t.Error("applyFilter pushes a history entry for a filter change")
+	}
+
+	router := read(t, "js/router.js")
+	if !strings.Contains(router, "history.pushState") || !strings.Contains(router, "history.replaceState") {
+		t.Error("the router must be able to both push and replace")
+	}
+}
+
+// "Show these" has to show exactly those. Carrying the filter already in
+// force would silently AND with the new one and show nothing — which is
+// the bug this guards.
+func TestJumpToTorrentsStartsFromACleanFilter(t *testing.T) {
+	main := read(t, "js/main.js")
+
+	_, body, ok := strings.Cut(main, "function jumpToTorrents(")
+	if !ok {
+		t.Fatal("main.js has no jumpToTorrents")
+	}
+	block, _, _ := strings.Cut(body, "\n}")
+
+	if strings.Contains(block, "...store.filter") {
+		t.Error("jumpToTorrents carries the existing filter over; it must start clean")
+	}
+	if !strings.Contains(block, "...patch") {
+		t.Error("jumpToTorrents does not apply the requested filter")
+	}
+}
+
+// The API base must be resolved against the application root. Resolving it
+// against the document breaks the moment a page has a path of its own:
+// /content/<key> would ask for /content/api/v1/...
+func TestAPIBaseIsNotDocumentRelative(t *testing.T) {
+	api := cssComment.ReplaceAllString(read(t, "js/api.js"), "")
+
+	if strings.Contains(api, "window.location.href)") {
+		t.Error("api.js still resolves its base against the document")
+	}
+	if !strings.Contains(api, "resolve(") {
+		t.Error("api.js does not resolve its base through the router")
+	}
+	if !strings.Contains(read(t, "js/router.js"), "import.meta.url") {
+		t.Error("the router does not derive the base from its own module URL")
 	}
 }

@@ -93,6 +93,16 @@ See [content.md](content.md).
 
 It prepares and never submits. See [upload.md](upload.md).
 
+## M8 — Real URLs ✅
+
+- One URL per page, with working Back and Forward.
+- Path is the page, query is the filter — so history records navigation and not typing.
+- Deep links to a content group, and through the login page via `?next=`.
+- The base derived from the module's own URL, so a subpath deployment needs no
+  configuration and nothing is templated into the static files.
+
+See [frontend.md](frontend.md#routing).
+
 ## Known gaps
 
 Small things the implementation leaves out, as opposed to the deliberate non-goals below:

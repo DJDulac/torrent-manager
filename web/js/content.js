@@ -23,36 +23,46 @@ import * as detail from './detail.js';
 import { openDialog, reportError, toast } from './actions.js';
 import { prepare } from './upload.js';
 
-// Which groups are open, kept across re-renders so a refresh does not
-// collapse the panel being read.
-const expanded = new Set();
+// Which group is open. It comes from the URL — /content/<key> — so a
+// group is linkable and Back closes it, rather than being local state the
+// address knows nothing about.
+let openKey = '';
 
 let onShowInTable = () => {};
+let onOpenGroup = () => {};
 let filter = { missing: false, q: '', tracker: '' };
 let trackers = [];
 let nextCursor = '';
 let loaded = [];
+let lastTotal = 0;
 
 export function bind(handlers = {}) {
   onShowInTable = handlers.onShowInTable || (() => {});
+  onOpenGroup = handlers.onOpenGroup || (() => {});
 
   on($('#content-missing'), 'change', (e) => {
     filter.missing = e.target.checked;
-    load();
+    loadedQuery = null;
+    load({ open: openKey });
   });
   on($('#content-tracker'), 'change', (e) => {
     filter.tracker = e.target.value;
-    load();
+    loadedQuery = null;
+    load({ open: openKey });
   });
 
   let typing = null;
   on($('#content-q'), 'input', (e) => {
     clearTimeout(typing);
     const value = e.target.value.trim();
-    typing = setTimeout(() => { filter.q = value; load(); }, 250);
+    typing = setTimeout(() => {
+      filter.q = value;
+      loadedQuery = null;
+      load({ open: openKey });
+    }, 250);
   });
 
-  on($('#content-more'), 'click', () => load({ append: true }));
+  on($('#content-more'), 'click', () => load({ append: true, open: openKey }));
   on($('#content-pause'), 'click', togglePause);
 }
 
@@ -68,7 +78,8 @@ export function setTrackers(list) {
   select.value = filter.tracker;
 }
 
-export async function load({ append = false } = {}) {
+export async function load({ append = false, open = '' } = {}) {
+  openKey = open;
   await Promise.all([loadScan(), loadGroups({ append })]);
 }
 
@@ -135,15 +146,28 @@ async function togglePause() {
 
 // ── Group list ────────────────────────────────────────────────────────────
 
+let loadedQuery = null;
+
 async function loadGroups({ append = false } = {}) {
   try {
     const params = { limit: 100 };
     if (filter.missing) params.missing = 'true';
     if (filter.q) params.q = filter.q;
     if (filter.tracker) params.tracker = filter.tracker;
+
+    // Opening a group re-enters the route, but the list behind it has not
+    // changed — re-render from what is already loaded rather than
+    // refetching every expand.
+    const signature = JSON.stringify(params);
+    if (!append && signature === loadedQuery) {
+      render(lastTotal);
+      return;
+    }
+    loadedQuery = signature;
     if (append && nextCursor) params.cursor = nextCursor;
 
     const page = await api.get('content/groups', params);
+    lastTotal = page.total;
     loaded = append ? loaded.concat(page.items) : page.items;
     nextCursor = page.next_cursor || '';
     render(page.total);
@@ -169,7 +193,7 @@ function render(total) {
 
   const rows = [];
   for (const group of loaded) {
-    const isOpen = expanded.has(group.key);
+    const isOpen = group.key === openKey;
     const panel = el('tr', { hidden: !isOpen },
       el('td', { colspan: '8' }, el('p', { class: 'hint' }, 'Loading…')));
 
@@ -178,7 +202,7 @@ function render(total) {
         class: 'expand-btn',
         'aria-expanded': isOpen ? 'true' : 'false',
         'aria-label': `Members of ${group.sample_name}`,
-        onClick: (e) => toggle(e.currentTarget, group, panel),
+        onClick: (e) => toggle(e.currentTarget, group),
       }, isOpen ? '▾' : '▸')),
       el('td', {}, el('div', {}, group.sample_name),
         el('div', { class: 'hint mono' }, group.key.slice(0, 12))),
@@ -222,15 +246,11 @@ function trackerChips(list, present) {
     }, t.name)));
 }
 
-function toggle(button, group, panel) {
-  const open = !expanded.has(group.key);
-  if (open) expanded.add(group.key);
-  else expanded.delete(group.key);
-
-  button.textContent = open ? '▾' : '▸';
-  button.setAttribute('aria-expanded', open ? 'true' : 'false');
-  panel.hidden = !open;
-  if (open) loadPanel(group, panel);
+// Expanding a group is navigation: it gets its own URL, so it can be
+// linked to and Back closes it. The router calls back into load() with
+// the key, which is what actually opens the panel.
+function toggle(button, group) {
+  onOpenGroup(group.key === openKey ? '' : group.key);
 }
 
 async function loadPanel(group, panel) {

@@ -16,13 +16,16 @@
 <div class="app">
   <header class="topbar">
     <span class="brand"><img src="assets/favicon.svg" alt="">Torrent Manager</span>
+    <!-- Real links, so middle-click, ctrl-click and "copy link address"
+         all work. The router intercepts ordinary clicks and rewrites each
+         href at startup, because only it knows the application's base. -->
     <nav aria-label="Views">
-      <button data-view="overview" aria-current="page">Overview</button>
-      <button data-view="torrents">Torrents</button>
-      <button data-view="trackers">Trackers</button>
-      <button data-view="content">Content</button>
-      <button data-view="search">Search</button>
-      <button data-view="settings">Settings</button>
+      <a data-view="overview" data-route href="overview" aria-current="page">Overview</a>
+      <a data-view="torrents" data-route href="torrents">Torrents</a>
+      <a data-view="trackers" data-route href="trackers">Trackers</a>
+      <a data-view="content" data-route href="content">Content</a>
+      <a data-view="search" data-route href="search">Search</a>
+      <a data-view="settings" data-route href="settings">Settings</a>
     </nav>
     <span class="spacer"></span>
     <div class="summary" id="summary" aria-live="off"></div>
@@ -62,6 +65,11 @@
         <option value="cross_seed">Cross-seeded</option>
         <option value="stale">Stale (instance down)</option>
       </select>
+      <span class="chip-filter" id="f-content-group" hidden>
+        <span class="label"></span>
+        <button class="ghost small" id="f-content-clear"
+                aria-label="Clear the content group filter">✕</button>
+      </span>
       <button class="ghost small" id="f-reset">Reset</button>
       <button class="primary small" id="add-btn">Add torrent</button>
     </div>

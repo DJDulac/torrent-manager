@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -169,15 +171,32 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 // ── Static assets ────────────────────────────────────────────────────────
 
+// appRoutes are the paths the single-page application owns. Each is a real
+// URL: /overview, /trackers, /content/<key>. The server serves the same
+// document for all of them and the browser routes from there.
+//
+// It is an allowlist rather than a catch-all fallback on purpose. Serving
+// the app for *any* unmatched path means a typo renders a working-looking
+// page instead of a 404, and a mistyped asset returns HTML with a 200,
+// which is a confusing way to discover a broken deploy.
+//
+// A test keeps this list in step with the frontend's own.
+var appRoutes = map[string]bool{
+	"overview": true,
+	"torrents": true,
+	"trackers": true,
+	"content":  true,
+	"search":   true,
+	"settings": true,
+}
+
 func (s *Server) staticHandler() http.Handler {
 	assets := web.FS()
 	fileServer := http.FileServer(http.FS(assets))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := strings.TrimPrefix(r.URL.Path, "/")
-		if clean == "" {
-			clean = "index.html"
-		}
+		clean := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
+
 		// The login page must work without a session, and without
 		// JavaScript: a broken script must not lock the operator out of a
 		// service they are trying to debug.
@@ -185,23 +204,44 @@ func (s *Server) staticHandler() http.Handler {
 			serveFile(w, r, assets, "login.html")
 			return
 		}
-		if clean == "index.html" {
-			if _, err := s.Auth.Authenticate(r.Context(), r); err != nil {
-				http.Redirect(w, r, s.path("/login.html"), http.StatusFound)
+
+		// A real file wins, so an asset never gets the application shell.
+		if clean != "" && clean != "index.html" {
+			if info, err := fs.Stat(assets, clean); err == nil && !info.IsDir() {
+				// Nothing is content-hashed, so assets are revalidated rather
+				// than cached hard: a redeploy must not serve stale JavaScript.
+				w.Header().Set("Cache-Control", "no-cache")
+				fileServer.ServeHTTP(w, r)
 				return
 			}
-			serveFile(w, r, assets, "index.html")
-			return
 		}
-		if _, err := fs.Stat(assets, clean); err != nil {
+
+		if !s.isAppRoute(clean) {
 			http.NotFound(w, r)
 			return
 		}
-		// Hashed content is not used, so assets are revalidated rather
-		// than cached hard: a redeploy must not serve stale JavaScript.
-		w.Header().Set("Cache-Control", "no-cache")
-		fileServer.ServeHTTP(w, r)
+		if _, err := s.Auth.Authenticate(r.Context(), r); err != nil {
+			// Carry where they were going, so signing in lands them there
+			// rather than dumping them on the dashboard.
+			target := s.path("/login.html")
+			if next := r.URL.RequestURI(); next != "" {
+				target += "?next=" + url.QueryEscape(next)
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		serveFile(w, r, assets, "index.html")
 	})
+}
+
+// isAppRoute reports whether a cleaned path belongs to the application
+// shell: the root, or a known page with an optional resource under it.
+func (s *Server) isAppRoute(clean string) bool {
+	if clean == "" || clean == "index.html" {
+		return true
+	}
+	first, _, _ := strings.Cut(clean, "/")
+	return appRoutes[first]
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, assets fs.FS, name string) {
