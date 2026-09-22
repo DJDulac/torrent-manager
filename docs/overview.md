@@ -1,0 +1,77 @@
+# Overview
+
+## The problem
+
+Running more than one qBittorrent instance is common: one per seedbox, one at home, one
+per tracker group, or simply one per disk pool. The moment there is more than one, some
+basic questions become tedious:
+
+- Which torrents across *all* instances are at risk of a hit-and-run right now?
+- Where is that release actually seeding from?
+- What is my total upload on tracker X, across every instance?
+- Which torrents are stalled, unregistered, or missing files?
+- I want to grab this release — which instance has room, and the right category?
+
+Each qBittorrent Web UI answers these for exactly one instance, and none of them know
+anything about trackers beyond an announce URL.
+
+## What Torrent Manager does
+
+1. **Aggregates.** Polls every configured qBittorrent instance and keeps a local SQLite
+   mirror of its torrents, so cross-instance sorting, filtering and search are one
+   query rather than N round trips.
+2. **Attributes.** Joins each torrent to a *tracker* identity, using Prowlarr's indexer
+   definitions to map announce hosts to a real tracker name and category taxonomy.
+3. **Enforces.** Holds per-tracker policy (minimum seed time, minimum ratio, hit-and-run
+   window) and surfaces torrents that violate or are about to violate it.
+4. **Searches.** Queries Prowlarr across indexers and grabs a result directly into a
+   chosen instance, with category, tags and save path picked at grab time.
+5. **Controls.** Fans write actions — start/stop, recheck, reannounce, delete, category,
+   tags, move, limits — back out to the owning instance.
+
+## Non-goals
+
+These are deliberately out of scope. They keep the surface small enough to actually
+finish, and each is a separate, mature tool already.
+
+- **Not a media manager.** No renaming, no library layout, no metadata matching. Sonarr,
+  Radarr and friends own that, and they talk to Prowlarr too.
+- **Not an RSS or automation engine.** No auto-download rules; qBittorrent and the *arr
+  stack already do this. Torrent Manager is interactive.
+- **Not a BitTorrent client.** It never speaks the BitTorrent protocol, never listens for
+  peers, and never touches torrent data itself. Every byte of file I/O belongs to
+  qBittorrent.
+- **Not multi-tenant.** One operator, one account. No roles, no per-user visibility.
+- **Not a tracker scraper.** Ratio, bonus points and upload credit on tracker *websites*
+  are read only insofar as Prowlarr exposes them. No per-site HTML scraping, no
+  bespoke login flows.
+- **Not a replacement Web UI.** Deep per-torrent inspection (peer lists, piece maps,
+  tracker message detail) stays a click-through to the instance's own UI.
+
+## Design principles
+
+- **The instances are the source of truth.** SQLite is a cache and a history log, never
+  authoritative. If the cache is deleted, the next poll rebuilds everything except
+  history. State that only exists locally (policies, notes, tags-we-invented) is
+  explicitly identified in [the data model](data-model.md).
+- **Degrade per instance, not globally.** One unreachable instance must not break the
+  page. Its rows go stale-flagged; everything else keeps working.
+- **No build step in the frontend.** A contributor with only a Go toolchain must be able
+  to change the UI. This constrains the frontend, and that constraint is accepted.
+- **Every write is attributable.** Destructive actions are logged with who, what, which
+  instance, and the instance's response.
+- **Read-heavy, write-rare.** The UI refreshes constantly and mutates occasionally.
+  Optimise the read path; make the write path careful rather than fast.
+
+## Glossary
+
+| Term | Meaning here |
+| --- | --- |
+| **Instance** | One qBittorrent server, addressed by base URL + credentials. |
+| **Tracker** | A site, identified by its announce hosts. Distinct from an announce URL. |
+| **Indexer** | Prowlarr's configured entry for a tracker, providing search and categories. |
+| **Torrent** | A torrent as it exists *on one instance*, keyed by `(instance, infohash)`. |
+| **Release** | A Prowlarr search result — a candidate, not yet added anywhere. |
+| **Cross-seed** | The same infohash present on more than one instance, or the same content on more than one tracker. |
+| **Hit-and-run** | Failing a tracker's minimum seed time/ratio obligation after grabbing. |
+| **Policy** | Locally-defined per-tracker obligations used to compute risk. |

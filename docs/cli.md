@@ -1,0 +1,185 @@
+# CLI
+
+`tm` is one binary built on [urfave/cli](https://github.com/urfave/cli). `tm serve` runs
+the service; everything else exists so that operating it — and scripting it — does not
+require the browser.
+
+Subcommands that touch torrents talk to the **local database and the instances directly**,
+not to a running server over HTTP. That means they work whether or not `serve` is running,
+and it means two writers can hit the same SQLite file; WAL mode and the busy timeout make
+that safe, and pollers tolerate a torrent changing underneath them by design.
+
+## Global flags
+
+| Flag | Env | Default | Notes |
+| --- | --- | --- | --- |
+| `--config`, `-c` | `TM_CONFIG` | see [configuration.md](configuration.md) | Bootstrap file path |
+| `--db` | `TM_DATABASE_PATH` | `./tm.db` | Overrides the config file |
+| `--log-level` | `TM_LOG_LEVEL` | `info` | `trace`…`error` |
+| `--log-format` | `TM_LOG_FORMAT` | `auto` | `auto`, `json`, `console` |
+| `--output`, `-o` | | `table` | `table`, `json`, `csv` — see *Output* below |
+| `--no-color` | `NO_COLOR` | | Also honoured when stdout is not a TTY |
+| `--yes`, `-y` | | | Skip interactive confirmation for destructive commands |
+| `--timeout` | | `60s` | Per-command deadline |
+
+## Commands
+
+### `tm serve`
+
+```console
+$ tm serve [--listen 0.0.0.0:8080] [--no-poll] [--no-metrics]
+```
+
+Starts the HTTP server, the pollers and the maintenance loop. Applies pending migrations
+first, refusing to start on a downgrade. `SIGINT`/`SIGTERM` drain: stop accepting, close
+SSE connections with a final `resync`, let in-flight actions finish within
+`server.shutdown_grace`, checkpoint WAL, exit.
+
+`--no-poll` serves the cached data without contacting instances — useful for
+inspecting a database from a backup.
+
+### `tm config`
+
+```console
+$ tm config init > config.yaml   # commented starter file
+$ tm config check                # validate; print effective values, secrets redacted
+$ tm config path                 # which file would be loaded, and why
+```
+
+`config check` exits non-zero on invalid config, which makes it a usable pre-deploy gate.
+
+### `tm migrate`
+
+```console
+$ tm migrate              # apply pending migrations
+$ tm migrate --status     # current version, available version, pending files
+$ tm migrate --dry-run    # print the SQL that would run
+```
+
+### `tm user`
+
+```console
+$ tm user set-password [--username admin]   # prompts twice, never takes it as a flag
+$ tm user show                              # username, last change, session count
+$ tm user sessions revoke --all
+```
+
+The password is read from the terminal with echo disabled, or from stdin when piped. It
+is never accepted as an argument — argv is visible in `ps` and lands in shell history.
+
+### `tm instance`
+
+```console
+$ tm instance list
+$ tm instance add    --name seedbox-nl --url https://box.example:8080 --username admin
+$ tm instance edit   seedbox-nl --poll-interval 10s --enabled=false
+$ tm instance test   seedbox-nl
+$ tm instance remove seedbox-nl [--purge]
+```
+
+`add` and `edit` prompt for the password interactively. `test` performs the same check as
+the UI — login, version probe, torrent count — and exits non-zero on failure, so it works
+in a health script. `remove` keeps history unless `--purge` is given.
+
+### `tm torrent`
+
+The read and write surface, with the same filters as the API:
+
+```console
+$ tm torrent list --tracker example-hd --risk at_risk --sort -ratio --limit 50
+$ tm torrent list --instance seedbox-nl --state stalledUP -o json | jq -r '.[].hash'
+$ tm torrent show <hash> [--instance seedbox-nl]
+$ tm torrent add  --instance seedbox-nl --category movies ./file.torrent
+$ tm torrent add  --instance seedbox-nl "magnet:?xt=urn:btih:…"
+```
+
+Actions take targets as `instance/hash` pairs, or read them from stdin — which is the
+point of the `-o json` above:
+
+```console
+$ tm torrent stop      seedbox-nl/3f2a… seedbox-de/9b71…
+$ tm torrent start     --from-stdin
+$ tm torrent recheck   --from-stdin
+$ tm torrent reannounce --tracker example-hd --state stalledUP
+$ tm torrent tag add archive --from-stdin
+$ tm torrent category set archive seedbox-nl/3f2a…
+$ tm torrent delete --delete-files seedbox-nl/3f2a…
+```
+
+Destructive commands (`delete`, `move`) require confirmation: they print what will happen
+— count, instances, total size, whether data is erased, and any open tracker obligations —
+and wait for `yes`. `--yes` skips the prompt, and is the flag to reach for in scripts
+after checking the same selection with `list` first.
+
+Filter flags may be used instead of explicit targets for non-destructive actions only.
+For `delete` and `move`, targets must be explicit or piped, because a filter that matches
+one set when you read it and another when it runs is exactly how the wrong terabyte gets
+erased.
+
+### `tm tracker`
+
+```console
+$ tm tracker list                              # counts, size, upload, risk rollup
+$ tm tracker show example-hd
+$ tm tracker policy set example-hd --min-seed-time 72h --min-ratio 1.0 --hnr-window 14d
+$ tm tracker hosts add example-hd announce.example.org
+$ tm tracker unattributed                      # hosts with no tracker, by torrent count
+```
+
+### `tm prowlarr`
+
+```console
+$ tm prowlarr set --url http://prowlarr:9696   # prompts for the API key
+$ tm prowlarr sync [--force]
+$ tm prowlarr indexers
+$ tm prowlarr search "query" --indexer example-hd --cat 2000 --limit 20
+$ tm prowlarr grab <guid> --instance seedbox-nl --category movies
+```
+
+### `tm secret rotate`
+
+```console
+$ tm secret rotate --new-key-file ./new.key
+```
+
+Re-encrypts every stored credential under a new key in one transaction. Refuses to run
+while `serve` holds the database, and prints the new key's fingerprint so the config
+change can be verified.
+
+### `tm doctor`
+
+```console
+$ tm doctor
+```
+
+One command to answer "why isn't this working": config validity, database reachability
+and schema version, disk space, every instance's login/version/torrent-count, Prowlarr
+health, unattributed announce hosts, torrents with no tracker, stale rows, clock skew
+against instances. Human-readable by default, `-o json` for monitoring. Exits non-zero if
+anything is broken, `2` if only warnings.
+
+### `tm version`
+
+Version, commit, build date, Go version, and the schema version the binary expects.
+
+## Output
+
+`--output table` is aligned, coloured when the terminal supports it, and truncates long
+names to fit the width. `--output json` emits the same structures the API returns — one
+array, not NDJSON, so `jq` works without flags. `--output csv` writes a header row and
+quotes correctly, for spreadsheets.
+
+Logs go to **stderr**, data to **stdout**, always. `tm torrent list -o json | jq` works
+with `--log-level debug` still set.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | General failure |
+| `2` | Warnings only (`doctor`), or partial success on a multi-instance action |
+| `3` | Configuration or validation error |
+| `4` | Authentication failure against an instance or Prowlarr |
+| `5` | Instance unreachable |
+| `130` | Interrupted |

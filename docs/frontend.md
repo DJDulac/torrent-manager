@@ -1,0 +1,142 @@
+# Frontend
+
+No Node.js. No bundler. No transpiler. No `package.json`. The files in `web/` are served
+to the browser byte-for-byte as they are committed, embedded in the binary with
+`go:embed`.
+
+This is a hard constraint, not a preference to be traded away later: a contributor with
+only a Go toolchain must be able to edit the UI, and the released artifact must stay a
+single file. Everything below follows from it.
+
+## What that costs, and why it's affordable
+
+Modern browsers make the usual reasons for a build step optional:
+
+- **ES modules** load natively — `<script type="module">` and real `import`.
+- **CSS custom properties, nesting, `:has()`, container queries** cover what a
+  preprocessor was for.
+- **`fetch`, `EventSource`, `AbortController`, `URLSearchParams`, `Intl`** cover what a
+  utility library was for.
+- **`<template>` and `<dialog>`** cover a surprising amount of what a component framework
+  was for.
+
+What is genuinely lost: no TypeScript checking, no tree-shaking, no minification, no npm
+ecosystem. The mitigations are JSDoc type annotations checked in CI (`tsc --checkJs` via
+the Go-independent CI job, optional locally), a deliberately small dependency-free
+codebase, and gzip — which gets hand-written JS small enough that minification is noise.
+
+**Target:** current Firefox, Chrome and Safari. No transpilation for older engines, no
+polyfills, no IE-era fallbacks.
+
+## Layout
+
+```
+web/
+  index.html              app shell: header, filter bar, table skeleton, dialogs
+  login.html              standalone, no modules, posts to /api/v1/auth/login
+  css/
+    tokens.css            colour/space/type custom properties, light + dark
+    base.css              reset, typography, form controls
+    layout.css            app shell grid, sidebar, responsive breakpoints
+    table.css             the torrent table, including virtual-scroll geometry
+    components.css        dialogs, toasts, badges, menus, progress bars
+  js/
+    main.js               entry point: wiring, routing, lifecycle
+    api.js               fetch wrapper: base path, CSRF, error envelope → Error
+    store.js              in-memory torrent map, filter state, subscriber notify
+    stream.js             EventSource lifecycle, revision tracking, resync
+    table.js              virtualised renderer, sorting, selection
+    filters.js            filter bar ↔ URL query string
+    actions.js            action dispatch, confirmation dialogs, optimistic marks
+    search.js             Prowlarr search view and grab dialog
+    settings.js           instances, Prowlarr, trackers, policies
+    detail.js             per-torrent drawer incl. history sparklines
+    format.js             bytes, durations, ratios, relative times
+    dom.js                tiny helpers: el(), on(), frag() — ~60 lines, not a framework
+  assets/                 favicon, inline SVG sprite
+```
+
+No third-party JavaScript is vendored. If something ever must be, it goes in
+`web/vendor/` with its licence and an upstream version note, and a sentence in the PR
+explaining why hand-rolling it was worse.
+
+## State and rendering
+
+`store.js` holds a `Map` keyed by `"<instance>:<hash>"` — the same identity the API uses.
+Three inputs mutate it, and nothing else:
+
+1. A full page fetch (`GET /api/v1/torrents`) on load, filter change, or `resync`.
+2. SSE `torrents` deltas, applied field-by-field onto existing entries.
+3. Optimistic marks from `actions.js`, which set a `pending` flag and never touch real
+   fields — the flag clears when a delta for that torrent arrives, or after a timeout
+   that triggers a refetch.
+
+Rendering is **row-diffed, not re-rendered**. A delta touching 12 torrents updates the
+text nodes of at most 12 rows; it does not rebuild the table. Each visible row keeps a
+reference to its cell nodes, so applying a delta is a handful of `textContent`
+assignments and a class toggle. With 5k visible-candidate rows and a 3-second poll this
+stays comfortably under a millisecond of main-thread work per delta.
+
+**Virtual scrolling** renders only the visible window plus a small overscan. The table
+body is a fixed-height spacer with absolutely-positioned rows; row height is uniform and
+declared in CSS so the geometry needs no measurement pass. This is what makes a 100k-row
+result set scroll at all without a framework.
+
+**Sorting and filtering happen on the server.** The client sends the query; it does not
+sort 100k rows in JS. The only client-side sort is within the already-fetched page when
+the user clicks a column header and the result set is small enough to be complete.
+
+## The stream
+
+`stream.js` owns exactly one `EventSource`:
+
+```js
+const es = new EventSource(`${base}/api/v1/events?${filterParams}`);
+es.addEventListener('torrents', e => store.applyDelta(JSON.parse(e.data)));
+es.addEventListener('resync',   () => store.refetch());
+es.addEventListener('instance', e => ui.setInstanceState(JSON.parse(e.data)));
+```
+
+`EventSource` reconnects on its own and replays `Last-Event-ID`, so there is no manual
+retry loop. What the client does own:
+
+- **Filter changes reopen the stream** with new subscription parameters, after the
+  matching `GET /torrents` resolves — never before, or a delta could land for a torrent
+  the store has not yet heard of.
+- **A `resync` event** triggers a full refetch and a store swap.
+- **Connection state is visible.** A dot in the header: live, reconnecting, offline. A
+  UI that has silently stopped updating while looking perfectly normal is worse than one
+  that says so.
+- **`visibilitychange`** closes the stream after a hidden tab has been backgrounded for
+  five minutes and reopens with a refetch on return. Ten idle tabs should not each hold a
+  connection and a delta feed.
+
+## Interaction rules
+
+- **The URL is the state.** Filters, sort, selected torrent and open view all live in the
+  query string, so a view is linkable, bookmarkable and survives reload. `filters.js`
+  owns the mapping in both directions via `history.replaceState`.
+- **Selection is explicit.** Checkbox per row, shift-click ranges, a select-all that says
+  *"all 412 matching"* versus *"the 50 loaded"* and never quietly means the other one.
+- **Destructive actions name their blast radius.** The delete dialog states the count,
+  the instances involved, the total size, and whether files will be erased; it requires
+  the files-too checkbox to be ticked deliberately. No `confirm()`.
+- **Every action reports.** A toast per action, with per-instance partial results spelled
+  out when the response is a 207.
+- **Keyboard first.** `/` focuses search, `j`/`k` move the row cursor, `x` toggles
+  selection, `Enter` opens the detail drawer, `?` lists bindings, `Esc` closes.
+- **Dark mode follows `prefers-color-scheme`**, with a manual override stored in
+  `localStorage`. Both palettes are defined in `tokens.css`; no colour is hard-coded
+  anywhere else.
+
+## Accessibility and degradation
+
+- The table is a real `<table>` with proper headers, `aria-sort`, and a live region
+  announcing action results. Virtual scrolling sets `aria-rowcount`/`aria-rowindex` so
+  the total is honest even though the DOM is partial.
+- Dialogs use `<dialog>`, which brings focus trapping and `Esc` for free.
+- Login works without JavaScript — a plain form post, so a broken bundle cannot lock you
+  out of a service you are trying to debug.
+- Anything that moves respects `prefers-reduced-motion`.
+- Announce URLs are rendered with the passkey masked, always. See
+  [configuration.md](configuration.md#what-is-redacted).

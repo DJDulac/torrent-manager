@@ -1,0 +1,266 @@
+# Data model
+
+SQLite, WAL mode, one file (default `./tm.db`). Driver: `modernc.org/sqlite` — pure Go,
+so `CGO_ENABLED=0` cross-compilation keeps working.
+
+Two categories of data live here, and the distinction matters:
+
+- **Mirror** (`torrents`, `torrent_trackers`, instance totals) — a cache of what the
+  instances report. Deletable and rebuildable.
+- **Owned** (`instances`, `trackers`, `policies`, `audit_log`, `torrent_samples`,
+  `notes`, `user`) — state that exists nowhere else. This is what backups are for.
+
+## Schema
+
+```sql
+-- ── Owned: configuration managed through the UI ──────────────────────────────
+
+CREATE TABLE instances (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT    NOT NULL UNIQUE,
+  base_url        TEXT    NOT NULL,          -- e.g. https://seedbox.example:8080
+  username        TEXT    NOT NULL,
+  password_enc    BLOB    NOT NULL,          -- see configuration.md § Secrets
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  poll_interval_s INTEGER NOT NULL DEFAULT 3,
+  allowed_paths   TEXT    NOT NULL DEFAULT '[]',  -- JSON array of save-path prefixes
+  tls_skip_verify INTEGER NOT NULL DEFAULT 0,
+  -- runtime status, updated by the poller
+  state           TEXT    NOT NULL DEFAULT 'unknown', -- ok | unreachable | unauthorised
+  last_error      TEXT,
+  last_ok_at      INTEGER,                   -- unix seconds
+  api_version     TEXT,                      -- probed; drives endpoint naming
+  app_version     TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE prowlarr (                      -- single row, id = 1
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  base_url     TEXT    NOT NULL,
+  api_key_enc  BLOB    NOT NULL,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  last_sync_at INTEGER,
+  last_error   TEXT
+);
+
+CREATE TABLE trackers (
+  id              INTEGER PRIMARY KEY,
+  slug            TEXT    NOT NULL UNIQUE,   -- stable local key, e.g. "example-hd"
+  name            TEXT    NOT NULL,
+  site_url        TEXT,
+  prowlarr_id     INTEGER,                   -- Prowlarr indexer id, if synced
+  prowlarr_synced INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL
+);
+
+-- Announce hosts are how a torrent is attributed to a tracker. Many hosts per tracker
+-- (announce.example.org, tracker.example.org, a passkey-per-host CDN, …).
+CREATE TABLE tracker_hosts (
+  tracker_id INTEGER NOT NULL REFERENCES trackers(id) ON DELETE CASCADE,
+  host       TEXT    NOT NULL,               -- lowercased hostname, no port
+  PRIMARY KEY (host)                         -- a host belongs to exactly one tracker
+);
+
+CREATE TABLE tracker_policies (              -- one row per tracker; see trackers.md
+  tracker_id        INTEGER PRIMARY KEY REFERENCES trackers(id) ON DELETE CASCADE,
+  min_seed_time_s   INTEGER,                 -- NULL = no obligation
+  min_ratio         REAL,
+  hnr_window_s      INTEGER,                 -- grace period after add
+  target_ratio      REAL,                    -- aspiration, not obligation
+  max_active        INTEGER,
+  notes             TEXT
+);
+
+CREATE TABLE tracker_categories (            -- from Prowlarr indexer capabilities
+  tracker_id  INTEGER NOT NULL REFERENCES trackers(id) ON DELETE CASCADE,
+  cat_id      INTEGER NOT NULL,              -- tracker-native id
+  newznab_id  INTEGER,                       -- normalised (2000 Movies, 5000 TV, …)
+  name        TEXT    NOT NULL,
+  parent_id   INTEGER,
+  PRIMARY KEY (tracker_id, cat_id)
+);
+
+-- ── Mirror: rebuilt from the instances ───────────────────────────────────────
+
+CREATE TABLE torrents (
+  instance_id   INTEGER NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  infohash      TEXT    NOT NULL,            -- v1 hash, lowercase hex
+  infohash_v2   TEXT,
+  name          TEXT    NOT NULL,
+  size          INTEGER NOT NULL,
+  progress      REAL    NOT NULL,
+  state         TEXT    NOT NULL,            -- qBittorrent state string, verbatim
+  dl_speed      INTEGER NOT NULL DEFAULT 0,
+  up_speed      INTEGER NOT NULL DEFAULT 0,
+  downloaded    INTEGER NOT NULL DEFAULT 0,
+  uploaded      INTEGER NOT NULL DEFAULT 0,
+  ratio         REAL    NOT NULL DEFAULT 0,
+  eta_s         INTEGER,
+  added_on      INTEGER NOT NULL,
+  completion_on INTEGER,
+  seeding_time_s INTEGER NOT NULL DEFAULT 0,
+  category      TEXT    NOT NULL DEFAULT '',
+  tags          TEXT    NOT NULL DEFAULT '', -- comma-separated, as qBittorrent gives it
+  save_path     TEXT    NOT NULL DEFAULT '',
+  tracker_id    INTEGER REFERENCES trackers(id) ON DELETE SET NULL,
+  tracker_msg   TEXT,                        -- e.g. "unregistered torrent"
+  -- derived by internal/policy, refreshed on change
+  risk          TEXT    NOT NULL DEFAULT 'none', -- none | watch | at_risk | breached
+  risk_reason   TEXT,
+  stale         INTEGER NOT NULL DEFAULT 0,  -- 1 when its instance is unreachable
+  first_seen_at INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, infohash)
+);
+
+CREATE INDEX idx_torrents_infohash   ON torrents(infohash);          -- cross-seed lookup
+CREATE INDEX idx_torrents_tracker    ON torrents(tracker_id, risk);
+CREATE INDEX idx_torrents_state      ON torrents(state);
+CREATE INDEX idx_torrents_updated    ON torrents(updated_at);
+CREATE INDEX idx_torrents_ratio      ON torrents(ratio);
+
+-- A torrent may announce to several trackers; tracker_id above is the primary
+-- attribution (first working announce). This table keeps the full picture.
+CREATE TABLE torrent_trackers (
+  instance_id INTEGER NOT NULL,
+  infohash    TEXT    NOT NULL,
+  url         TEXT    NOT NULL,
+  host        TEXT    NOT NULL,
+  status      INTEGER NOT NULL,              -- qBittorrent tracker status enum
+  msg         TEXT,
+  PRIMARY KEY (instance_id, infohash, url),
+  FOREIGN KEY (instance_id, infohash) REFERENCES torrents(instance_id, infohash)
+    ON DELETE CASCADE
+);
+
+-- Full-text search over torrent names. Kept in sync by triggers.
+CREATE VIRTUAL TABLE torrents_fts USING fts5(
+  name, content='torrents', content_rowid='rowid', tokenize='unicode61'
+);
+
+-- ── Owned: history and audit ─────────────────────────────────────────────────
+
+-- Coarse time series for graphs. One row per torrent per bucket, downsampled.
+CREATE TABLE torrent_samples (
+  instance_id INTEGER NOT NULL,
+  infohash    TEXT    NOT NULL,
+  bucket      INTEGER NOT NULL,              -- unix seconds, floor to 5 minutes
+  uploaded    INTEGER NOT NULL,
+  downloaded  INTEGER NOT NULL,
+  ratio       REAL    NOT NULL,
+  up_speed    INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, infohash, bucket)
+) WITHOUT ROWID;
+
+-- Per-instance and per-tracker rollups, hourly. Cheap to keep for years.
+CREATE TABLE rollup_hourly (
+  scope       TEXT    NOT NULL,              -- 'instance' | 'tracker'
+  scope_id    INTEGER NOT NULL,
+  hour        INTEGER NOT NULL,
+  torrents    INTEGER NOT NULL,
+  size        INTEGER NOT NULL,
+  uploaded    INTEGER NOT NULL,
+  downloaded  INTEGER NOT NULL,
+  PRIMARY KEY (scope, scope_id, hour)
+) WITHOUT ROWID;
+
+CREATE TABLE audit_log (
+  id          INTEGER PRIMARY KEY,
+  at          INTEGER NOT NULL,
+  actor       TEXT    NOT NULL,              -- 'ui' | 'cli' | 'system'
+  action      TEXT    NOT NULL,              -- 'delete' | 'add' | 'set_category' | …
+  instance_id INTEGER,
+  targets     TEXT    NOT NULL,              -- JSON array of infohashes
+  params      TEXT,                          -- JSON, secrets redacted
+  outcome     TEXT    NOT NULL,              -- 'ok' | 'partial' | 'error'
+  detail      TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX idx_audit_at ON audit_log(at DESC);
+
+CREATE TABLE notes (                         -- operator annotations, purely local
+  instance_id INTEGER NOT NULL,
+  infohash    TEXT    NOT NULL,
+  body        TEXT    NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, infohash)
+);
+
+-- ── Owned: auth ──────────────────────────────────────────────────────────────
+
+CREATE TABLE app_user (                      -- single row, id = 1
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  username      TEXT    NOT NULL,
+  password_hash TEXT    NOT NULL,            -- argon2id, encoded string form
+  updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE sessions (
+  token_hash  BLOB    PRIMARY KEY,           -- sha256 of the cookie value
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  user_agent  TEXT,
+  ip          TEXT
+);
+CREATE INDEX idx_sessions_expiry ON sessions(expires_at);
+
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+```
+
+## Notes on specific decisions
+
+**`(instance_id, infohash)` as the torrent key.** The same infohash legitimately exists
+on several instances; that is cross-seeding, not a duplicate. Making the pair the primary
+key means `SELECT … GROUP BY infohash HAVING COUNT(*) > 1` *is* the cross-seed report,
+with no extra bookkeeping.
+
+**qBittorrent state strings stored verbatim.** `state` keeps values like
+`stalledUP`, `pausedDL`, `checkingUP`, `missingFiles` exactly as received rather than
+mapping to a local enum. Mapping loses information, and new qBittorrent releases add
+states. The UI groups them for display; the database keeps the truth.
+
+**`tags` as a comma-separated string.** This mirrors qBittorrent's own representation.
+A normalised join table would be cleaner in the abstract, but every write would have to
+round-trip through the string form anyway, and the only query that needs it
+(`tags LIKE '%,x,%'`) is fast enough against a 100k-row table.
+
+**Soft delete, then hard delete.** A torrent that vanishes from an instance is removed
+from `torrents` immediately but its `audit_log` rows and `torrent_samples` survive, so
+"what happened to that release" remains answerable. `torrent_samples` for a gone torrent
+are pruned after the retention window like any other.
+
+**Primary tracker attribution is cached, not joined at query time.** `torrents.tracker_id`
+is resolved once (announce host → `tracker_hosts` → tracker) and stored, because sorting
+and filtering 100k rows by tracker must not require a per-row URL parse.
+
+## Retention
+
+| Table | Default retention | Mechanism |
+| --- | --- | --- |
+| `torrent_samples` | 14 days at 5-minute resolution | nightly `DELETE` by bucket |
+| `rollup_hourly` | 2 years | nightly `DELETE` by hour |
+| `audit_log` | 1 year | nightly `DELETE` by `at` |
+| `sessions` | on expiry | nightly `DELETE` by `expires_at` |
+
+A single maintenance goroutine runs the prune pass plus `PRAGMA incremental_vacuum` and
+`PRAGMA optimize` once a day, at a configurable hour. All windows are configurable; the
+defaults are chosen so a 10k-torrent, 5-instance deployment stays comfortably under a
+few hundred megabytes.
+
+## Migrations
+
+Numbered, forward-only SQL files in `migrations/`, embedded with `go:embed`:
+
+```
+migrations/0001_init.sql
+migrations/0002_add_tracker_categories.sql
+```
+
+On startup the store reads `schema_version`, applies every higher-numbered file in one
+transaction each, and refuses to start if the file set is older than the recorded
+version (that means a downgrade, and silently proceeding would corrupt data). No
+down-migrations: recovery is restore-from-backup, which is one file copy.
+
+`tm migrate` applies them without starting the server; `tm migrate --status` prints
+current and available versions.

@@ -1,0 +1,78 @@
+# Roadmap
+
+Milestones, in the order they unlock something usable. Each one should leave the project
+in a state where it does something worth running, rather than being a layer that only
+pays off later.
+
+## M0 — Bootstrap ✅
+
+Documentation only. This repository's current state: the design above, agreed before code
+exists so that the first commit is not also the first architecture decision.
+
+## M1 — See everything
+
+The point at which this replaces five browser tabs.
+
+- Config loading, SQLite store, migrations, embedded assets.
+- qBittorrent client: login, version probe, `sync/maindata` delta polling.
+- Poller pool with per-instance backoff and unreachable state.
+- `GET /api/v1/torrents` with filtering, sorting, keyset pagination, FTS search.
+- Login, session cookie, argon2id.
+- Frontend: app shell, virtualised table, filter bar, URL-as-state.
+- `tm serve`, `tm migrate`, `tm config`, `tm user set-password`.
+
+Instances are configured through the UI from day one — there is no file-only phase to
+migrate away from later.
+
+## M2 — Live and in control
+
+- SSE hub, subscribed deltas, resync semantics, connection status in the UI.
+- Action dispatcher: start, stop, force-start, recheck, reannounce, category, tags,
+  limits, auto-TMM.
+- Delete with confirmation and audit logging.
+- Add torrents: file upload, magnet, target instance, category/tags/save path.
+- Move / `set_location` with allowed-path validation.
+- Per-torrent detail drawer.
+- `tm torrent` and `tm instance` commands.
+
+## M3 — Trackers
+
+- Announce-host attribution, unattributed-host assignment UI.
+- Prowlarr connection, indexer sync, categories.
+- Tracker policies, risk evaluation, risk filter and badges.
+- Delete guard for open obligations.
+- Unregistered-torrent detection.
+- Per-tracker dashboard.
+- `tm tracker`, `tm prowlarr`.
+
+## M4 — Search and grab
+
+- Prowlarr search view: indexer and category scoping, result annotation against local
+  torrents, freeleech and seeder display.
+- Grab-to-instance with server-side `.torrent` fetch.
+- Cross-seed action for same-infohash-other-instance.
+- Cross-seed *candidate* surfacing for same-content-other-tracker.
+
+## M5 — History and operations
+
+- `torrent_samples`, `rollup_hourly`, the maintenance/prune pass.
+- History graphs in the detail drawer; per-tracker and per-instance charts.
+- Prometheus metrics, `healthz`/`readyz`.
+- `tm doctor`, `tm secret rotate`.
+- Audit log view in the UI.
+
+## Deferred
+
+Not planned, with the reason. Revisit only if the reason stops being true.
+
+| Idea | Why not now |
+| --- | --- |
+| Multi-user with roles | The stated deployment is one operator. Roles touch every query and every endpoint; adding them later to a working single-user app is far cheaper than carrying them through M1–M5. |
+| Docker image | The single static binary plus one SQLite file already deploys anywhere. A Dockerfile is ten lines whenever someone wants it, and not a design constraint. |
+| Multiple Prowlarr servers | No current need. The schema's single-row `prowlarr` table is the only thing that would change, and by then the requirements would be clearer. |
+| Transmission / Deluge / rTorrent support | The client abstraction would have to be designed against a second implementation to be any good, and speculatively generalising `internal/qbit` before that is how bad abstractions happen. |
+| Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. |
+| RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |
+| Tracker website scraping for ratio/bonus | Per-site login flows and HTML scraping are a permanent maintenance treadmill, and the credentials involved are the ones most worth not holding. |
+| OpenTelemetry tracing | Histograms plus `request_id`-correlated logs answer the same questions at this scale. |
+| Mobile-native app | The web UI is responsive. A second client is a second project. |

@@ -1,0 +1,155 @@
+# Architecture
+
+## Shape
+
+One process. One SQLite file. No broker, no external cache, no sidecar.
+
+```
+                     ┌─────────────────────────── tm (single binary) ──────────────────────────┐
+                     │                                                                         │
+  browser ──HTTP/1.1─┼─▶ http server ─┬─▶ api handlers ──▶ store (SQLite) ◀─┬── poller pool     │
+      ▲              │                │                       ▲             │   (1 goroutine   │
+      │              │                ├─▶ sse hub ────────────┘             │    per instance) │
+      └──SSE─────────┼────────────────┘                                     │        │         │
+                     │                └─▶ static assets (go:embed)          │        │         │
+                     │                                                      │        ▼         │
+                     │   action dispatcher ──────────────────────────────────┴──▶ qbit client   │
+                     │            │                                                            │
+                     │            └────────────────────────────────▶ prowlarr client           │
+                     └─────────────────────────────────────────────────────────────────────────┘
+                                          │                                  │
+                                          ▼                                  ▼
+                              qBittorrent instances (N)              Prowlarr (1)
+```
+
+Data flows in exactly two directions:
+
+- **Inbound (hot path).** Pollers → store → SSE hub → browser. Continuous, per instance,
+  never blocked by the HTTP layer.
+- **Outbound (cold path).** Browser → api handler → action dispatcher → qbit client →
+  instance. Synchronous from the user's point of view; the resulting state change is
+  observed on the *next* poll, not assumed.
+
+The important consequence: **handlers never write torrent state into the store.** A
+successful pause returns "accepted", and the row flips to paused when the instance says
+so. This removes an entire class of divergence bug at the cost of up to one poll
+interval of latency, which the UI hides with an optimistic pending marker.
+
+## Package layout
+
+```
+cmd/tm/                 main(); wires urfave/cli commands
+internal/config/        YAML bootstrap file, env overrides, validation
+internal/store/         SQLite access, migrations, queries; the only package with SQL
+internal/model/         plain structs shared across layers (no behaviour, no imports)
+internal/qbit/          qBittorrent Web API v2 client (auth, sync, actions)
+internal/prowlarr/      Prowlarr v1 API client (indexers, capabilities, search, grab)
+internal/poller/        per-instance poll loop, delta application, backoff
+internal/policy/        tracker policy evaluation → risk states
+internal/action/        write dispatcher: validation, fan-out, audit
+internal/api/           HTTP handlers, routing, request/response types
+internal/sse/           broadcast hub, client registry, delta framing
+internal/auth/          argon2id hashing, session cookies, middleware
+internal/secret/        encryption of stored credentials
+internal/metrics/       Prometheus collectors
+internal/web/           go:embed of the static frontend
+web/                    the frontend itself (html, css, js) — see frontend.md
+docs/                   this documentation
+migrations/             numbered .sql files, embedded
+```
+
+Rules that keep this from rotting:
+
+- `internal/model` imports nothing from the project. Everything may import it.
+- Only `internal/store` contains SQL. Handlers never see a `*sql.DB`.
+- `internal/qbit` and `internal/prowlarr` know nothing about the store or the config
+  file; they take a struct of connection details and return typed results.
+- `internal/api` performs no I/O against instances directly — it goes through
+  `internal/action` so that validation and audit cannot be bypassed.
+
+## The poll loop
+
+One goroutine per instance, all supervised by the poller pool. Each iteration:
+
+1. Ensure a session. qBittorrent's `/api/v2/auth/login` returns an `SID` cookie; the
+   client reuses it and re-authenticates on a `403`.
+2. Call `/api/v2/sync/maindata?rid=<last>`. This is qBittorrent's **incremental** endpoint:
+   it returns only what changed since the given request id, plus a new `rid`. A full
+   snapshot arrives when `full_update: true` (first poll, or after the server rotated
+   its buffer). Using this instead of `/torrents/info` is what makes a 10k-torrent
+   instance cheap to watch at a 3-second cadence.
+3. Normalise the delta into `model.TorrentDelta` — added, changed-fields, removed.
+4. Apply to the store in one transaction: upsert changed torrents, soft-delete removed
+   ones, refresh instance totals.
+5. Emit the delta to the SSE hub. The hub only forwards; it never queries.
+6. Periodically (default every 60s, independent of the fast loop) fetch per-torrent
+   tracker lists for torrents whose tracker attribution is unknown, and write history
+   samples.
+
+Failure handling is per instance:
+
+- Transport or auth failure → exponential backoff, 1s → 60s, with jitter. `rid` is reset
+  to 0 so the next success is a full resync.
+- The instance's row is marked `unreachable` with the error and a timestamp. The UI
+  renders its torrents dimmed and stale-labelled rather than hiding them, because
+  "I can't see it" and "it's gone" must look different.
+- `N` consecutive failures raise a metric, not a shutdown.
+
+### Version compatibility
+
+qBittorrent 5.0 renamed `/torrents/pause` and `/torrents/resume` to `/torrents/stop` and
+`/torrents/start`. The client probes `/api/v2/app/webapiVersion` on login, caches the
+version per instance, and selects endpoint names from it. This detail is called out here
+because it is the single most likely source of "works on my seedbox, not yours".
+
+## The write path
+
+`internal/action` is the only way state changes reach an instance.
+
+1. **Resolve.** A request names torrents as `(instance_id, infohash)` pairs. Each is
+   looked up in the store; unknown pairs fail the whole request before anything is sent.
+2. **Authorise & validate.** Destructive actions (`delete`, `move`, `set_location`) check
+   an explicit confirmation field. Save-path moves are checked against the instance's
+   allowed path prefixes from config.
+3. **Group.** Pairs are grouped by instance so each instance receives one batched call
+   (qBittorrent accepts pipe-separated hash lists) instead of one call per torrent.
+4. **Dispatch.** Groups run concurrently, one goroutine per instance, bounded context
+   timeout.
+5. **Audit.** Every group writes an `audit_log` row: action, hashes, instance, outcome,
+   instance response, duration.
+6. **Report.** The response is per-instance partial success — `{"ok": [...], "failed":
+   [{"instance": 2, "error": "..."}]}`. A partial failure is a 207, not a 500, because
+   the user needs to know *which* half happened.
+
+Adding a torrent is the one action that is not a fan-out: it targets exactly one
+instance, may carry a file upload or a magnet, and (when the source is a Prowlarr
+release) fetches the `.torrent` server-side before forwarding it. See
+[prowlarr.md](prowlarr.md).
+
+## Concurrency and ownership
+
+| State | Owner | Access by others |
+| --- | --- | --- |
+| A row in `torrents` | the instance's poller | read-only via store queries |
+| `rid` / session cookie | the instance's qbit client | not shared |
+| SSE client set | the hub | via channel send only |
+| SQLite connection | `store` | pooled; writes serialised by WAL + a single writer conn |
+
+SQLite runs in WAL mode with `busy_timeout`, one dedicated writer connection and a
+read pool. Pollers batch their writes per iteration, so writer contention is bounded by
+the number of instances times the poll rate, not by torrent count.
+
+## Why these choices
+
+- **SQLite over in-memory** — history for graphs, survival across restarts, and the
+  ability to answer "show everything sorted by ratio" without fanning out. One file is
+  still a trivial deployment.
+- **SSE over WebSockets** — the data flow is one-directional (server → browser). SSE is
+  plain HTTP, auto-reconnects in the browser with `Last-Event-ID`, needs no framing
+  library, and survives reverse proxies that dislike upgrades. Commands travel over
+  ordinary `POST`s, where their status codes are useful.
+- **SSE over client polling** — the poller already knows the exact moment something
+  changed; re-deriving that in the browser wastes a request per tab per interval.
+- **Prowlarr over per-site adapters** — tracker definitions, categories and search are a
+  maintenance treadmill. Prowlarr already runs that treadmill and most users of this
+  tool already run Prowlarr.

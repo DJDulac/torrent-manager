@@ -1,0 +1,233 @@
+# HTTP API
+
+JSON over HTTP, served from the same origin as the UI under `/api/v1`. It is a private
+API for this frontend, not a public contract — but it is documented, stable within a
+minor version, and usable from `curl`.
+
+## Conventions
+
+- Request and response bodies are `application/json; charset=utf-8`, except
+  `POST /api/v1/torrents` which accepts `multipart/form-data` for `.torrent` uploads.
+- Timestamps are unix seconds (integers). Sizes are bytes. Speeds are bytes/second.
+  Durations in request bodies are seconds.
+- A torrent is addressed as `{"instance": <id>, "hash": "<infohash>"}`. Bare hashes are
+  never accepted for writes — the same hash can exist on several instances, and guessing
+  which one the caller meant is how data gets deleted from the wrong box.
+- Mutating requests require the session cookie **and** a matching `X-CSRF-Token` header
+  (double-submit against a `tm_csrf` cookie).
+- `Idempotency-Key` is honoured on `POST /torrents` and `POST /torrents/actions`;
+  a repeat within 10 minutes returns the original response instead of acting twice.
+
+### Errors
+
+```json
+{ "error": { "code": "instance_unreachable",
+             "message": "seedbox-nl: dial tcp 10.0.0.5:8080: connect: connection refused",
+             "details": { "instance": 3 } } }
+```
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `unauthenticated` | 401 | No or expired session |
+| `csrf` | 403 | Missing/mismatched CSRF token |
+| `not_found` | 404 | Unknown torrent, instance or tracker |
+| `validation` | 422 | Malformed body, unknown field, out-of-range value |
+| `confirmation_required` | 422 | Destructive action without `"confirm": true` |
+| `path_not_allowed` | 422 | Target save path outside the instance's allowed prefixes |
+| `instance_unreachable` | 502 | The instance failed to respond |
+| `rate_limited` | 429 | Login throttle |
+| `partial` | 207 | Multi-instance action partially succeeded (body lists both sides) |
+
+## Auth
+
+```http
+POST   /api/v1/auth/login     {"username": "...", "password": "..."}  → sets tm_session
+POST   /api/v1/auth/logout                                            → clears it
+GET    /api/v1/auth/session                                           → {"username","expires_at"}
+POST   /api/v1/auth/password  {"current": "...", "new": "..."}
+```
+
+Login is rate-limited per IP (`security.login_rate_limit`) and its failures are logged at
+`warn` with the source address. Success rotates the session token.
+
+## Torrents
+
+### `GET /api/v1/torrents`
+
+The main read. Server-side filtering, sorting and pagination — the browser never receives
+100k rows.
+
+| Parameter | Example | Notes |
+| --- | --- | --- |
+| `q` | `q=ubuntu+24.04` | FTS5 match on name |
+| `instance` | `instance=1,4` | Repeatable or comma-separated |
+| `tracker` | `tracker=example-hd` | Tracker slug |
+| `state` | `state=stalledUP,downloading` | qBittorrent state strings |
+| `group` | `group=seeding` | Coarse buckets: `downloading`, `seeding`, `paused`, `checking`, `errored` |
+| `category` / `tag` | `tag=archive` | Exact match |
+| `risk` | `risk=at_risk,breached` | See [trackers.md](trackers.md) |
+| `unregistered` | `unregistered=true` | Tracker message indicates removal |
+| `cross_seed` | `cross_seed=true` | Only hashes present on >1 instance |
+| `ratio_lt` / `ratio_gt` | `ratio_lt=1.0` | |
+| `added_before` / `added_after` | unix seconds | |
+| `sort` | `sort=-up_speed` | `-` prefix for descending |
+| `limit` / `cursor` | `limit=200` | Keyset pagination; `limit` max 1000 |
+
+```json
+{
+  "items": [{
+    "instance": 1, "instance_name": "seedbox-nl",
+    "hash": "3f2a…", "name": "Some.Release.2024.1080p",
+    "size": 8589934592, "progress": 1, "state": "stalledUP",
+    "up_speed": 1048576, "dl_speed": 0,
+    "uploaded": 21474836480, "downloaded": 8589934592, "ratio": 2.5,
+    "added_on": 1758400000, "completion_on": 1758403600, "seeding_time": 864000,
+    "category": "movies", "tags": ["archive"], "save_path": "/data/movies",
+    "tracker": {"slug": "example-hd", "name": "Example HD", "message": null},
+    "risk": "none", "cross_seed_count": 2, "stale": false
+  }],
+  "next_cursor": "eyJ…",
+  "total": 10432,
+  "revision": 88213
+}
+```
+
+`revision` is a monotonic store counter. Pass it to the SSE stream to detect a missed
+window; see below.
+
+### Related reads
+
+```http
+GET /api/v1/torrents/{instance}/{hash}          full detail incl. trackers, files, notes
+GET /api/v1/torrents/{instance}/{hash}/history  ?range=7d  → samples for graphing
+GET /api/v1/torrents/{instance}/{hash}/peers    live passthrough, not cached
+PUT /api/v1/torrents/{instance}/{hash}/note     {"body": "..."}
+```
+
+### `POST /api/v1/torrents` — add
+
+`multipart/form-data`, so files and fields travel together:
+
+| Field | Notes |
+| --- | --- |
+| `instance` | Required, target instance id |
+| `file` | Repeatable `.torrent` upload |
+| `magnet` | Repeatable magnet URI |
+| `release_guid` | Repeatable Prowlarr release id — server fetches the `.torrent` itself |
+| `category`, `tags`, `save_path` | Optional |
+| `paused` | Add stopped, e.g. to hard-link before starting |
+| `skip_checking`, `seq_download`, `first_last_piece` | Optional qBittorrent flags |
+| `upload_limit`, `download_limit`, `ratio_limit`, `seeding_time_limit` | Optional |
+
+`save_path` is validated against the instance's allowed prefixes. Response is
+`{"added": [{"hash": "...", "name": "..."}], "duplicates": [...], "failed": [...]}`;
+a hash already present on that instance is reported as a duplicate, not an error.
+
+### `POST /api/v1/torrents/actions` — everything else
+
+One endpoint, discriminated by `action`, so batching across instances has one code path:
+
+```json
+{
+  "action": "set_category",
+  "targets": [{"instance": 1, "hash": "3f2a…"}, {"instance": 4, "hash": "9b71…"}],
+  "params": {"category": "archive"}
+}
+```
+
+| `action` | `params` | Destructive |
+| --- | --- | --- |
+| `start` / `stop` | — | |
+| `force_start` | `{"enabled": bool}` | |
+| `recheck` | — | |
+| `reannounce` | — | |
+| `set_category` | `{"category": string}` | |
+| `add_tags` / `remove_tags` | `{"tags": [string]}` | |
+| `set_location` | `{"path": string, "confirm": true}` | yes — moves data |
+| `set_limits` | `{"upload": int, "download": int, "ratio": float, "seeding_time": int}` | |
+| `set_auto_tmm` | `{"enabled": bool}` | |
+| `delete` | `{"delete_files": bool, "confirm": true}` | yes when `delete_files` |
+| `cross_seed` | `{"to_instance": int, "save_path": string, "skip_checking": bool}` | |
+
+`delete` and `set_location` require `"confirm": true`. `targets` is always an explicit
+list — there is no "apply to current filter" server-side, because a filter that shifts
+between rendering and submitting would delete the wrong torrents. The UI resolves its
+selection to hashes first.
+
+Response, including the partial case (HTTP 207):
+
+```json
+{ "ok": [{"instance": 1, "count": 1}],
+  "failed": [{"instance": 4, "hash": "9b71…", "error": "instance_unreachable"}] }
+```
+
+## Instances, trackers, search
+
+```http
+GET    /api/v1/instances                 list with live state, totals, version
+POST   /api/v1/instances                 create (tests connectivity first)
+PUT    /api/v1/instances/{id}            update
+DELETE /api/v1/instances/{id}            removes the instance and its mirrored rows
+POST   /api/v1/instances/{id}/test       re-run the connectivity check
+GET    /api/v1/instances/{id}/preferences  save paths, categories, tags, speed limits
+
+GET    /api/v1/trackers                  with torrent counts, totals, risk rollup
+POST   /api/v1/trackers                  manual tracker (not in Prowlarr)
+PUT    /api/v1/trackers/{slug}           name, site, hosts
+PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
+GET    /api/v1/trackers/{slug}/categories
+
+GET    /api/v1/prowlarr                  config + last sync status
+PUT    /api/v1/prowlarr                  base_url + api_key (tests first)
+POST   /api/v1/prowlarr/sync             pull indexers, capabilities, categories
+GET    /api/v1/search?q=&indexer=&cat=   proxied Prowlarr search — see prowlarr.md
+
+GET    /api/v1/stats?range=24h           dashboard rollups
+GET    /api/v1/audit?limit=&cursor=      action history
+GET    /api/v1/healthz                   unauthenticated liveness
+GET    /metrics                          Prometheus, see observability.md
+```
+
+## `GET /api/v1/events` — SSE stream
+
+```
+GET /api/v1/events?revision=88213
+Accept: text/event-stream
+```
+
+The hub sends named events; `id:` carries the store revision, so the browser's automatic
+`Last-Event-ID` reconnect resumes where it left off.
+
+```
+event: torrents
+id: 88214
+data: {"changed":[{"instance":1,"hash":"3f2a…","up_speed":2097152,"ratio":2.51}],
+       "removed":[{"instance":4,"hash":"9b71…"}]}
+
+event: instance
+id: 88215
+data: {"instance":3,"state":"unreachable","error":"connection refused"}
+
+event: resync
+id: 88216
+data: {"reason":"revision_gap"}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `torrents` | Partial rows: only the fields that changed, plus the key. |
+| `instance` | Instance state/totals changed. |
+| `tracker` | Policy or sync changed; affects risk badges. |
+| `action` | An action completed (so other tabs update). |
+| `resync` | The client is too far behind — refetch `GET /torrents` and continue. |
+| `ping` | Comment-only keepalive every 20s, to defeat idle proxy timeouts. |
+
+The hub keeps a bounded ring buffer of recent deltas. A reconnect whose `Last-Event-ID`
+predates the buffer gets a `resync` rather than a silently incomplete stream. Deltas are
+coalesced per connection at a configurable minimum interval (default 500ms) so a burst on
+a busy instance cannot flood a slow client, and a client whose send buffer fills is
+dropped with a `resync` on its next connect.
+
+Only torrents matching the connection's **subscribed filter** are sent; the browser
+declares it on connect with the same query parameters as `GET /torrents`. Watching one
+tracker's 200 torrents should not stream all 100k.
