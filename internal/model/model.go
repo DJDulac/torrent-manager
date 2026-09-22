@@ -101,8 +101,11 @@ type Torrent struct {
 	RiskReason   string      `json:"risk_reason,omitempty"`
 	Unregistered bool        `json:"unregistered"`
 	CrossSeed    int         `json:"cross_seed_count"`
-	Stale        bool        `json:"stale"`
-	Note         string      `json:"note,omitempty"`
+	// ContentKey groups torrents that carry the same content. Empty until
+	// the content scan has looked at this torrent.
+	ContentKey string `json:"content_key,omitempty"`
+	Stale      bool   `json:"stale"`
+	Note       string `json:"note,omitempty"`
 }
 
 // Ref returns the torrent's identity.
@@ -220,4 +223,89 @@ func Active(state string) bool {
 		return true
 	}
 	return false
+}
+
+// Content statuses, as stored in torrent_content.
+const (
+	// ContentOK means the identity was computed.
+	ContentOK = "ok"
+	// ContentRetry means a transient failure; try again later.
+	ContentRetry = "retry"
+	// ContentUnsupported means nothing retryable — a torrent with no file
+	// list, or no piece hashes to digest. Retrying cannot change it.
+	ContentUnsupported = "unsupported"
+)
+
+// Content is one torrent's content identity, keyed by infohash because
+// that is what it is a property of.
+type Content struct {
+	InfoHash    string `json:"infohash"`
+	Status      string `json:"status"`
+	Algo        int    `json:"algo"`
+	LayoutKey   string `json:"layout_key,omitempty"`
+	LooseKey    string `json:"loose_key,omitempty"`
+	PieceDigest string `json:"piece_digest,omitempty"`
+	PieceLength int64  `json:"piece_length,omitempty"`
+	FileCount   int    `json:"file_count"`
+	ContentSize int64  `json:"content_size"`
+	Private     bool   `json:"private"`
+	BaseName    string `json:"base_name,omitempty"`
+	Attempts    int    `json:"attempts,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	ScannedAt   int64  `json:"scanned_at,omitempty"`
+}
+
+// ContentGroup is a set of torrents that carry the same content.
+type ContentGroup struct {
+	Key         string `json:"key"`
+	SampleName  string `json:"sample_name"`
+	ContentSize int64  `json:"content_size"`
+	FileCount   int    `json:"file_count"`
+
+	// Members counts (instance, infohash) pairs; Hashes counts distinct
+	// infohashes. They differ when the same torrent sits on two instances.
+	Members int `json:"members"`
+	Hashes  int `json:"hashes"`
+
+	// Variants is how many distinct piece digests the group holds. One
+	// means every member is proven byte-identical. More than one means at
+	// least one member could not be *proven* identical — usually a
+	// different piece length — which is not the same as being different.
+	Variants int  `json:"variants"`
+	Verified bool `json:"verified"`
+
+	// Unattributed counts members whose announce list has not been fetched
+	// yet. While it is non-zero the tracker sets below are incomplete, and
+	// callers must not present "missing from" as an answer.
+	Unattributed int `json:"unattributed"`
+
+	On          []TrackerRef `json:"on"`
+	MissingFrom []TrackerRef `json:"missing_from"`
+}
+
+// AttributionPending reports whether the tracker sets are still
+// incomplete, in which case "missing from" would be confidently wrong.
+func (g ContentGroup) AttributionPending() bool { return g.Unattributed > 0 }
+
+// ContentMember is one torrent inside a group.
+type ContentMember struct {
+	Torrent
+
+	PieceDigest string `json:"piece_digest,omitempty"`
+	// Variant indexes the distinct piece digests within the group, so the
+	// UI can say which members agree with which.
+	Variant int `json:"variant"`
+	// Verified means this member shares a piece digest with at least one
+	// other member, which proves their content is byte-identical.
+	Verified bool `json:"verified"`
+}
+
+// ScanState is the content scan's persisted progress.
+type ScanState struct {
+	Paused       bool   `json:"paused"`
+	Sweep        int    `json:"sweep"`
+	SweepStarted int64  `json:"sweep_started,omitempty"`
+	LastRunAt    int64  `json:"last_run_at,omitempty"`
+	ScannedTotal int64  `json:"scanned_total"`
+	Cursor       string `json:"-"`
 }

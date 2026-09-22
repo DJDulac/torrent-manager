@@ -17,6 +17,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/action"
 	"github.com/sblah/torrent-manager/internal/api"
 	"github.com/sblah/torrent-manager/internal/auth"
+	"github.com/sblah/torrent-manager/internal/content"
 	"github.com/sblah/torrent-manager/internal/indexer"
 	"github.com/sblah/torrent-manager/internal/metrics"
 	"github.com/sblah/torrent-manager/internal/poller"
@@ -63,6 +64,7 @@ func runServe(ctx context.Context, a *app) error {
 	pollers := poller.New(a.store, hub, clients, cfg.Poll, a.log)
 	risk := poller.NewRiskRunner(a.store, hub, a.log)
 	maintenance := poller.NewMaintenance(a.store, cfg.Database, a.log)
+	scanner := content.NewScanner(a.store, hub, clients, cfg.Content, cfg.Poll.Timeout, a.log)
 	dispatcher := action.New(a.store, clients, hub, cfg.Actions, cfg.Poll, a.log)
 	indexers := indexer.New(a.store, a.log)
 	authManager := auth.New(a.store, cfg.Security, cfg.Server.TrustedProxies)
@@ -75,6 +77,7 @@ func runServe(ctx context.Context, a *app) error {
 		Hub:     hub,
 		Pollers: pollers,
 		Risk:    risk,
+		Content: scanner,
 		Clients: clients,
 		Config:  cfg,
 		Log:     a.log,
@@ -87,7 +90,7 @@ func runServe(ctx context.Context, a *app) error {
 	runCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
 
-	done := make(chan struct{}, 4)
+	done := make(chan struct{}, 8)
 	start := func(name string, fn func(context.Context)) {
 		go func() {
 			defer func() { done <- struct{}{} }()
@@ -105,7 +108,8 @@ func runServe(ctx context.Context, a *app) error {
 	start("risk", risk.Run)
 	start("maintenance", maintenance.Run)
 	start("prowlarr-sync", func(c context.Context) { periodicSync(c, a, indexers) })
-	workers += 3
+	start("content-scan", scanner.Run)
+	workers += 4
 
 	httpServer := &http.Server{
 		Addr:              cfg.Server.Listen,

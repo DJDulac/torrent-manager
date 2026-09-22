@@ -98,12 +98,19 @@ torrent seeded from two boxes — and the `cross_seed` action creates it on purp
 adding the torrent to a second instance pointed at existing data, optionally skipping the
 hash check.
 
-**Same content, several trackers.** Different infohash, same files. Detected
-heuristically from normalised release name and exact total size, and surfaced only as a
-*candidate* in Prowlarr search results — never acted on automatically. Getting this wrong
-means a torrent that fails its hash check and re-downloads terabytes, so the tool
-suggests and the operator decides. Dedicated tools exist for doing this at scale; this is
-a prompt, not a replacement for them.
+**Same content, several trackers.** Different infohash, same files. This is what the
+[Content view](content.md) is for: torrents are grouped by their file layout, and a
+group is *verified* when its members share piece hashes, which proves the bytes are
+identical without reading a single file. A group names the trackers that hold the content
+and the ones that are missing it.
+
+The same weaker heuristic — normalised release name and exact total size — still
+annotates Prowlarr search results, where there is no local `.torrent` to compare against.
+
+Neither is ever acted on automatically. Getting it wrong means a torrent that fails its
+hash check and re-downloads terabytes, so the tool suggests and the operator decides.
+The piece-hash proof makes the suggestion much stronger; it does not change who
+decides.
 
 ## Aggregation
 

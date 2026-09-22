@@ -263,6 +263,16 @@ func (s *Store) Prune(ctx context.Context, retainSamples, retainRollups, retainA
 		n, _ := res.RowsAffected()
 		out[sp.table] = n
 	}
+	// Content identities whose torrent is no longer mirrored anywhere.
+	// There is no foreign key on purpose — the identity is a property of
+	// the infohash and outlives any one instance holding it — so this is
+	// where the orphans go.
+	if n, err := s.PruneOrphanContent(ctx); err != nil {
+		return out, err
+	} else {
+		out["torrent_content"] = n
+	}
+
 	// Samples whose torrent is long gone: keep them only while the audit
 	// window can still explain what happened to it.
 	res, err := s.db.ExecContext(ctx, `

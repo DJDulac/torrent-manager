@@ -74,6 +74,12 @@ function render(t, samples) {
       row('Infohash', el('span', { class: 'mono' }, t.hash)),
       t.also_on && t.also_on.length > 1
         ? row('Cross-seeded', `on ${fmt.plural(t.also_on.length, 'instance')}`)
+        : null,
+      t.content_key
+        ? row('Same content', el('a', {
+            href: `?view=content&q=${encodeURIComponent(t.name)}`,
+            title: t.content_key,
+          }, 'see every copy and which trackers are missing it'))
         : null),
 
     samples.length > 1 ? el('div', {},

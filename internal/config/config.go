@@ -22,6 +22,7 @@ type Config struct {
 	Database Database `yaml:"database"`
 	Security Security `yaml:"security"`
 	Poll     Poll     `yaml:"poll"`
+	Content  Content  `yaml:"content"`
 	Actions  Actions  `yaml:"actions"`
 	Log      Log      `yaml:"log"`
 	Metrics  Metrics  `yaml:"metrics"`
@@ -74,6 +75,19 @@ type Poll struct {
 	BackoffMin             time.Duration `yaml:"backoff_min"`
 	BackoffMax             time.Duration `yaml:"backoff_max"`
 	MaxConcurrentInstances int           `yaml:"max_concurrent_instances"`
+}
+
+// Content bounds the content-identity scan. It needs one
+// torrents/export per infohash, so the defaults are deliberately gentle:
+// the scan is never urgent, and an operator on a metered seedbox should be
+// able to slow it down rather than turn it off.
+type Content struct {
+	Enabled      bool          `yaml:"enabled"`
+	Batch        int           `yaml:"batch"`
+	Interval     time.Duration `yaml:"interval"`
+	IdleInterval time.Duration `yaml:"idle_interval"`
+	RetryBackoff time.Duration `yaml:"retry_backoff"`
+	MaxAttempts  int           `yaml:"max_attempts"`
 }
 
 type Actions struct {
@@ -132,6 +146,14 @@ func Default() Config {
 			RequireDeleteConfirmation: true,
 			MaxBatch:                  500,
 			Timeout:                   60 * time.Second,
+		},
+		Content: Content{
+			Enabled:      true,
+			Batch:        20,
+			Interval:     5 * time.Second,
+			IdleInterval: 15 * time.Minute,
+			RetryBackoff: time.Hour,
+			MaxAttempts:  6,
 		},
 		Log:     Log{Level: "info", Format: "auto"},
 		Metrics: Metrics{Enabled: true, Path: "/metrics"},
@@ -278,6 +300,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Actions.MaxBatch < 1 {
 		problems = append(problems, "actions.max_batch must be at least 1")
+	}
+	if c.Content.Batch < 1 {
+		problems = append(problems, "content.batch must be at least 1")
+	}
+	if c.Content.Interval < time.Second {
+		problems = append(problems, "content.interval must be at least 1s")
+	}
+	if c.Content.MaxAttempts < 1 {
+		problems = append(problems, "content.max_attempts must be at least 1")
 	}
 	switch c.Log.Level {
 	case "trace", "debug", "info", "warn", "error":

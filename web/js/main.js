@@ -12,6 +12,7 @@ import * as detail from './detail.js';
 import * as search from './search.js';
 import * as settings from './settings.js';
 import * as overview from './overview.js';
+import * as content from './content.js';
 import * as fmt from './format.js';
 
 let table = null;
@@ -39,6 +40,7 @@ async function init() {
   search.bind();
   settings.bind(() => refreshReference());
   overview.bind({ onFilter: (patch) => jumpToTorrents(patch) });
+  content.bind({ onShowInTable: (patch) => jumpToTorrents(patch) });
   bindChrome();
   bindKeyboard();
 
@@ -46,6 +48,11 @@ async function init() {
   stream.onState(renderConnection);
   stream.onInstance(() => refreshReference());
   stream.onTracker(() => refreshReference());
+  stream.onContent(() => {
+    // Only the scan banner needs to move; re-rendering the whole list
+    // under the operator would be worse than a slightly stale count.
+    if (!$('#view-content').hidden) content.loadScan();
+  });
 
   store.filter = fromURL();
   renderFilterBar(store.filter);
@@ -78,6 +85,7 @@ async function refreshReference() {
     settings.renderInstances(instances);
     settings.renderTrackers(trackers);
     overview.refresh(instances, trackers);
+    content.setTrackers(trackers);
 
     populateOptions($('#f-instance'), instances, {
       value: (i) => i.id,
@@ -297,7 +305,7 @@ function applyFilterQuiet(patch) {
 }
 
 function showView(view) {
-  const views = ['overview', 'torrents', 'trackers', 'search', 'settings'];
+  const views = ['overview', 'torrents', 'trackers', 'content', 'search', 'settings'];
   if (!views.includes(view)) view = 'overview';
   for (const name of views) {
     $(`#view-${name}`).hidden = name !== view;
@@ -311,12 +319,13 @@ function showView(view) {
   if (view !== 'torrents') $('#selection-bar').hidden = true;
   if (view === 'settings') refreshProwlarr();
   if (view === 'overview') overview.load();
+  if (view === 'content') content.load();
 }
 
 /** Jump to the torrent table under a filter, from a dashboard link. */
 function jumpToTorrents(patch) {
   const filter = { ...store.filter, view: 'torrents' };
-  for (const key of ['risk', 'unregistered', 'cross_seed', 'stale']) delete filter[key];
+  for (const key of ['risk', 'unregistered', 'cross_seed', 'stale', 'content_key']) delete filter[key];
   Object.assign(filter, patch);
   renderFilterBar(filter);
   showView('torrents');

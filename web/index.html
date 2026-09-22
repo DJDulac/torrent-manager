@@ -20,6 +20,7 @@
       <button data-view="overview" aria-current="page">Overview</button>
       <button data-view="torrents">Torrents</button>
       <button data-view="trackers">Trackers</button>
+      <button data-view="content">Content</button>
       <button data-view="search">Search</button>
       <button data-view="settings">Settings</button>
     </nav>
@@ -154,6 +155,50 @@
           <thead><tr><th>Host</th><th class="num">Torrents</th><th></th></tr></thead>
           <tbody></tbody>
         </table></div>
+      </div>
+    </section>
+
+    <!-- Content: torrents grouped by the content they carry -->
+    <section class="view padded" id="view-content" hidden>
+      <div class="card" id="content-scan" data-state="running">
+        <div class="scan-row">
+          <p class="hint" id="content-scan-text">Loading…</p>
+          <button class="small" id="content-pause" hidden>Pause scan</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Same content</h2>
+        <p class="hint">Torrents grouped by the files they hold, whatever the release
+          folder is called. Most groups are one release cross-seeded to several
+          trackers, so the useful column is the last one: who does not have it.</p>
+
+        <div class="viz-filters">
+          <input class="search" id="content-q" type="search" placeholder="Search names…"
+                 aria-label="Search content names" autocomplete="off">
+          <select id="content-tracker" aria-label="Tracker">
+            <option value="">Any tracker</option>
+          </select>
+          <label class="checkbox">
+            <input type="checkbox" id="content-missing">
+            <span>Only content missing from a tracker I use</span>
+          </label>
+        </div>
+
+        <div class="table-scroll"><table class="grid" id="content-table">
+          <thead><tr>
+            <th><span class="visually-hidden">Expand</span></th>
+            <th>Content</th><th class="num">Size</th><th class="num">Files</th>
+            <th class="num">Releases / copies</th><th>Proof</th>
+            <th>On</th><th>Missing from</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table></div>
+
+        <div class="card-actions">
+          <button class="small" id="content-more" hidden>Load more</button>
+          <span class="hint" id="content-count"></span>
+        </div>
       </div>
     </section>
 

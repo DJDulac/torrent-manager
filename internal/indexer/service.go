@@ -17,6 +17,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/sblah/torrent-manager/internal/content"
 	"github.com/sblah/torrent-manager/internal/metrics"
 	"github.com/sblah/torrent-manager/internal/model"
 	"github.com/sblah/torrent-manager/internal/prowlarr"
@@ -499,34 +500,14 @@ func (s *Service) annotate(ctx context.Context, r prowlarr.Release) (LocalInfo, 
 	if err != nil {
 		return info, err
 	}
-	want := NormaliseRelease(r.Title)
+	want := content.NormaliseRelease(r.Title)
 	for _, t := range candidates {
-		if NormaliseRelease(t.Name) == want {
+		if content.NormaliseRelease(t.Name) == want {
 			info.CrossSeedCandidate = true
 			info.CandidateOn = append(info.CandidateOn, t.Instance)
 		}
 	}
 	return info, nil
-}
-
-// NormaliseRelease reduces a release name to a comparable form, so
-// "Some.Release-GRP" and "Some Release GRP" match.
-func NormaliseRelease(name string) string {
-	var b strings.Builder
-	lastSpace := true
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-			lastSpace = false
-		default:
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 func (s *Service) resolveIndexers(ctx context.Context, slugs []string) ([]int64, map[string]model.Tracker, error) {

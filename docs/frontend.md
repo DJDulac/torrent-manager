@@ -54,6 +54,7 @@ web/
     viz.css               chart palette and marks — see § Data visualisation
   js/
     main.js               entry point: wiring, routing, lifecycle
+    content.js            content groups: who holds a release, who is missing it
     overview.js           the homepage: tiles, distributions, throughput
     viz.js                chart primitives: tiles, meters, bars, time series
     api.js               fetch wrapper: base path, CSRF, error envelope → Error
@@ -166,6 +167,19 @@ retry loop. What the client does own:
 - **Dark mode follows `prefers-color-scheme`**, with a manual override stored in
   `localStorage`. Both palettes are defined in `tokens.css`; no colour is hard-coded
   anywhere else.
+
+## Why the Content view is not in the torrent table
+
+Groups expand to show their members, which means variable row heights. The torrent
+table's virtualiser assumes every row is exactly `--row-height` tall — the scroll height
+is `count × height`, rows are positioned with `translateY(i × height)`, and
+`scrollTo` divides by it. A group header would break all three at once, and
+`TestColumnCountsAgree` pins its column count in three more places.
+
+So groups live in their own plain, paginated table, reusing the expand-on-demand pattern
+from `settings.js`. Groups number in the hundreds; they do not need virtualising. The two
+views are joined by a `content_key` filter instead, which is how "show these in the
+torrent table" works.
 
 ## Data visualisation
 

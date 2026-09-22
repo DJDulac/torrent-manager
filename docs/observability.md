@@ -122,6 +122,22 @@ tm_sse_dropped_clients_total                                       counter
 tm_auth_failures_total                                             counter
 ```
 
+### Content identity
+
+```
+tm_content_scanned_total{result}                                   counter  ok|retry|unsupported
+tm_content_torrents{status}                                        gauge
+tm_content_scan_pending                                            gauge
+tm_content_scan_paused                                             gauge
+tm_content_scan_sweep                                              gauge
+tm_content_groups                                                  gauge
+tm_content_export_duration_seconds                                 histogram
+```
+
+`tm_content_scan_pending` falling to zero is the first sweep finishing.
+`tm_content_scan_paused` stuck at 1 is the usual explanation for groups that never
+appear.
+
 ### Prowlarr and storage
 
 ```
@@ -146,6 +162,7 @@ nothing that `tm_http_request_duration_seconds` does not.
 | `time() - tm_instance_last_success_timestamp_seconds > 300` | Polling stalled without an explicit error |
 | `increase(tm_torrents_by_tracker{risk="breached"}[1h]) > 0` | A tracker obligation was just missed |
 | `tm_unregistered_torrents > 0` | Dead torrents taking up disk |
+| `tm_content_scan_paused == 1` for 24h | The content scan was paused and forgotten |
 | `rate(tm_auth_failures_total[15m]) > 0.1` | Someone is guessing at the login |
 | `tm_db_size_bytes` growth | Retention not pruning as expected |
 

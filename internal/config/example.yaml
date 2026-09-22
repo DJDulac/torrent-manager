@@ -50,6 +50,30 @@ poll:
   backoff_max: 60s
   max_concurrent_instances: 16
 
+# The content-identity scan. It exports one .torrent per infohash from the
+# instance holding it, then digests the file layout and the piece hashes —
+# which is how two torrents are proven to carry the same content without
+# ever reading a file.
+#
+# The cost is bandwidth, not CPU: an export carries the whole piece-hash
+# blob, roughly 80 KB for a 64 GiB torrent at 16 MiB pieces. At the
+# defaults below (4 exports a second) that is about 200 KB/s.
+#
+#   batch / interval     rate    17k hashes    100k hashes
+#   10 / 10s             1/s     4h 43m        27h 47m
+#   20 / 5s  (default)   4/s     1h 11m        6h 57m
+#   50 / 5s             10/s     28m           2h 47m
+#
+# `tm content pause` stops it at any point and the next sweep resumes
+# where it left off.
+content:
+  enabled: true
+  batch: 20
+  interval: 5s
+  idle_interval: 15m     # gap after a sweep that found nothing to do
+  retry_backoff: 1h      # base backoff for a failed export
+  max_attempts: 6
+
 actions:
   require_delete_confirmation: true
   max_batch: 500

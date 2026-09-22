@@ -19,11 +19,13 @@ const torrentSelect = `
 	       t.state, t.state_group, t.dl_speed, t.up_speed, t.downloaded, t.uploaded,
 	       t.ratio, t.eta_s, t.added_on, t.completion_on, t.seeding_time_s, t.category,
 	       t.tags, t.save_path, t.tracker_msg, t.unregistered, t.risk, t.risk_reason,
-	       t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,'')
+	       t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,''),
+	       COALESCE(ct.layout_key,'')
 	FROM torrents t
 	JOIN instances i ON i.id = t.instance_id
 	LEFT JOIN trackers k ON k.id = t.tracker_id
-	LEFT JOIN notes n ON n.instance_id = t.instance_id AND n.infohash = t.infohash`
+	LEFT JOIN notes n ON n.instance_id = t.instance_id AND n.infohash = t.infohash
+	LEFT JOIN torrent_content ct ON ct.infohash = t.infohash`
 
 func scanTorrent(sc interface{ Scan(...any) error }) (model.Torrent, error) {
 	var (
@@ -35,7 +37,7 @@ func scanTorrent(sc interface{ Scan(...any) error }) (model.Torrent, error) {
 		&t.Progress, &t.State, &t.StateGroup, &t.DlSpeed, &t.UpSpeed, &t.Downloaded,
 		&t.Uploaded, &t.Ratio, &t.ETA, &t.AddedOn, &t.CompletionOn, &t.SeedingTime,
 		&t.Category, &tags, &t.SavePath, &trackerMsg, &t.Unregistered, &t.Risk,
-		&t.RiskReason, &t.Stale, &trackerSlug, &trackerNm, &t.Note)
+		&t.RiskReason, &t.Stale, &trackerSlug, &trackerNm, &t.Note, &t.ContentKey)
 	if err != nil {
 		return t, err
 	}
@@ -159,9 +161,13 @@ type Filter struct {
 	RatioGT      *float64
 	AddedBefore  *int64
 	AddedAfter   *int64
-	Sort         string
-	Limit        int
-	Cursor       string
+	// ContentKey scopes to one content group. It has deliberately no sort
+	// column: nobody sorts by an opaque digest, and not adding one keeps
+	// the parallel sortColumns/sortValue maps out of this entirely.
+	ContentKey string
+	Sort       string
+	Limit      int
+	Cursor     string
 }
 
 // sortColumns maps API sort names to columns. Anything not listed here is
@@ -258,6 +264,9 @@ func (f Filter) where() (string, []any) {
 		}
 		add("t.infohash " + op + " (SELECT infohash FROM torrents GROUP BY infohash HAVING COUNT(*) > 1)")
 	}
+	if f.ContentKey != "" {
+		add("ct.layout_key = ?", f.ContentKey)
+	}
 	if f.RatioLT != nil {
 		add("t.ratio < ?", *f.RatioLT)
 	}
@@ -315,7 +324,8 @@ func (s *Store) QueryTorrents(ctx context.Context, f Filter) (TorrentPage, error
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM torrents t
 		 JOIN instances i ON i.id = t.instance_id
-		 LEFT JOIN trackers k ON k.id = t.tracker_id`+whereSQL, args...).Scan(&page.Total); err != nil {
+		 LEFT JOIN trackers k ON k.id = t.tracker_id
+		 LEFT JOIN torrent_content ct ON ct.infohash = t.infohash`+whereSQL, args...).Scan(&page.Total); err != nil {
 		return page, fmt.Errorf("counting torrents: %w", err)
 	}
 
@@ -630,6 +640,9 @@ func (f Filter) Matches(t model.Torrent) bool {
 		return false
 	}
 	if f.CrossSeed != nil && *f.CrossSeed != (t.CrossSeed > 1) {
+		return false
+	}
+	if f.ContentKey != "" && f.ContentKey != t.ContentKey {
 		return false
 	}
 	if f.RatioLT != nil && !(t.Ratio < *f.RatioLT) {

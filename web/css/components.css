@@ -130,3 +130,38 @@ table.grid tbody tr:hover { background: var(--bg-hover); }
 .state-dot.paused { background: var(--text-faint); }
 .state-dot.checking { background: var(--warn); }
 .state-dot.errored { background: var(--danger); }
+
+/* ── Content groups ──────────────────────────────────────────────────── */
+
+.scan-row { display: flex; align-items: center; gap: var(--sp-3); }
+.scan-row .hint { margin: 0; flex: 1; }
+#content-scan[data-state="done"] { border-left: 3px solid var(--ok); }
+#content-scan[data-state="running"] { border-left: 3px solid var(--accent); }
+#content-scan[data-state="paused"] { border-left: 3px solid var(--warn); }
+#content-scan[data-state="off"] { border-left: 3px solid var(--border-strong); }
+
+.group-panel {
+  display: grid;
+  grid-template-columns: minmax(340px, 2fr) minmax(220px, 1fr);
+  gap: var(--sp-5);
+  padding: var(--sp-3) 0;
+}
+@media (max-width: 900px) {
+  .group-panel { grid-template-columns: 1fr; }
+}
+.group-panel h4 { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); font-weight: 600; }
+.group-panel .variant { margin-bottom: var(--sp-4); }
+.group-panel .hint { margin-bottom: var(--sp-2); }
+.tracker-lists { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+
+/* Present and missing read differently at a glance, but never by colour
+   alone: the chip's fill and its title both carry the distinction. */
+.cat-chip.present { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.cat-chip.missing {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

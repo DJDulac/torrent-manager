@@ -213,3 +213,43 @@ func ForgetInstance(name string) {
 	PollTotal.DeletePartialMatch(prometheus.Labels{"instance": name})
 	InstanceVersion.DeletePartialMatch(prometheus.Labels{"instance": name})
 }
+
+// ── Content identity ─────────────────────────────────────────────────────
+
+var (
+	ContentScanned = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "tm_content_scanned_total",
+		Help: "Torrents whose content identity was computed, by outcome.",
+	}, []string{"result"})
+
+	ContentStatus = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "tm_content_torrents",
+		Help: "Distinct infohashes by identity status.",
+	}, []string{"status"})
+
+	ContentPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "tm_content_scan_pending",
+		Help: "Infohashes still waiting to be scanned.",
+	})
+
+	ContentPaused = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "tm_content_scan_paused",
+		Help: "1 while the content scan is paused.",
+	})
+
+	ContentSweep = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "tm_content_scan_sweep",
+		Help: "Completed passes over the infohash key space.",
+	})
+
+	ContentGroups = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "tm_content_groups",
+		Help: "Content groups holding more than one torrent.",
+	})
+
+	ContentExportDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "tm_content_export_duration_seconds",
+		Help:    "Time to export one .torrent from an instance.",
+		Buckets: prometheus.DefBuckets,
+	})
+)

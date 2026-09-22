@@ -126,6 +126,28 @@ $ tm tracker hosts add example-hd announce.example.org
 $ tm tracker unattributed                      # hosts with no tracker, by torrent count
 ```
 
+### `tm content`
+
+```console
+$ tm content status                         # scan progress and what is left
+$ tm content scan [--once] [--batch 20]     # run the scan in the foreground
+$ tm content pause                          # stops a scan inside `tm serve` too
+$ tm content resume
+$ tm content groups [--missing] [--tracker example-hd] [-q query]
+$ tm content show <key | instance/hash>
+$ tm content rescan <instance/hash ...> | --all
+```
+
+`show` takes either a group key or a torrent, because in practice you have a torrent in
+front of you rather than a digest.
+
+`groups --missing` exits **2** when anything is missing from a tracker you use, so it
+works as a cron check. `scan` refuses to start when a server looks to be scanning
+already — two scanners are safe, since the writes are idempotent, but they duplicate
+work — and `--force` overrides that.
+
+See [content.md](content.md) for what the scan costs and why it is pausable.
+
 ### `tm prowlarr`
 
 ```console

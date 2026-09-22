@@ -24,6 +24,7 @@ func parseFilter(q url.Values) (store.Filter, error) {
 		Categories: multi(q, "category"),
 		Tags:       multi(q, "tag"),
 		Risks:      multi(q, "risk"),
+		ContentKey: strings.TrimSpace(q.Get("content_key")),
 		Sort:       q.Get("sort"),
 		Cursor:     q.Get("cursor"),
 	}

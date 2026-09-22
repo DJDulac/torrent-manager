@@ -25,6 +25,7 @@ const (
 	EventTracker  = "tracker"
 	EventAction   = "action"
 	EventResync   = "resync"
+	EventContent  = "content"
 )
 
 // Change is one torrent update: the fields that actually moved, plus the

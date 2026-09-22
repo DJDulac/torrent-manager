@@ -34,19 +34,6 @@ func TestSlugify(t *testing.T) {
 	}
 }
 
-// Cross-seed candidate detection compares normalised names, so the same
-// content released with different punctuation still matches.
-func TestNormaliseRelease(t *testing.T) {
-	a := NormaliseRelease("Some.Release.2024.1080p.BluRay-GRP")
-	b := NormaliseRelease("Some Release 2024 1080p BluRay GRP")
-	if a != b {
-		t.Fatalf("%q != %q", a, b)
-	}
-	if NormaliseRelease("Another.Thing") == a {
-		t.Fatal("different releases normalised to the same value")
-	}
-}
-
 func TestIndexerHostsCollectsEveryKnownHost(t *testing.T) {
 	idx := prowlarr.Indexer{
 		IndexerUrls: []string{"https://example.org/", "https://mirror.example.org/"},

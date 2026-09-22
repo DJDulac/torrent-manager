@@ -19,6 +19,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/action"
 	"github.com/sblah/torrent-manager/internal/auth"
 	"github.com/sblah/torrent-manager/internal/config"
+	"github.com/sblah/torrent-manager/internal/content"
 	"github.com/sblah/torrent-manager/internal/indexer"
 	"github.com/sblah/torrent-manager/internal/metrics"
 	"github.com/sblah/torrent-manager/internal/poller"
@@ -38,6 +39,7 @@ type Deps struct {
 	Hub     *sse.Hub
 	Pollers *poller.Pool
 	Risk    *poller.RiskRunner
+	Content *content.Scanner
 	Clients *qbit.Pool
 	Config  config.Config
 	Log     zerolog.Logger
@@ -122,6 +124,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 	get("/api/v1/trackers/{slug}/categories", s.handleTrackerCategories)
 	get("/api/v1/trackers/unattributed", s.handleUnattributedHosts)
 	get("/api/v1/trackers/{slug}/usage", s.handleTrackerUsage)
+
+	get("/api/v1/content/groups", s.handleListContentGroups)
+	get("/api/v1/content/groups/{key}", s.handleGetContentGroup)
+	get("/api/v1/content/scan", s.handleContentScanStatus)
+	write(http.MethodPost, "/api/v1/content/scan/pause", s.handlePauseContentScan)
+	write(http.MethodPost, "/api/v1/content/scan/resume", s.handleResumeContentScan)
+	write(http.MethodPost, "/api/v1/content/rescan", s.handleRescanContent)
 
 	get("/api/v1/prowlarr", s.handleGetProwlarr)
 	write(http.MethodPut, "/api/v1/prowlarr", s.handleSetProwlarr)

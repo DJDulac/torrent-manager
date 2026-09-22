@@ -31,6 +31,7 @@ $ go test ./...
 | [Frontend](docs/frontend.md) | No-build vanilla JS UI, SSE consumption, rendering strategy |
 | [Prowlarr integration](docs/prowlarr.md) | Indexer sync, search, categories, grab-to-instance |
 | [Trackers & policies](docs/trackers.md) | Tracker identity, ratio goals, hit-and-run risk |
+| [Content identity](docs/content.md) | Grouping the same content, the piece-hash proof, the scan |
 | [CLI](docs/cli.md) | `tm` subcommands, flags, exit codes |
 | [Observability](docs/observability.md) | zerolog conventions, Prometheus metrics, health |
 | [Development](docs/development.md) | Layout, toolchain, testing, release |

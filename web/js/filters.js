@@ -5,7 +5,7 @@
 import { $, on } from './dom.js';
 import { store } from './store.js';
 
-const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'view', 'open'];
+const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'view', 'open', 'content_key'];
 const FLAGS = ['unregistered', 'cross_seed', 'stale'];
 
 /** Read the current filter out of the URL. */

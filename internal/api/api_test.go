@@ -542,3 +542,243 @@ func keysOf(m map[string]any) []string {
 	}
 	return out
 }
+
+// ── Content groups ────────────────────────────────────────────────────────
+
+// seedGroup puts two torrents carrying the same content on two trackers,
+// and returns the group key.
+func seedGroup(t *testing.T, ts *testServer, key string) {
+	t.Helper()
+	ctx := context.Background()
+
+	in, err := ts.store.CreateInstance(ctx, model.Instance{
+		Name: "alpha-" + key, BaseURL: "http://alpha:8080",
+		Username: "u", Password: "p", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, slug := range []string{"alpha-tracker", "beta-tracker"} {
+		hash := key + itoa(int64(i))
+		if err := ts.store.UpsertTorrents(ctx, in.ID, []model.Torrent{{
+			Hash: hash, Name: "Release " + key, State: "stalledUP",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		id, err := ts.store.UpsertTracker(ctx, model.Tracker{Slug: slug, Name: slug})
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := slug + ".example"
+		if err := ts.store.AddTrackerHost(ctx, id, host); err != nil {
+			t.Fatal(err)
+		}
+		err = ts.store.SetTorrentTrackers(ctx, model.TorrentRef{Instance: in.ID, Hash: hash},
+			[]model.TorrentTracker{{URL: "https://" + host + "/k/announce", Host: host, Status: 2}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = ts.store.SaveContent(ctx, model.Content{
+			InfoHash: hash, Status: model.ContentOK, Algo: 1,
+			LayoutKey: key, LooseKey: "loose-" + key, PieceDigest: "digest-" + key,
+			FileCount: 2, ContentSize: 1 << 30,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestContentGroupsEmptyIsAnEmptyList(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/content/groups", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+	items, ok := body["items"].([]any)
+	if !ok {
+		t.Fatalf("items is not a list: %#v", body["items"])
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %v", items)
+	}
+}
+
+func TestContentGroupsListAndDetail(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	res := ts.do(t, http.MethodGet, "/api/v1/content/groups", "")
+	body := decodeBody(t, res)
+	items := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", items)
+	}
+	group := items[0].(map[string]any)
+	if group["key"] != "layoutA" {
+		t.Fatalf("key = %v", group["key"])
+	}
+	if group["verified"] != true {
+		t.Fatalf("a shared digest should verify: %v", group)
+	}
+	for _, field := range []string{"on", "missing_from", "hashes", "members", "variants"} {
+		if _, ok := group[field]; !ok {
+			t.Errorf("group has no %q", field)
+		}
+	}
+
+	res = ts.do(t, http.MethodGet, "/api/v1/content/groups/layoutA", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", res.StatusCode)
+	}
+	detail := decodeBody(t, res)
+	torrents, ok := detail["torrents"].([]any)
+	if !ok || len(torrents) != 2 {
+		t.Fatalf("torrents = %#v", detail["torrents"])
+	}
+	member := torrents[0].(map[string]any)
+	for _, field := range []string{"piece_digest", "variant", "verified"} {
+		if _, ok := member[field]; !ok {
+			t.Errorf("member has no %q", field)
+		}
+	}
+	if _, ok := detail["related"].([]any); !ok {
+		t.Fatalf("related is not a list: %#v", detail["related"])
+	}
+}
+
+func TestContentGroupUnknownKeyIs404(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/content/groups/nope", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", res.StatusCode)
+	}
+	if code := errorCode(t, res); code != "not_found" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func TestContentGroupsRejectBadParameters(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, query := range []string{"?limit=0", "?min_hashes=nope", "?missing=maybe", "?cursor=!!"} {
+		res := ts.do(t, http.MethodGet, "/api/v1/content/groups"+query, "")
+		if res.StatusCode == http.StatusOK {
+			t.Errorf("%s was accepted", query)
+		}
+		res.Body.Close()
+	}
+}
+
+func TestContentScanStatusAndPause(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/content/scan", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+	for _, field := range []string{"enabled", "paused", "pending", "scanned", "hashes", "groups"} {
+		if _, ok := body[field]; !ok {
+			t.Errorf("scan status has no %q", field)
+		}
+	}
+	if body["paused"] != false {
+		t.Fatal("a fresh install should not be paused")
+	}
+
+	// Pause is a write, so it needs the CSRF header.
+	saved := ts.csrf
+	ts.csrf = ""
+	res = ts.do(t, http.MethodPost, "/api/v1/content/scan/pause", "")
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("pause without CSRF: status = %d, want 403", res.StatusCode)
+	}
+	res.Body.Close()
+	ts.csrf = saved
+
+	res = ts.do(t, http.MethodPost, "/api/v1/content/scan/pause", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("pause status = %d", res.StatusCode)
+	}
+	if decodeBody(t, res)["paused"] != true {
+		t.Fatal("pause did not take")
+	}
+	// And it is persisted, not just reported.
+	state, err := ts.store.ScanState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Paused {
+		t.Fatal("pause was not written to the database")
+	}
+
+	res = ts.do(t, http.MethodPost, "/api/v1/content/scan/resume", "")
+	if decodeBody(t, res)["paused"] != false {
+		t.Fatal("resume did not take")
+	}
+}
+
+func TestContentRescanNeedsTargets(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodPost, "/api/v1/content/rescan", `{}`)
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", res.StatusCode)
+	}
+	res.Body.Close()
+
+	seedGroup(t, ts, "layoutA")
+	res = ts.do(t, http.MethodPost, "/api/v1/content/rescan", `{"all":true}`)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	if decodeBody(t, res)["rearmed"].(float64) != 2 {
+		t.Fatal("rescan re-armed the wrong number of rows")
+	}
+}
+
+func TestContentEndpointsRequireASession(t *testing.T) {
+	ts := newTestServer(t)
+	for _, path := range []string{
+		"/api/v1/content/groups", "/api/v1/content/groups/x", "/api/v1/content/scan",
+	} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, want 401", path, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+}
+
+// The torrent table must be filterable to one group, since that is how the
+// Content view links back into it.
+func TestTorrentsFilterByContentKey(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+	seedGroup(t, ts, "layoutB")
+
+	res := ts.do(t, http.MethodGet, "/api/v1/torrents?content_key=layoutA", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+	if body["total"].(float64) != 2 {
+		t.Fatalf("total = %v, want 2", body["total"])
+	}
+	for _, item := range body["items"].([]any) {
+		if item.(map[string]any)["content_key"] != "layoutA" {
+			t.Fatalf("leaked a row from another group: %v", item)
+		}
+	}
+}

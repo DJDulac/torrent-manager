@@ -117,6 +117,7 @@ func rootCommand() *cli.Command {
 			instanceCommand(),
 			torrentCommand(),
 			trackerCommand(),
+			contentCommand(),
 			prowlarrCommand(),
 			secretCommand(),
 			doctorCommand(),

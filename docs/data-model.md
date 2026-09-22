@@ -231,6 +231,49 @@ CREATE TABLE sessions (
 );
 CREATE INDEX idx_sessions_expiry ON sessions(expires_at);
 
+-- ── Owned: content identity ──────────────────────────────────────────────
+
+-- Keyed by infohash, not by (instance_id, infohash). The infohash *is* the
+-- hash of the info dictionary, so the file layout and the piece hashes are
+-- functions of it: two instances holding the same torrent export
+-- byte-identical metadata, and keying per copy would redo the work once per
+-- copy. It also outlives the mirror, which deletes rows whenever a torrent
+-- leaves an instance. See content.md.
+CREATE TABLE torrent_content (
+  infohash     TEXT    PRIMARY KEY,
+  status       TEXT    NOT NULL DEFAULT 'ok',  -- ok | retry | unsupported
+  algo         INTEGER NOT NULL DEFAULT 0,     -- key algorithm version
+  layout_key   TEXT    NOT NULL DEFAULT '',    -- groups: sorted file sizes
+  loose_key    TEXT    NOT NULL DEFAULT '',    -- suggests: shape only
+  piece_digest TEXT    NOT NULL DEFAULT '',    -- verifies: piece hashes
+  piece_length INTEGER NOT NULL DEFAULT 0,
+  file_count   INTEGER NOT NULL DEFAULT 0,
+  content_size INTEGER NOT NULL DEFAULT 0,     -- from the .torrent, not torrents.size
+  private      INTEGER NOT NULL DEFAULT 0,
+  base_name    TEXT    NOT NULL DEFAULT '',
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  last_error      TEXT    NOT NULL DEFAULT '',
+  scanned_at      INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_content_layout ON torrent_content(layout_key);
+CREATE INDEX idx_content_loose  ON torrent_content(loose_key);
+CREATE INDEX idx_content_retry  ON torrent_content(status, next_attempt_at);
+
+-- The scan's cursor and pause flag. Persisted because a restart must resume
+-- rather than re-export everything, and because `tm content pause` runs in
+-- a different process from `tm serve` — they share only this file.
+CREATE TABLE content_scan (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  cursor        TEXT    NOT NULL DEFAULT '',
+  paused        INTEGER NOT NULL DEFAULT 0,
+  sweep         INTEGER NOT NULL DEFAULT 0,
+  sweep_started INTEGER NOT NULL DEFAULT 0,
+  last_run_at   INTEGER NOT NULL DEFAULT 0,
+  scanned_total INTEGER NOT NULL DEFAULT 0,
+  updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 ```
 
@@ -257,6 +300,11 @@ A normalised join table would be cleaner in the abstract, but every write would 
 round-trip through the string form anyway, and the only query that needs it
 (`tags LIKE '%,x,%'`) is fast enough against a 100k-row table.
 
+**No file lists are stored.** A 10k-file pack would dwarf the rest of the database, and
+the only consumer that needs paths — preparing an upload — needs them for one torrent at
+a time and can re-export that one. What is stored is the *digest* of the layout, which is
+32 bytes regardless of the file count.
+
 **Soft delete, then hard delete.** A torrent that vanishes from an instance is removed
 from `torrents` immediately but its `audit_log` rows and `torrent_samples` survive, so
 "what happened to that release" remains answerable. `torrent_samples` for a gone torrent
@@ -274,6 +322,7 @@ and filtering 100k rows by tracker must not require a per-row URL parse.
 | `rollup_hourly` | 2 years | nightly `DELETE` by hour |
 | `audit_log` | 1 year | nightly `DELETE` by `at` |
 | `sessions` | on expiry | nightly `DELETE` by `expires_at` |
+| `torrent_content` | while any instance holds the hash | nightly `DELETE` of orphans |
 
 A single maintenance goroutine runs the prune pass plus `PRAGMA incremental_vacuum` and
 `PRAGMA optimize` once a day, at a configurable hour. All windows are configurable; the

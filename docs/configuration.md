@@ -64,6 +64,14 @@ security:
   cookie_same_site: "lax"
   login_rate_limit: 5             # failed attempts per 15 min per IP, then 429
 
+content:
+  enabled: true                   # the content-identity scan
+  batch: 20                       # exports per tick
+  interval: 5s                    # gap between ticks while work remains
+  idle_interval: 15m              # gap after a sweep that found nothing
+  retry_backoff: 1h
+  max_attempts: 6
+
 poll:
   interval: 3s                    # default; overridable per instance
   tracker_refresh: 60s            # how often unattributed torrents get tracker lookups

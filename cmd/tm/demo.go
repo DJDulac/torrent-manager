@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math/rand"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/sblah/torrent-manager/internal/content"
 	"github.com/sblah/torrent-manager/internal/model"
 	"github.com/sblah/torrent-manager/internal/store"
 )
@@ -155,6 +158,22 @@ func seedDemo(ctx context.Context, a *app) error {
 			return err
 		}
 
+		for _, row := range rows {
+			// A unique layout per torrent: these form no group, which is
+			// what most of a real pool looks like. The deliberate groups
+			// are added afterwards.
+			err := a.store.SaveContent(ctx, model.Content{
+				InfoHash: row.Hash, Status: model.ContentOK, Algo: content.Algo,
+				LayoutKey: demoKey("solo-" + row.Hash), LooseKey: demoKey("solo-loose-" + row.Hash),
+				PieceDigest: demoKey("solo-digest-" + row.Hash), PieceLength: 1 << 24,
+				FileCount: 1, ContentSize: row.Size, BaseName: row.Name,
+				ScannedAt: time.Now().Unix(),
+			})
+			if err != nil {
+				return err
+			}
+		}
+
 		for j, row := range rows {
 			tr := trackers[(i+j)%len(trackers)]
 			msg, status := "", 2
@@ -192,8 +211,21 @@ func seedDemo(ctx context.Context, a *app) error {
 				return err
 			}
 		}
+		err = a.store.SaveContent(ctx, model.Content{
+			InfoHash: shared.Hash, Status: model.ContentOK, Algo: content.Algo,
+			LayoutKey: demoKey("shared"), LooseKey: demoKey("shared-loose"),
+			PieceDigest: demoKey("shared-digest"), PieceLength: 1 << 24,
+			FileCount: 1, ContentSize: shared.Size, BaseName: shared.Name,
+			ScannedAt: time.Now().Unix(),
+		})
+		if err != nil {
+			return err
+		}
 	}
 
+	if err := seedContentGroups(ctx, a, trackers, ids, instances); err != nil {
+		return err
+	}
 	if err := a.store.WriteRollups(ctx); err != nil {
 		return err
 	}
@@ -304,4 +336,125 @@ func demoCategories() []model.Category {
 		}
 	}
 	return out
+}
+
+// seedContentGroups builds three deliberate content groups so the Content
+// view can be checked by hand, covering the three things it has to say
+// differently:
+//
+//   - proven identical, and missing from a tracker you use
+//   - the same file layout that cannot be *proven* identical, because the
+//     piece length differs
+//   - related but not identical, which is the case that gets an upload
+//     rejected
+//
+// The identities are written straight to the store because the demo's
+// instances are disabled: there is no qBittorrent to export from.
+func seedContentGroups(ctx context.Context, a *app, trackers []struct{ slug, name, host string },
+	trackerIDs map[string]int64, instances []model.Instance) error {
+
+	if len(instances) < 2 || len(trackers) < 3 {
+		return nil
+	}
+
+	// A torrent on a named tracker, with its identity.
+	place := func(instance int64, hash, name, trackerSlug string, identity model.Content) error {
+		err := a.store.UpsertTorrents(ctx, instance, []model.Torrent{{
+			Hash: hash, Name: name, Size: identity.ContentSize, Progress: 1,
+			State: "stalledUP", Ratio: 2.1, Uploaded: identity.ContentSize * 2,
+			Downloaded: identity.ContentSize, AddedOn: time.Now().Unix() - 12*day,
+			SeedingTime: 12 * day, Category: "movies", SavePath: "/data/movies",
+		}})
+		if err != nil {
+			return err
+		}
+		host := ""
+		for _, tr := range trackers {
+			if tr.slug == trackerSlug {
+				host = tr.host
+			}
+		}
+		if host != "" {
+			err = a.store.SetTorrentTrackers(ctx,
+				model.TorrentRef{Instance: instance, Hash: hash},
+				[]model.TorrentTracker{{
+					URL:  "https://" + host + "/PASSKEY/announce",
+					Host: host, Status: 2,
+				}})
+			if err != nil {
+				return err
+			}
+		}
+		identity.InfoHash = hash
+		identity.Status = model.ContentOK
+		identity.Algo = content.Algo
+		identity.ScannedAt = time.Now().Unix()
+		return a.store.SaveContent(ctx, identity)
+	}
+
+	const gib = int64(1) << 30
+
+	// 1. Proven identical on two trackers, absent from the third.
+	verified := model.Content{
+		LayoutKey: demoKey("layout-verified"), LooseKey: demoKey("loose-verified"),
+		PieceDigest: demoKey("digest-a"), PieceLength: 1 << 24,
+		FileCount: 3, ContentSize: 24 * gib, BaseName: "Verified.Release.2024.2160p.REMUX-GRP",
+	}
+	if err := place(instances[0].ID, demoHash("verified", 0),
+		"Verified.Release.2024.2160p.REMUX-GRP", trackers[0].slug, verified); err != nil {
+		return err
+	}
+	if err := place(instances[1].ID, demoHash("verified", 1),
+		"Verified Release 2024 2160p REMUX GRP", trackers[1].slug, verified); err != nil {
+		return err
+	}
+
+	// 2. The same layout, a different piece length — so it cannot be
+	//    proven identical, which is not the same as being different.
+	layoutOnly := model.Content{
+		LayoutKey: demoKey("layout-unverified"), LooseKey: demoKey("loose-unverified"),
+		PieceDigest: demoKey("digest-b"), PieceLength: 1 << 24,
+		FileCount: 1, ContentSize: 9 * gib, BaseName: "Unproven.Release.2023.1080p-GRP",
+	}
+	if err := place(instances[0].ID, demoHash("unproven", 0),
+		"Unproven.Release.2023.1080p-GRP", trackers[0].slug, layoutOnly); err != nil {
+		return err
+	}
+	other := layoutOnly
+	other.PieceDigest = demoKey("digest-c")
+	other.PieceLength = 1 << 23
+	if err := place(instances[1].ID, demoHash("unproven", 1),
+		"Unproven.Release.2023.1080p-GRP", trackers[2].slug, other); err != nil {
+		return err
+	}
+
+	// 3. Related but not identical: the same shape, one extra file.
+	related := model.Content{
+		LayoutKey: demoKey("layout-related"), LooseKey: demoKey("loose-unverified"),
+		PieceDigest: demoKey("digest-d"), PieceLength: 1 << 24,
+		FileCount: 2, ContentSize: 9 * gib, BaseName: "Unproven.Release.2023.1080p-GRP.PROPER",
+	}
+	if err := place(instances[0].ID, demoHash("related", 0),
+		"Unproven.Release.2023.1080p-GRP.PROPER", trackers[1].slug, related); err != nil {
+		return err
+	}
+	if err := place(instances[1].ID, demoHash("related", 1),
+		"Unproven.Release.2023.1080p-GRP.PROPER", trackers[2].slug, related); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// demoKey makes a stable 64-character key, the shape a real content key
+// has, so the abbreviated display distinguishes the demo's groups.
+func demoKey(label string) string {
+	sum := sha256.Sum256([]byte("torrent-manager-demo/key/" + label))
+	return hex.EncodeToString(sum[:])
+}
+
+// demoHash makes a stable, obviously-fake 40-character infohash.
+func demoHash(label string, n int) string {
+	sum := sha1.Sum([]byte(fmt.Sprintf("torrent-manager-demo/%s/%d", label, n)))
+	return hex.EncodeToString(sum[:])
 }

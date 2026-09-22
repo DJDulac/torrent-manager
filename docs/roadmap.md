@@ -66,6 +66,18 @@ migrate away from later.
 - `tm doctor`, `tm secret rotate`.
 - Audit log view in the UI.
 
+## M6 — Content identity ✅
+
+- A bencode reader wide enough for the file list, the piece hashes and the announce
+  URLs, without disturbing the raw-span infohash guarantee.
+- Three keys: layout (groups), piece digest (verifies), loose (suggests near misses).
+- A pausable, resumable scan, keyed by infohash so a torrent on two instances costs one
+  export and a resync costs none.
+- A Content view: who holds a release, who is missing it, and what is only *related*.
+- `tm content` for the scan and the groups, with `--missing` exiting 2 for cron.
+
+See [content.md](content.md).
+
 ## Known gaps
 
 Small things the implementation leaves out, as opposed to the deliberate non-goals below:
@@ -76,6 +88,10 @@ Small things the implementation leaves out, as opposed to the deliberate non-goa
   deciding what to do when it is exceeded needs an opinion this tool does not have yet.
 - **`GET /peers` and `GET /files` are live passthroughs** with no caching and no UI
   beyond the drawer; deep inspection remains a click through to the instance's own UI.
+- **Content identity needs a v1 torrent.** A v2-only torrent has no v1 piece hashes to
+  digest and is recorded as `unsupported`.
+- **Attribution uses the primary tracker**, so a torrent announcing to several trackers
+  counts towards one of them. Private trackers announce to one.
 
 ## Deferred
 
@@ -87,7 +103,7 @@ Not planned, with the reason. Revisit only if the reason stops being true.
 | Docker image | The single static binary plus one SQLite file already deploys anywhere. A Dockerfile is ten lines whenever someone wants it, and not a design constraint. |
 | Multiple Prowlarr servers | No current need. The schema's single-row `prowlarr` table is the only thing that would change, and by then the requirements would be clearer. |
 | Transmission / Deluge / rTorrent support | The client abstraction would have to be designed against a second implementation to be any good, and speculatively generalising `internal/qbit` before that is how bad abstractions happen. |
-| Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. |
+| Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. The piece-hash proof in M6 makes the suggestion much stronger without changing who decides. |
 | RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |
 | Tracker website scraping for ratio/bonus | Per-site login flows and HTML scraping are a permanent maintenance treadmill, and the credentials involved are the ones most worth not holding. |
 | OpenTelemetry tracing | Histograms plus `request_id`-correlated logs answer the same questions at this scale. |

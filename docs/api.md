@@ -74,6 +74,7 @@ The main read. Server-side filtering, sorting and pagination — the browser nev
 | `risk` | `risk=at_risk,breached` | See [trackers.md](trackers.md) |
 | `unregistered` | `unregistered=true` | Tracker message indicates removal |
 | `cross_seed` | `cross_seed=true` | Only hashes present on >1 instance |
+| `content_key` | `content_key=9f2c…` | Only one content group, for the Content view's link back |
 | `ratio_lt` / `ratio_gt` | `ratio_lt=1.0` | |
 | `added_before` / `added_after` | unix seconds | |
 | `sort` | `sort=-up_speed` | `-` prefix for descending |
@@ -209,6 +210,13 @@ POST   /api/v1/prowlarr/sync             pull indexers, capabilities, categories
 GET    /api/v1/search?q=&indexer=&cat=   proxied Prowlarr search — see prowlarr.md
 
 GET    /api/v1/overview?range=24h        everything the homepage needs, in one call
+GET    /api/v1/content/groups            content held by more than one torrent
+GET    /api/v1/content/groups/{key}      one group: members, variants, related, trackers
+GET    /api/v1/content/scan              scan progress
+POST   /api/v1/content/scan/pause        stop the scan
+POST   /api/v1/content/scan/resume       let it continue
+POST   /api/v1/content/rescan            re-arm torrents for scanning
+
 GET    /api/v1/stats?range=24h           dashboard rollups
 GET    /api/v1/audit?limit=&cursor=      action history
 GET    /api/v1/healthz                   unauthenticated liveness
@@ -270,6 +278,52 @@ How a tracker's torrents are organised on the instances — the counterpart to
 Categories are busiest-first, tags busiest-first within each, and torrents with no
 category are reported under an empty `category` rather than dropped.
 
+## `GET /api/v1/content/groups`
+
+Content held by more than one torrent, largest first. `?missing=true` keeps only groups
+absent from a tracker you use; `?tracker=`, `?q=`, `?min_hashes=` and `?limit=`/`?cursor=`
+scope and page it.
+
+```json
+{ "items": [{
+    "key": "9f2c…", "sample_name": "Some.Release.2024.2160p.REMUX-GRP",
+    "content_size": 68719476736, "file_count": 3,
+    "members": 3, "hashes": 2, "variants": 1, "verified": true,
+    "unattributed": 0,
+    "on":           [{"slug": "example-hd", "name": "Example HD"}],
+    "missing_from": [{"slug": "astratorrent", "name": "AstraTorrent"}]
+  }],
+  "next_cursor": "eyJ…", "total": 812, "revision": 1790066849919 }
+```
+
+`members` counts `(instance, infohash)` pairs and `hashes` counts distinct infohashes;
+they differ when the same torrent sits on two instances. `variants` is how many distinct
+piece-hash sets the group holds — one means every member is *proven* byte-identical.
+
+`verified: false` does **not** mean the members differ. Piece hashes only compare when
+the piece length matches too, so a mismatch is an absence of proof, not evidence. Clients
+must present this as `verified` / `unverified`, never as `different`.
+
+While `unattributed` is non-zero the tracker sets are incomplete — those members have
+not had their announce list fetched — and `missing_from` must not be presented as an
+answer.
+
+`GET /api/v1/content/groups/{key}` returns the same object plus `torrents` (every member
+as a full torrent with `piece_digest`, `variant` and `verified`) and `related` (same
+shape, different layout: the near misses).
+
+## `GET /api/v1/content/scan`
+
+```json
+{ "enabled": true, "paused": false, "sweep": 3,
+  "torrents": 19842, "hashes": 17201, "scanned": 14201, "pending": 3000,
+  "retry": 32, "unsupported": 8, "groups": 812,
+  "eta_seconds": 750, "cursor_prefix": "3f" }
+```
+
+`cursor_prefix` rather than the cursor: the full value is an infohash, and there is no
+reason to hand one out. `POST …/scan/pause` and `…/scan/resume` return the same object.
+
 ## `GET /api/v1/events` — SSE stream
 
 ```
@@ -301,6 +355,7 @@ data: {"reason":"revision_gap"}
 | `instance` | Instance state/totals changed. |
 | `tracker` | Policy or sync changed; affects risk badges. |
 | `action` | An action completed (so other tabs update). |
+| `content` | Content-scan progress changed; refresh the banner. |
 | `resync` | The client is too far behind — refetch `GET /torrents` and continue. |
 | `ping` | Comment-only keepalive every 20s, to defeat idle proxy timeouts. |
 

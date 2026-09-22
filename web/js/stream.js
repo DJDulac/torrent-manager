@@ -62,6 +62,11 @@ class Stream {
       for (const fn of this.trackerListeners) fn();
     });
 
+    source.addEventListener('content', (e) => {
+      const payload = parse(e.data);
+      for (const fn of this.contentListeners) fn(payload);
+    });
+
     source.addEventListener('action', (e) => {
       const payload = parse(e.data);
       if (payload) for (const fn of this.actionListeners) fn(payload);
@@ -95,9 +100,11 @@ class Stream {
   instanceListeners = new Set();
   trackerListeners = new Set();
   actionListeners = new Set();
+  contentListeners = new Set();
 
   onInstance(fn) { this.instanceListeners.add(fn); return () => this.instanceListeners.delete(fn); }
   onTracker(fn) { this.trackerListeners.add(fn); return () => this.trackerListeners.delete(fn); }
+  onContent(fn) { this.contentListeners.add(fn); return () => this.contentListeners.delete(fn); }
   onAction(fn) { this.actionListeners.add(fn); return () => this.actionListeners.delete(fn); }
 }
 

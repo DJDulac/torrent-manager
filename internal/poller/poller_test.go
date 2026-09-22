@@ -243,7 +243,16 @@ func TestPollerPublishesPartialDeltas(t *testing.T) {
 
 	fake.patch("aaa", map[string]any{"upspeed": float64(4096)})
 
-	delta := waitForDelta(t, client)
+	// Specifically the delta carrying the new speed — not whichever delta
+	// arrives first.
+	delta := waitForDelta(t, client, func(d model.Delta) bool {
+		for _, entry := range d.Changed {
+			if entry["up_speed"] == float64(4096) {
+				return true
+			}
+		}
+		return false
+	})
 	if len(delta.Changed) != 1 {
 		t.Fatalf("delta carried %d changes, want 1: %+v", len(delta.Changed), delta)
 	}
@@ -283,7 +292,7 @@ func TestPollerPublishesRemovals(t *testing.T) {
 	defer client.Close()
 	fake.remove("aaa")
 
-	delta := waitForDelta(t, client)
+	delta := waitForDelta(t, client, func(d model.Delta) bool { return len(d.Removed) > 0 })
 	if len(delta.Removed) != 1 || delta.Removed[0].Hash != "aaa" {
 		t.Fatalf("removal not published: %+v", delta)
 	}
@@ -396,10 +405,17 @@ func TestDisablingAnInstanceStopsPolling(t *testing.T) {
 	}
 }
 
-// waitForDelta reads frames until one carries a torrent change or removal,
-// skipping keepalives.
-func waitForDelta(t *testing.T, client *sse.Client) model.Delta {
+// waitForDelta reads frames until one satisfies match, skipping keepalives.
+//
+// A matcher rather than "the next delta" because the poller writes the
+// store before it publishes: a subscriber can still receive the first full
+// update after the row is already visible, so a test looking for a
+// specific change has to say which one it means.
+func waitForDelta(t *testing.T, client *sse.Client, match func(model.Delta) bool) model.Delta {
 	t.Helper()
+	if match == nil {
+		match = func(model.Delta) bool { return true }
+	}
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
@@ -416,7 +432,7 @@ func waitForDelta(t *testing.T, client *sse.Client) model.Delta {
 			if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &delta); err != nil {
 				t.Fatalf("decoding delta %q: %v", data, err)
 			}
-			if delta.Empty() {
+			if delta.Empty() || !match(delta) {
 				continue
 			}
 			return delta

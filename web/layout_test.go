@@ -228,3 +228,78 @@ func TestSpacerRuleOutSpecifiesTheGenericRow(t *testing.T) {
 		t.Fatalf("the spacer must stay in flow, got %q", block)
 	}
 }
+
+// A view is described in three places — the nav button, the section, and
+// the router's list — and adding one is exactly the change that silently
+// half-lands.
+func TestViewsAgree(t *testing.T) {
+	html := read(t, "index.html")
+	js := read(t, "js/main.js")
+
+	navPattern := regexp.MustCompile(`data-view="([a-z-]+)"`)
+	nav := map[string]bool{}
+	for _, m := range navPattern.FindAllStringSubmatch(html, -1) {
+		nav[m[1]] = true
+	}
+
+	sectionPattern := regexp.MustCompile(`id="view-([a-z-]+)"`)
+	sections := map[string]bool{}
+	for _, m := range sectionPattern.FindAllStringSubmatch(html, -1) {
+		sections[m[1]] = true
+	}
+
+	_, rest, ok := strings.Cut(js, "const views = [")
+	if !ok {
+		t.Fatal("main.js declares no views array")
+	}
+	list, _, _ := strings.Cut(rest, "]")
+	router := map[string]bool{}
+	for _, m := range regexp.MustCompile(`'([a-z-]+)'`).FindAllStringSubmatch(list, -1) {
+		router[m[1]] = true
+	}
+
+	if len(nav) == 0 || len(sections) == 0 || len(router) == 0 {
+		t.Fatalf("parsed nothing: nav=%v sections=%v router=%v", nav, sections, router)
+	}
+	for view := range nav {
+		if !sections[view] {
+			t.Errorf("nav button %q has no view section", view)
+		}
+		if !router[view] {
+			t.Errorf("nav button %q is not in the router's views array", view)
+		}
+	}
+	for view := range sections {
+		if !nav[view] {
+			t.Errorf("view section %q has no nav button", view)
+		}
+	}
+	for view := range router {
+		if !sections[view] {
+			t.Errorf("router view %q has no section", view)
+		}
+	}
+}
+
+// Exactly one view may be visible on load, and it must be the one the
+// router defaults to.
+func TestExactlyOneViewStartsVisible(t *testing.T) {
+	html := read(t, "index.html")
+
+	visible := []string{}
+	for _, m := range regexp.MustCompile(`(?s)<section class="view[^"]*" id="view-([a-z-]+)"([^>]*)>`).
+		FindAllStringSubmatch(html, -1) {
+		if !strings.Contains(m[2], "hidden") {
+			visible = append(visible, m[1])
+		}
+	}
+	if len(visible) != 1 {
+		t.Fatalf("views visible on load: %v — want exactly one", visible)
+	}
+	if !strings.Contains(read(t, "js/main.js"), `store.filter.view || 'overview'`) {
+		t.Fatal("the router's default view is not overview")
+	}
+	if visible[0] != "overview" {
+		t.Fatalf("%q starts visible but the router defaults to overview", visible[0])
+	}
+}
