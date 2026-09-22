@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Torrent Manager</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/table.css">
+<link rel="stylesheet" href="css/components.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <span class="brand"><img src="assets/favicon.svg" alt="">Torrent Manager</span>
+    <nav aria-label="Views">
+      <button data-view="torrents" aria-current="page">Torrents</button>
+      <button data-view="trackers">Trackers</button>
+      <button data-view="search">Search</button>
+      <button data-view="settings">Settings</button>
+    </nav>
+    <span class="spacer"></span>
+    <div class="summary" id="summary" aria-live="off"></div>
+    <div class="conn" id="conn" data-state="connecting" title="Live update stream">
+      <span class="dot"></span><span class="conn-label">connecting</span>
+    </div>
+    <button class="ghost small" id="theme-toggle" title="Toggle dark mode" aria-label="Toggle dark mode">◐</button>
+    <button class="ghost small" id="help-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+    <button class="ghost small" id="logout-btn">Sign out</button>
+  </header>
+
+  <div>
+    <div class="filterbar" id="filterbar">
+      <input class="search" id="f-q" type="search" placeholder="Search names…  (press / )"
+             aria-label="Search torrent names" autocomplete="off">
+      <select id="f-instance" aria-label="Instance"><option value="">All instances</option></select>
+      <select id="f-tracker" aria-label="Tracker"><option value="">All trackers</option></select>
+      <select id="f-group" aria-label="State">
+        <option value="">Any state</option>
+        <option value="downloading">Downloading</option>
+        <option value="seeding">Seeding</option>
+        <option value="paused">Paused</option>
+        <option value="checking">Checking</option>
+        <option value="errored">Errored</option>
+      </select>
+      <select id="f-risk" aria-label="Risk">
+        <option value="">Any risk</option>
+        <option value="at_risk,breached">Needs attention</option>
+        <option value="breached">Breached</option>
+        <option value="at_risk">At risk</option>
+        <option value="watch">Watch</option>
+        <option value="none">No obligation</option>
+      </select>
+      <select id="f-flag" aria-label="Flag">
+        <option value="">No flag filter</option>
+        <option value="unregistered">Unregistered</option>
+        <option value="cross_seed">Cross-seeded</option>
+        <option value="stale">Stale (instance down)</option>
+      </select>
+      <button class="ghost small" id="f-reset">Reset</button>
+      <button class="primary small" id="add-btn">Add torrent</button>
+    </div>
+
+    <div class="selection-bar" id="selection-bar" hidden>
+      <span class="count" id="selection-count">0 selected</span>
+      <button class="small" data-act="start">Start</button>
+      <button class="small" data-act="stop">Stop</button>
+      <button class="small" data-act="recheck">Recheck</button>
+      <button class="small" data-act="reannounce">Reannounce</button>
+      <button class="small" data-act="set_category">Category…</button>
+      <button class="small" data-act="add_tags">Tag…</button>
+      <button class="small" data-act="set_location">Move…</button>
+      <button class="small" data-act="cross_seed">Cross-seed…</button>
+      <button class="small danger" data-act="delete">Delete…</button>
+      <span class="spacer" style="flex:1"></span>
+      <button class="ghost small" id="select-all-matching"></button>
+      <button class="ghost small" id="selection-clear">Clear</button>
+    </div>
+  </div>
+
+  <main>
+    <!-- Torrents -->
+    <section class="view" id="view-torrents">
+      <div class="table-wrap" id="table-wrap">
+        <table class="torrents" id="torrent-table" aria-label="Torrents across all instances">
+          <thead>
+            <tr>
+              <th class="col-select"><input type="checkbox" id="select-page"
+                    aria-label="Select all loaded rows"></th>
+              <th class="col-name sortable" data-sort="name">Name</th>
+              <th class="col-instance sortable" data-sort="instance">Instance</th>
+              <th class="col-tracker sortable" data-sort="tracker">Tracker</th>
+              <th class="col-size num sortable" data-sort="size">Size</th>
+              <th class="col-progress sortable" data-sort="progress">Progress</th>
+              <th class="col-state sortable" data-sort="state">State</th>
+              <th class="col-ratio num sortable" data-sort="ratio">Ratio</th>
+              <th class="col-up num sortable" data-sort="up_speed">Up</th>
+              <th class="col-down num sortable" data-sort="dl_speed">Down</th>
+              <th class="col-seed num sortable" data-sort="seeding_time">Seeded</th>
+              <th class="col-risk sortable" data-sort="risk">Risk</th>
+            </tr>
+          </thead>
+          <tbody id="torrent-body"></tbody>
+        </table>
+        <div class="empty" id="torrent-empty" hidden></div>
+      </div>
+      <div class="table-footer">
+        <span id="table-count">—</span>
+        <span class="spacer" style="flex:1"></span>
+        <button class="ghost small" id="load-more" hidden>Load more</button>
+      </div>
+    </section>
+
+    <!-- Trackers -->
+    <section class="view padded" id="view-trackers" hidden>
+      <div class="card">
+        <h2>Trackers</h2>
+        <p class="hint">Obligations belong to trackers, not to instances. Set a policy here and
+          every torrent attributed to that tracker is evaluated against it.</p>
+        <div class="table-scroll"><table class="grid" id="tracker-table">
+          <thead><tr>
+            <th>Tracker</th><th class="num">Torrents</th><th class="num">Size</th>
+            <th class="num">Uploaded</th><th>Policy</th><th class="num">At risk</th>
+            <th class="num">Breached</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <div class="card-actions">
+          <button class="small" id="tracker-add">Add tracker manually</button>
+        </div>
+      </div>
+
+      <div class="card" id="unattributed-card" hidden>
+        <h2>Unattributed announce hosts</h2>
+        <p class="hint">These hosts are not bound to any tracker, so their torrents cannot be
+          grouped or governed by a policy. Assigning one resolves every torrent on it.</p>
+        <div class="table-scroll"><table class="grid" id="unattributed-table">
+          <thead><tr><th>Host</th><th class="num">Torrents</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- Search -->
+    <section class="view padded" id="view-search" hidden>
+      <div class="card">
+        <h2>Search trackers</h2>
+        <p class="hint">Queries go through Prowlarr. Results are checked against your instances,
+          so a release already seeding — or a cross-seed candidate — is labelled as such.</p>
+        <form id="search-form">
+          <div class="field-row">
+            <label>Query
+              <input type="search" id="s-q" placeholder="release name" autocomplete="off">
+            </label>
+            <label>Tracker
+              <select id="s-tracker"><option value="">Trackers you have torrents from</option></select>
+            </label>
+            <label>Category
+              <select id="s-cat">
+                <option value="">Any category</option>
+                <option value="2000">Movies</option>
+                <option value="5000">TV</option>
+                <option value="3000">Audio</option>
+                <option value="7000">Books</option>
+                <option value="4000">PC</option>
+                <option value="6000">XXX</option>
+                <option value="8000">Other</option>
+              </select>
+            </label>
+          </div>
+          <div class="card-actions">
+            <button class="primary" type="submit">Search</button>
+            <span class="hint" id="search-status"></span>
+          </div>
+        </form>
+      </div>
+      <div class="card" id="search-results-card" hidden>
+        <div class="table-scroll"><table class="grid" id="search-table">
+          <thead><tr>
+            <th>Release</th><th>Tracker</th><th class="num">Size</th>
+            <th class="num">Seed</th><th class="num">Leech</th><th>Age</th>
+            <th>Local</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section class="view padded" id="view-settings" hidden>
+      <div class="card">
+        <h2>qBittorrent instances</h2>
+        <p class="hint">Saving runs a connectivity check first: login, version probe, torrent
+          count. A failing instance is reported here rather than in a log line.</p>
+        <div class="table-scroll"><table class="grid" id="instance-table">
+          <thead><tr>
+            <th>Name</th><th>URL</th><th>State</th><th>Version</th>
+            <th class="num">Torrents</th><th class="num">Poll</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <div class="card-actions"><button class="primary small" id="instance-add">Add instance</button></div>
+      </div>
+
+      <div class="card">
+        <h2>Prowlarr</h2>
+        <p class="hint">Optional. Provides tracker names, category taxonomy and search.
+          Without it, trackers are still grouped by announce host.</p>
+        <form id="prowlarr-form">
+          <div class="field-row">
+            <label>Base URL <input type="url" id="p-url" placeholder="http://prowlarr:9696"></label>
+            <label>API key <input type="password" id="p-key" placeholder="leave blank to keep stored key"
+                   autocomplete="off"></label>
+          </div>
+          <div class="card-actions">
+            <button class="primary" type="submit">Save &amp; test</button>
+            <button type="button" class="small" id="p-sync">Sync indexers</button>
+            <button type="button" class="ghost small" id="p-remove">Remove</button>
+            <span class="hint" id="p-status"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Account</h2>
+        <form id="password-form">
+          <div class="field-row">
+            <label>Current password <input type="password" id="pw-current" autocomplete="current-password"></label>
+            <label>New password <input type="password" id="pw-new" autocomplete="new-password"></label>
+          </div>
+          <p class="hint">Changing the password ends every session, including this one.</p>
+          <div class="card-actions">
+            <button class="primary" type="submit">Change password</button>
+            <span class="hint" id="pw-status"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Recent actions</h2>
+        <p class="hint">Every write is recorded: what, where, and what the instance said back.</p>
+        <div class="table-scroll"><table class="grid" id="audit-table">
+          <thead><tr><th>When</th><th>Action</th><th class="num">Targets</th>
+            <th>Outcome</th><th>Detail</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Detail drawer -->
+<aside class="drawer" id="drawer" hidden aria-label="Torrent detail">
+  <header>
+    <h2 id="drawer-title"></h2>
+    <button class="ghost small" id="drawer-close" aria-label="Close detail">✕</button>
+  </header>
+  <div class="body" id="drawer-body"></div>
+</aside>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div class="visually-hidden" id="announcer" role="status" aria-live="polite"></div>
+
+<!-- Dialogs are declared here and filled by js/actions.js -->
+<dialog id="dialog">
+  <form method="dialog" id="dialog-form">
+    <h2 id="dialog-title"></h2>
+    <div class="dialog-body" id="dialog-body"></div>
+    <div class="dialog-foot">
+      <span class="left hint" id="dialog-hint"></span>
+      <button type="button" value="cancel" id="dialog-cancel">Cancel</button>
+      <button type="button" class="primary" id="dialog-confirm">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

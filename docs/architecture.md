@@ -99,8 +99,18 @@ Failure handling is per instance:
 
 qBittorrent 5.0 renamed `/torrents/pause` and `/torrents/resume` to `/torrents/stop` and
 `/torrents/start`. The client probes `/api/v2/app/webapiVersion` on login, caches the
-version per instance, and selects endpoint names from it. This detail is called out here
-because it is the single most likely source of "works on my seedbox, not yours".
+version per instance, and selects endpoint names from it. Because the endpoint name is
+chosen before the request is built, the probe is forced to happen first rather than
+lazily — otherwise the first call after startup always picks the older name.
+
+Two more real-world shapes the client has to accept:
+
+- **Any 2xx is success.** Most calls answer `200` with a short body, but a `204 No
+  Content` is normal — notably from `/auth/login` when qBittorrent is set to bypass
+  authentication for the caller's subnet, which is a common localhost and seedbox setup.
+  A login is treated as failed only when the body is an explicit `Fails.`.
+- **`Ok.` is not guaranteed.** With bypassed authentication there is no `SID` cookie and
+  no body at all. The session is still live, and a later `403` re-authenticates as usual.
 
 ## The write path
 

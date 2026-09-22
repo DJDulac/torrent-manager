@@ -53,7 +53,7 @@ $ tm config path                 # which file would be loaded, and why
 ```console
 $ tm migrate              # apply pending migrations
 $ tm migrate --status     # current version, available version, pending files
-$ tm migrate --dry-run    # print the SQL that would run
+$ tm migrate --dry-run    # print the SQL that would run, to stdout
 ```
 
 ### `tm user`
@@ -133,8 +133,12 @@ $ tm prowlarr set --url http://prowlarr:9696   # prompts for the API key
 $ tm prowlarr sync [--force]
 $ tm prowlarr indexers
 $ tm prowlarr search "query" --indexer example-hd --cat 2000 --limit 20
-$ tm prowlarr grab <guid> --instance seedbox-nl --category movies
 ```
+
+Grabbing is a UI action, not a CLI one. A release's download URL is only known from the
+search that returned it, and that cache lives in the serving process — a separate `tm`
+invocation has nothing to resolve a guid against. The CLI equivalent is to download the
+`.torrent` yourself and `tm torrent add` it.
 
 ### `tm secret rotate`
 
@@ -157,6 +161,17 @@ and schema version, disk space, every instance's login/version/torrent-count, Pr
 health, unattributed announce hosts, torrents with no tracker, stale rows, clock skew
 against instances. Human-readable by default, `-o json` for monitoring. Exits non-zero if
 anything is broken, `2` if only warnings.
+
+### `tm demo seed`
+
+```console
+$ tm demo seed [--instances 3] [--torrents 40]
+```
+
+Fills the database with fake instances, trackers, policies and torrents — including an
+unregistered handful and a deliberate cross-seed — so the UI can be exercised without
+five real seedboxes. The instances are created **disabled**, so nothing tries to reach a
+host that does not exist.
 
 ### `tm version`
 

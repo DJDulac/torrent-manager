@@ -9,7 +9,7 @@ pays off later.
 Documentation only. This repository's current state: the design above, agreed before code
 exists so that the first commit is not also the first architecture decision.
 
-## M1 — See everything
+## M1 — See everything ✅
 
 The point at which this replaces five browser tabs.
 
@@ -24,7 +24,7 @@ The point at which this replaces five browser tabs.
 Instances are configured through the UI from day one — there is no file-only phase to
 migrate away from later.
 
-## M2 — Live and in control
+## M2 — Live and in control ✅
 
 - SSE hub, subscribed deltas, resync semantics, connection status in the UI.
 - Action dispatcher: start, stop, force-start, recheck, reannounce, category, tags,
@@ -35,7 +35,7 @@ migrate away from later.
 - Per-torrent detail drawer.
 - `tm torrent` and `tm instance` commands.
 
-## M3 — Trackers
+## M3 — Trackers ✅
 
 - Announce-host attribution, unattributed-host assignment UI.
 - Prowlarr connection, indexer sync, categories.
@@ -45,7 +45,7 @@ migrate away from later.
 - Per-tracker dashboard.
 - `tm tracker`, `tm prowlarr`.
 
-## M4 — Search and grab
+## M4 — Search and grab ✅
 
 - Prowlarr search view: indexer and category scoping, result annotation against local
   torrents, freeleech and seeder display.
@@ -53,13 +53,24 @@ migrate away from later.
 - Cross-seed action for same-infohash-other-instance.
 - Cross-seed *candidate* surfacing for same-content-other-tracker.
 
-## M5 — History and operations
+## M5 — History and operations ✅
 
 - `torrent_samples`, `rollup_hourly`, the maintenance/prune pass.
 - History graphs in the detail drawer; per-tracker and per-instance charts.
 - Prometheus metrics, `healthz`/`readyz`.
 - `tm doctor`, `tm secret rotate`.
 - Audit log view in the UI.
+
+## Known gaps
+
+Small things the implementation leaves out, as opposed to the deliberate non-goals below:
+
+- **Grabbing from the CLI.** A release's download URL is only known from the search that
+  returned it, and that cache lives in the serving process. See [cli.md](cli.md).
+- **`max_active` is not enforced**, only stored and displayed. It is a soft cap, and
+  deciding what to do when it is exceeded needs an opinion this tool does not have yet.
+- **`GET /peers` and `GET /files` are live passthroughs** with no caching and no UI
+  beyond the drawer; deep inspection remains a click through to the instance's own UI.
 
 ## Deferred
 

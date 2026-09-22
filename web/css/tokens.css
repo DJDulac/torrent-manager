@@ -1,0 +1,119 @@
+/* Design tokens. Every colour in the app resolves to one of these, so the
+   dark palette is a single block rather than overrides scattered around. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Spacing and radii */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --radius: 6px;
+  --radius-lg: 10px;
+
+  /* Type */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 19px;
+
+  /* Layout constants the virtual scroller depends on */
+  --row-height: 34px;
+  --header-height: 52px;
+  --filterbar-height: 46px;
+
+  /* Light palette */
+  --bg: #f6f7f9;
+  --bg-raised: #ffffff;
+  --bg-sunken: #eceef2;
+  --bg-hover: #e9edf5;
+  --bg-selected: #dbe7f8;
+  --border: #d5d9e0;
+  --border-strong: #b9bfc9;
+  --text: #1b1f24;
+  --text-muted: #626b77;
+  --text-faint: #8a929d;
+
+  --accent: #2b6cb0;
+  --accent-text: #ffffff;
+  --accent-soft: #e3edf9;
+
+  --ok: #2f7d32;
+  --ok-soft: #e4f1e4;
+  --warn: #9a6400;
+  --warn-soft: #fbf0d8;
+  --danger: #b3261e;
+  --danger-soft: #fbe6e4;
+  --info: #2b6cb0;
+  --info-soft: #e3edf9;
+
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.08);
+  --shadow-2: 0 8px 24px rgba(16, 24, 40, 0.16);
+}
+
+/* Dark palette. Roles are identical; only the values change. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171c;
+    --bg-raised: #1c2028;
+    --bg-sunken: #0f1216;
+    --bg-hover: #252b35;
+    --bg-selected: #2a3a52;
+    --border: #2c323c;
+    --border-strong: #3d4550;
+    --text: #e6e9ee;
+    --text-muted: #9aa3b0;
+    --text-faint: #6f7884;
+
+    --accent: #6fa8e8;
+    --accent-text: #0f1216;
+    --accent-soft: #1e2b3c;
+
+    --ok: #74c47a;
+    --ok-soft: #17291a;
+    --warn: #e0b054;
+    --warn-soft: #2e2415;
+    --danger: #f07167;
+    --danger-soft: #331b1a;
+    --info: #6fa8e8;
+    --info-soft: #1e2b3c;
+
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #14171c;
+  --bg-raised: #1c2028;
+  --bg-sunken: #0f1216;
+  --bg-hover: #252b35;
+  --bg-selected: #2a3a52;
+  --border: #2c323c;
+  --border-strong: #3d4550;
+  --text: #e6e9ee;
+  --text-muted: #9aa3b0;
+  --text-faint: #6f7884;
+
+  --accent: #6fa8e8;
+  --accent-text: #0f1216;
+  --accent-soft: #1e2b3c;
+
+  --ok: #74c47a;
+  --ok-soft: #17291a;
+  --warn: #e0b054;
+  --warn-soft: #2e2415;
+  --danger: #f07167;
+  --danger-soft: #331b1a;
+  --info: #6fa8e8;
+  --info-soft: #1e2b3c;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.5);
+}

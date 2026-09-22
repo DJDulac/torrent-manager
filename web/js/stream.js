@@ -1,0 +1,108 @@
+// The live update stream. EventSource reconnects on its own and replays
+// Last-Event-ID, so there is no retry loop here — only the things the
+// client genuinely owns: reopening on a filter change, resyncing, and
+// making the connection state visible.
+
+import { api } from './api.js';
+import { store } from './store.js';
+
+const HIDDEN_GRACE_MS = 5 * 60 * 1000;
+
+class Stream {
+  constructor() {
+    this.source = null;
+    this.state = 'offline';
+    this.listeners = new Set();
+    this.hiddenTimer = null;
+    document.addEventListener('visibilitychange', () => this.onVisibility());
+  }
+
+  onState(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+
+  setState(state) {
+    if (this.state === state) return;
+    this.state = state;
+    for (const fn of this.listeners) fn(state);
+  }
+
+  /** (Re)open the stream for the current filter. Callers must have
+      resolved the matching fetch first: a delta arriving for a torrent the
+      store has not yet heard of is a wasted round trip. */
+  connect() {
+    this.close();
+    const params = { ...store.queryParams() };
+    delete params.limit;
+    if (store.revision) params.revision = store.revision;
+
+    this.setState('connecting');
+    const source = new EventSource(api.url('events', params), { withCredentials: true });
+    this.source = source;
+
+    source.addEventListener('open', () => this.setState('live'));
+
+    source.addEventListener('torrents', (e) => {
+      this.setState('live');
+      const delta = parse(e.data);
+      if (delta) store.applyDelta(delta);
+      if (e.lastEventId) store.revision = Number(e.lastEventId) || store.revision;
+    });
+
+    source.addEventListener('resync', () => {
+      // The server could not catch us up, so the only honest thing is a
+      // full refetch rather than a silently incomplete view.
+      store.refetch().catch(() => {});
+    });
+
+    source.addEventListener('instance', (e) => {
+      const payload = parse(e.data);
+      if (payload) for (const fn of this.instanceListeners) fn(payload);
+    });
+
+    source.addEventListener('tracker', () => {
+      for (const fn of this.trackerListeners) fn();
+    });
+
+    source.addEventListener('action', (e) => {
+      const payload = parse(e.data);
+      if (payload) for (const fn of this.actionListeners) fn(payload);
+    });
+
+    source.addEventListener('error', () => {
+      // EventSource retries by itself; reflect the gap rather than hiding
+      // it, and report offline only once it has actually closed.
+      this.setState(source.readyState === EventSource.CLOSED ? 'offline' : 'connecting');
+    });
+  }
+
+  close() {
+    if (this.source) { this.source.close(); this.source = null; }
+    this.setState('offline');
+  }
+
+  onVisibility() {
+    if (document.hidden) {
+      // Ten idle tabs should not each hold a connection and a delta feed.
+      this.hiddenTimer = setTimeout(() => this.close(), HIDDEN_GRACE_MS);
+      return;
+    }
+    clearTimeout(this.hiddenTimer);
+    this.hiddenTimer = null;
+    if (!this.source) {
+      store.refetch().then(() => this.connect()).catch(() => this.connect());
+    }
+  }
+
+  instanceListeners = new Set();
+  trackerListeners = new Set();
+  actionListeners = new Set();
+
+  onInstance(fn) { this.instanceListeners.add(fn); return () => this.instanceListeners.delete(fn); }
+  onTracker(fn) { this.trackerListeners.add(fn); return () => this.trackerListeners.delete(fn); }
+  onAction(fn) { this.actionListeners.add(fn); return () => this.actionListeners.delete(fn); }
+}
+
+function parse(data) {
+  try { return JSON.parse(data); } catch { return null; }
+}
+
+export const stream = new Stream();

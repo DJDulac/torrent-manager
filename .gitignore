@@ -1,0 +1,22 @@
+# Build artifacts
+/tm
+/dist/
+
+# Runtime state: the database, its WAL sidecars, and the generated
+# encryption key. Losing the key means re-entering credentials, so it is
+# worth backing up — but never committing.
+*.db
+*.db-wal
+*.db-shm
+*.db.key
+*.key
+
+# Local configuration, which holds instance and Prowlarr credentials
+# whenever secrets are inlined rather than kept in the environment.
+/config.yaml
+
+# Editor and OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

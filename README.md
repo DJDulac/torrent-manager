@@ -10,8 +10,14 @@ table over a dependency-free web UI. Writes are fanned back out to the right ins
 
 ## Status
 
-**Bootstrap.** This repository currently contains design documentation only — no code
-yet. The documents below are the specification the implementation will follow.
+**Working.** The backend, the CLI and the web UI are implemented and tested; the
+documents below describe what is built. See the [roadmap](docs/roadmap.md) for what is
+deliberately left out.
+
+```console
+$ go build -o tm ./cmd/tm
+$ go test ./...
+```
 
 ## Documentation
 
@@ -40,13 +46,18 @@ yet. The documents below are the specification the implementation will follow.
 - **Auth:** one built-in account, argon2id password hash, cookie session.
 - **Deployment:** one binary plus one SQLite file, behind TLS.
 
-## Quick start (planned)
+## Quick start
 
 ```console
-$ tm config init > config.yaml      # write a commented starter config
-$ tm user set-password              # set the single login password
-$ tm serve                          # listen on :8080, start pollers
+$ go build -o tm ./cmd/tm
+$ ./tm config init > config.yaml    # a commented starter config
+$ ./tm user set-password            # set the single login password
+$ ./tm serve                        # listen on 127.0.0.1:8080, start pollers
 ```
 
-Then open the UI, add your qBittorrent instances and your Prowlarr server from the
-Settings page.
+Then open the UI and add your qBittorrent instances and your Prowlarr server from the
+Settings page. `tm doctor` answers "why isn't this working"; `tm demo seed` fills a
+throwaway database with fake data if you want to look around first.
+
+Cookies are marked `Secure` by default, so over plain HTTP on a local machine either put
+it behind TLS or start it with `TM_SECURITY_COOKIE_SECURE=false`.

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Torrent Manager</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; }
+  .login {
+    width: min(360px, calc(100vw - 32px));
+    padding: var(--sp-5);
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-1);
+  }
+  .login .brand {
+    display: flex; align-items: center; gap: var(--sp-2);
+    margin-bottom: var(--sp-4); font-size: var(--fs-lg); font-weight: 600;
+  }
+  .login .brand img { width: 22px; height: 22px; }
+  .login label { margin-bottom: var(--sp-3); }
+  .login button { width: 100%; margin-top: var(--sp-2); }
+  .login .msg { margin-top: var(--sp-3); min-height: 1.2em; }
+</style>
+</head>
+<body>
+<!-- This page is a plain form post with no modules: a broken script must
+     not lock the operator out of a service they are trying to debug. -->
+<main class="login">
+  <div class="brand"><img src="assets/favicon.svg" alt="">Torrent Manager</div>
+  <form id="login-form" method="post" action="api/v1/auth/login">
+    <label>Username
+      <input type="text" name="username" id="username" autocomplete="username" required autofocus>
+    </label>
+    <label>Password
+      <input type="password" name="password" id="password" autocomplete="current-password" required>
+    </label>
+    <button class="primary" type="submit">Sign in</button>
+    <p class="msg error-text" id="msg" role="alert"></p>
+  </form>
+</main>
+<script>
+// Progressive enhancement: post JSON so the error message can be shown in
+// place. Without JavaScript the form still posts and the API replies.
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('msg');
+  msg.textContent = '';
+  try {
+    const res = await fetch('api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: document.getElementById('username').value,
+        password: document.getElementById('password').value,
+      }),
+    });
+    if (res.ok) { window.location.href = 'index.html'; return; }
+    const body = await res.json().catch(() => null);
+    msg.textContent = (body && body.error && body.error.message) || 'Sign in failed.';
+  } catch (err) {
+    msg.textContent = 'Could not reach the server.';
+  }
+});
+
+// A fresh install has no account yet; say so instead of showing a form
+// that nothing can satisfy.
+fetch('api/v1/auth/status').then((r) => r.json()).then((s) => {
+  if (s && s.account_configured === false) {
+    document.getElementById('msg').textContent =
+      'No account configured yet. Run: tm user set-password';
+  }
+}).catch(() => {});
+</script>
+</body>
+</html>

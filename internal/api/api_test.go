@@ -1,0 +1,420 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rs/zerolog"
+
+	"github.com/sblah/torrent-manager/internal/action"
+	"github.com/sblah/torrent-manager/internal/auth"
+	"github.com/sblah/torrent-manager/internal/config"
+	"github.com/sblah/torrent-manager/internal/indexer"
+	"github.com/sblah/torrent-manager/internal/model"
+	"github.com/sblah/torrent-manager/internal/poller"
+	"github.com/sblah/torrent-manager/internal/qbit"
+	"github.com/sblah/torrent-manager/internal/secret"
+	"github.com/sblah/torrent-manager/internal/sse"
+	"github.com/sblah/torrent-manager/internal/store"
+)
+
+type testServer struct {
+	*httptest.Server
+	store  *store.Store
+	client *http.Client
+	csrf   string
+}
+
+func newTestServer(t *testing.T) *testServer {
+	t.Helper()
+
+	box, err := secret.New(secret.GenerateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(context.Background(), store.Options{
+		Path: filepath.Join(t.TempDir(), "tm.db"), Log: zerolog.Nop(), Box: box,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	cfg := config.Default()
+	cfg.Security.CookieSecure = false
+	cfg.Metrics.Enabled = false
+
+	hub := sse.NewHub(sse.Options{Log: zerolog.Nop()})
+	clients := qbit.NewPool()
+	authManager := auth.New(st, cfg.Security, nil)
+
+	srv := New(Deps{
+		Store:   st,
+		Actions: action.New(st, clients, hub, cfg.Actions, cfg.Poll, zerolog.Nop()),
+		Indexer: indexer.New(st, zerolog.Nop()),
+		Auth:    authManager,
+		Hub:     hub,
+		Pollers: poller.New(st, hub, clients, cfg.Poll, zerolog.Nop()),
+		Risk:    poller.NewRiskRunner(st, hub, zerolog.Nop()),
+		Clients: clients,
+		Config:  cfg,
+		Log:     zerolog.Nop(),
+		Version: "test",
+	})
+
+	if err := authManager.SetPassword(context.Background(), "admin", "hunter2hunter2"); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := &testServer{Server: httptest.NewServer(srv.Handler()), store: st}
+	t.Cleanup(ts.Close)
+
+	jar, err := newJar()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No redirect following: the index → login redirect is under test.
+	ts.client = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	return ts
+}
+
+func (ts *testServer) do(t *testing.T, method, path, body string) *http.Response {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, ts.URL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if method != http.MethodGet && ts.csrf != "" {
+		req.Header.Set(auth.CSRFHeader, ts.csrf)
+	}
+	res, err := ts.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func (ts *testServer) login(t *testing.T) {
+	t.Helper()
+	res := ts.do(t, http.MethodPost, "/api/v1/auth/login",
+		`{"username":"admin","password":"hunter2hunter2"}`)
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d", res.StatusCode)
+	}
+	for _, c := range res.Cookies() {
+		if c.Name == auth.CSRFCookie {
+			ts.csrf = c.Value
+		}
+	}
+	if ts.csrf == "" {
+		t.Fatal("no CSRF cookie issued")
+	}
+}
+
+func decodeBody(t *testing.T, res *http.Response) map[string]any {
+	t.Helper()
+	defer res.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	return out
+}
+
+func errorCode(t *testing.T, res *http.Response) string {
+	t.Helper()
+	body := decodeBody(t, res)
+	e, ok := body["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("response is not an error envelope: %+v", body)
+	}
+	code, _ := e["code"].(string)
+	return code
+}
+
+func TestHealthzIsUnauthenticated(t *testing.T) {
+	ts := newTestServer(t)
+	res := ts.do(t, http.MethodGet, "/api/v1/healthz", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	if got := decodeBody(t, res)["status"]; got != "ok" {
+		t.Fatalf("status = %v", got)
+	}
+}
+
+func TestProtectedEndpointsRequireASession(t *testing.T) {
+	ts := newTestServer(t)
+	for _, path := range []string{"/api/v1/torrents", "/api/v1/instances", "/api/v1/trackers", "/api/v1/stats"} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, want 401", path, res.StatusCode)
+		}
+		if code := errorCode(t, res); code != "unauthenticated" {
+			t.Errorf("%s: code = %q", path, code)
+		}
+	}
+}
+
+func TestIndexRedirectsToLoginWhenSignedOut(t *testing.T) {
+	ts := newTestServer(t)
+	res := ts.do(t, http.MethodGet, "/", "")
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want 302", res.StatusCode)
+	}
+	if loc := res.Header.Get("Location"); !strings.Contains(loc, "login.html") {
+		t.Fatalf("Location = %q", loc)
+	}
+}
+
+// The login page must work without a session — and without JavaScript, so
+// a broken script cannot lock the operator out.
+func TestLoginPageIsServedWithoutASession(t *testing.T) {
+	ts := newTestServer(t)
+	res := ts.do(t, http.MethodGet, "/login.html", "")
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if !strings.Contains(string(body), `<form id="login-form" method="post"`) {
+		t.Fatal("the login page does not contain a plain form post")
+	}
+}
+
+func TestLoginThenReadTorrents(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/torrents", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+	if _, ok := body["items"]; !ok {
+		t.Fatalf("response has no items: %+v", body)
+	}
+	if _, ok := body["revision"]; !ok {
+		t.Fatalf("response has no revision: %+v", body)
+	}
+}
+
+func TestMutationsRequireCSRF(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	saved := ts.csrf
+	ts.csrf = "" // omit the header
+	res := ts.do(t, http.MethodPost, "/api/v1/torrents/actions",
+		`{"action":"start","targets":[{"instance":1,"hash":"abc"}]}`)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", res.StatusCode)
+	}
+	if code := errorCode(t, res); code != "csrf" {
+		t.Fatalf("code = %q", code)
+	}
+	ts.csrf = saved
+}
+
+func TestActionValidationErrors(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	cases := []struct {
+		name, body, wantCode string
+		wantStatus           int
+	}{
+		{
+			name:       "unknown action",
+			body:       `{"action":"explode","targets":[{"instance":1,"hash":"abc"}]}`,
+			wantCode:   "validation",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "unknown target",
+			body:       `{"action":"start","targets":[{"instance":1,"hash":"abc"}]}`,
+			wantCode:   "validation",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "delete without confirmation",
+			body:       `{"action":"delete","targets":[{"instance":1,"hash":"abc"}],"params":{"delete_files":true}}`,
+			wantCode:   "confirmation_required",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "move without confirmation",
+			body:       `{"action":"set_location","targets":[{"instance":1,"hash":"abc"}],"params":{"path":"/data"}}`,
+			wantCode:   "confirmation_required",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "unknown field",
+			body:       `{"action":"start","targets":[],"nonsense":true}`,
+			wantCode:   "validation",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ts.do(t, http.MethodPost, "/api/v1/torrents/actions", tc.body)
+			if res.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", res.StatusCode, tc.wantStatus)
+			}
+			if code := errorCode(t, res); code != tc.wantCode {
+				t.Fatalf("code = %q, want %q", code, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestErrorsCarryARequestID(t *testing.T) {
+	ts := newTestServer(t)
+	res := ts.do(t, http.MethodGet, "/api/v1/torrents", "")
+	if res.Header.Get("X-Request-Id") == "" {
+		t.Fatal("no X-Request-Id header")
+	}
+	body := decodeBody(t, res)
+	details := body["error"].(map[string]any)["details"].(map[string]any)
+	if details["request_id"] == "" {
+		t.Fatal("the error envelope carries no request id")
+	}
+}
+
+func TestInvalidFilterIsRejected(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, query := range []string{"?risk=nonsense", "?instance=abc", "?limit=0", "?sort=drop"} {
+		res := ts.do(t, http.MethodGet, "/api/v1/torrents"+query, "")
+		if res.StatusCode == http.StatusOK {
+			t.Errorf("%s was accepted", query)
+			res.Body.Close()
+			continue
+		}
+		res.Body.Close()
+	}
+}
+
+// Announce URLs contain the tracker passkey; the API must never return one.
+func TestAnnounceURLsAreMasked(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	ctx := context.Background()
+
+	in, err := ts.store.CreateInstance(ctx, model.Instance{
+		Name: "alpha", BaseURL: "http://alpha:8080", Username: "u", Password: "p", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.store.UpsertTorrents(ctx, in.ID, []model.Torrent{{
+		Hash: "aaa", Name: "Release", State: "stalledUP",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := model.TorrentRef{Instance: in.ID, Hash: "aaa"}
+	err = ts.store.SetTorrentTrackers(ctx, ref, []model.TorrentTracker{{
+		URL:  "https://announce.example.org/SUPERSECRETPASSKEY/announce",
+		Host: "announce.example.org", Status: 2,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := ts.do(t, http.MethodGet, "/api/v1/torrents/"+itoa(in.ID)+"/aaa", "")
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	raw, _ := io.ReadAll(res.Body)
+	if strings.Contains(string(raw), "SUPERSECRETPASSKEY") {
+		t.Fatal("the response leaked a tracker passkey")
+	}
+	if !strings.Contains(string(raw), "announce.example.org") {
+		t.Fatal("the host should still be visible")
+	}
+}
+
+// The stored instance password must never appear in an API response.
+func TestInstancePasswordIsNeverReturned(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	_, err := ts.store.CreateInstance(context.Background(), model.Instance{
+		Name: "alpha", BaseURL: "http://alpha:8080",
+		Username: "u", Password: "SUPERSECRETPASSWORD", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := ts.do(t, http.MethodGet, "/api/v1/instances", "")
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	if strings.Contains(string(raw), "SUPERSECRETPASSWORD") {
+		t.Fatal("the response leaked an instance password")
+	}
+}
+
+func TestSearchWithoutProwlarrIsNotAnError(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/search?q=ubuntu", "")
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", res.StatusCode)
+	}
+	if code := errorCode(t, res); code != "prowlarr_not_configured" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func TestStaticAssetsAreServed(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, path := range []string{"/css/tokens.css", "/js/main.js", "/js/table.js", "/assets/favicon.svg"} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusOK {
+			t.Errorf("%s: status = %d", path, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+	res := ts.do(t, http.MethodGet, "/js/does-not-exist.js", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("missing asset: status = %d, want 404", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func itoa(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var out []byte
+	for n > 0 {
+		out = append([]byte{byte('0' + n%10)}, out...)
+		n /= 10
+	}
+	return string(out)
+}
+
+func newJar() (http.CookieJar, error) { return cookiejar.New(nil) }

@@ -39,9 +39,14 @@ cmd/tm/           main package, CLI wiring only
 internal/…        everything else; see architecture.md § Package layout
 web/              frontend sources, embedded
 migrations/       numbered SQL, embedded
+tools/jscheck/    frontend parse check; a separate module, see below
 docs/             this documentation
-testdata/         recorded API fixtures (qBittorrent, Prowlarr)
 ```
+
+`tools/jscheck` has its own `go.mod` on purpose: it depends on esbuild, and the
+application's dependency list stays small and auditable without it. That is also why it
+is invoked through `make jscheck` rather than `go run ./tools/...`, which cannot cross a
+module boundary.
 
 `internal/` throughout: this is an application, not a library, and nothing here is a
 stable public API.
@@ -53,8 +58,9 @@ $ go run ./cmd/tm serve --config ./config.yaml    # run locally
 $ go build -o tm ./cmd/tm                         # build
 $ go test ./...                                   # test
 $ go test -race -count=1 ./...                    # what CI runs
-$ gofumpt -l -w . && golangci-lint run            # format and lint
-$ go test -run TestGolden -update ./internal/...  # refresh golden files
+$ gofmt -l -w . && go vet ./...                   # format and vet
+$ make jscheck                                    # parse the frontend
+$ go run ./cmd/tm demo seed                       # fake data to look at
 ```
 
 A `Makefile` wraps these, but every one of them is a plain `go` command on purpose — the
@@ -90,11 +96,14 @@ Not part of the default `go test ./...`, run in CI on a schedule and before rele
 - Path validation — `allowed_paths` against `../` traversal and symlink-ish prefixes.
 - Concurrent writers — `serve` polling while `tm torrent delete` runs.
 
-**Frontend tests** are deliberately minimal: the logic worth testing (filter ↔ URL
-round-tripping, delta application, formatting) is factored into modules that run under
-`node --test` *if* a contributor happens to have Node — but CI does not require it, and
-no test may become a build dependency. The table renderer is verified by hand against a
-seeded database; `tm doctor --seed-demo` populates one.
+**Frontend checks** are `make jscheck`, which parses and
+resolves the module graph through esbuild's Go API. It needs no JavaScript runtime, so it
+works anywhere the project builds. The table renderer itself is verified by hand against
+a seeded database; `tm demo seed` populates one.
+
+Logic worth unit-testing (filter ↔ URL round-tripping, delta application, formatting) is
+factored into small modules that would run under `node --test` if a contributor happens
+to have Node — but nothing in the project may require it.
 
 ## Style
 

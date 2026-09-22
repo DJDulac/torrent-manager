@@ -12,6 +12,10 @@ Two categories of data live here, and the distinction matters:
 
 ## Schema
 
+`migrations/*.sql` is authoritative; the listing below is the same schema with the
+reasoning written in. Column defaults and `NOT NULL` details are abridged — run
+`tm migrate --dry-run` against an empty database to see exactly what is created.
+
 ```sql
 -- ── Owned: configuration managed through the UI ──────────────────────────────
 
@@ -69,6 +73,9 @@ CREATE TABLE tracker_policies (              -- one row per tracker; see tracker
   hnr_window_s      INTEGER,                 -- grace period after add
   target_ratio      REAL,                    -- aspiration, not obligation
   max_active        INTEGER,
+  -- Ratio and seed time are alternatives by default, which is how nearly
+  -- every tracker phrases it. This is for the rare one that means both.
+  require_both      INTEGER NOT NULL DEFAULT 0,
   notes             TEXT
 );
 
@@ -91,6 +98,9 @@ CREATE TABLE torrents (
   size          INTEGER NOT NULL,
   progress      REAL    NOT NULL,
   state         TEXT    NOT NULL,            -- qBittorrent state string, verbatim
+  -- The coarse bucket, stored rather than derived: filtering and sorting
+  -- 100k rows by it must not run a CASE expression per row.
+  state_group   TEXT    NOT NULL,            -- downloading|seeding|paused|checking|errored
   dl_speed      INTEGER NOT NULL DEFAULT 0,
   up_speed      INTEGER NOT NULL DEFAULT 0,
   downloaded    INTEGER NOT NULL DEFAULT 0,
@@ -105,10 +115,16 @@ CREATE TABLE torrents (
   save_path     TEXT    NOT NULL DEFAULT '',
   tracker_id    INTEGER REFERENCES trackers(id) ON DELETE SET NULL,
   tracker_msg   TEXT,                        -- e.g. "unregistered torrent"
+  -- Matched from tracker_msg against the usual phrasings; the message is
+  -- always shown verbatim alongside, because the heuristic can be wrong.
+  unregistered  INTEGER NOT NULL DEFAULT 0,
   -- derived by internal/policy, refreshed on change
   risk          TEXT    NOT NULL DEFAULT 'none', -- none | watch | at_risk | breached
   risk_reason   TEXT,
   stale         INTEGER NOT NULL DEFAULT 0,  -- 1 when its instance is unreachable
+  -- When the announce list was last fetched. The poller works through the
+  -- oldest of these on its slow cadence, since each needs its own request.
+  trackers_at   INTEGER NOT NULL DEFAULT 0,
   first_seen_at INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
   PRIMARY KEY (instance_id, infohash)
@@ -116,9 +132,12 @@ CREATE TABLE torrents (
 
 CREATE INDEX idx_torrents_infohash   ON torrents(infohash);          -- cross-seed lookup
 CREATE INDEX idx_torrents_tracker    ON torrents(tracker_id, risk);
-CREATE INDEX idx_torrents_state      ON torrents(state);
+CREATE INDEX idx_torrents_state      ON torrents(state_group);
 CREATE INDEX idx_torrents_updated    ON torrents(updated_at);
 CREATE INDEX idx_torrents_ratio      ON torrents(ratio);
+CREATE INDEX idx_torrents_added      ON torrents(added_on);
+CREATE INDEX idx_torrents_size       ON torrents(size);   -- cross-seed candidates
+CREATE INDEX idx_torrents_trackers_at ON torrents(trackers_at);
 
 -- A torrent may announce to several trackers; tracker_id above is the primary
 -- attribution (first working announce). This table keeps the full picture.
@@ -134,9 +153,13 @@ CREATE TABLE torrent_trackers (
     ON DELETE CASCADE
 );
 
--- Full-text search over torrent names. Kept in sync by triggers.
+-- Full-text search over torrent names, kept in sync by triggers on
+-- INSERT, DELETE and UPDATE OF name. It carries its own copy of the name
+-- rather than using content='torrents': an external-content table has to
+-- be rebuilt whenever the base table is written outside the triggers, and
+-- the poller writes it constantly.
 CREATE VIRTUAL TABLE torrents_fts USING fts5(
-  name, content='torrents', content_rowid='rowid', tokenize='unicode61'
+  name, instance_id UNINDEXED, infohash UNINDEXED, tokenize='unicode61'
 );
 
 -- ── Owned: history and audit ─────────────────────────────────────────────────
@@ -199,6 +222,9 @@ CREATE TABLE app_user (                      -- single row, id = 1
 CREATE TABLE sessions (
   token_hash  BLOB    PRIMARY KEY,           -- sha256 of the cookie value
   created_at  INTEGER NOT NULL,
+  -- Refreshed at most once a minute: every authenticated request would
+  -- otherwise contend for the single writer.
+  last_used   INTEGER NOT NULL,
   expires_at  INTEGER NOT NULL,
   user_agent  TEXT,
   ip          TEXT
@@ -214,6 +240,12 @@ CREATE TABLE schema_version (version INTEGER NOT NULL);
 on several instances; that is cross-seeding, not a duplicate. Making the pair the primary
 key means `SELECT … GROUP BY infohash HAVING COUNT(*) > 1` *is* the cross-seed report,
 with no extra bookkeeping.
+
+**Search is FTS5 for words, LIKE for fragments.** A query of three characters or more
+becomes a prefix match per token against `torrents_fts`; anything shorter falls back to
+`name LIKE '%q%'`, because a two-character prefix match is not what someone typing "ub"
+means. Tokens are quoted before they reach FTS5, so punctuation in release names cannot
+become query syntax.
 
 **qBittorrent state strings stored verbatim.** `state` keeps values like
 `stalledUP`, `pausedDL`, `checkingUP`, `missingFiles` exactly as received rather than

@@ -21,9 +21,19 @@ Modern browsers make the usual reasons for a build step optional:
   was for.
 
 What is genuinely lost: no TypeScript checking, no tree-shaking, no minification, no npm
-ecosystem. The mitigations are JSDoc type annotations checked in CI (`tsc --checkJs` via
-the Go-independent CI job, optional locally), a deliberately small dependency-free
-codebase, and gzip — which gets hand-written JS small enough that minification is noise.
+ecosystem. The mitigations are a deliberately small dependency-free codebase, gzip —
+which gets hand-written JS small enough that minification is noise — and a parse check
+that needs no JavaScript toolchain at all:
+
+```console
+$ make jscheck
+```
+
+`jscheck` drives [esbuild](https://esbuild.github.io/), which is itself written in Go,
+to parse the whole module graph and resolve every import. It catches syntax errors and
+imports that name something a module does not export — the two mistakes that are
+otherwise invisible until the browser silently stops rendering. It does not type-check,
+and it is not a build step: the committed files are still what ships.
 
 **Target:** current Firefox, Chrome and Safari. No transpilation for older engines, no
 polyfills, no IE-era fallbacks.

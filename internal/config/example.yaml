@@ -1,0 +1,67 @@
+# Torrent Manager — bootstrap configuration.
+#
+# Only settings needed before the process can start live here. Instances,
+# Prowlarr, trackers and policies are operational state: add them from the
+# Settings page in the UI, or with `tm instance add`.
+#
+# Every value below is the default; delete anything you do not need to change.
+# Any scalar can be overridden with an environment variable named after its
+# path, e.g. TM_SERVER_LISTEN, TM_DATABASE_PATH, TM_LOG_LEVEL.
+
+server:
+  # Bind loopback by default. This service can delete terabytes with one
+  # authenticated request: expose it through a TLS-terminating reverse proxy
+  # or a private network, not directly.
+  listen: "127.0.0.1:8080"
+  base_path: "/"          # set when reverse-proxied under a subpath
+  trusted_proxies: []     # CIDRs whose X-Forwarded-For is believed
+  read_timeout: 15s
+  write_timeout: 30s      # generous: covers .torrent uploads
+  shutdown_grace: 10s
+  tls:
+    cert_file: ""         # both empty = plain HTTP
+    key_file: ""
+
+database:
+  path: "./tm.db"
+  busy_timeout: 5s
+  retain_samples: 336h    # 14 days of 5-minute history
+  retain_rollups: 17520h  # 2 years of hourly rollups
+  retain_audit: 8760h     # 1 year of action history
+  maintenance_hour: 4     # local-time hour for the nightly prune
+
+security:
+  # Key encrypting stored instance passwords and the Prowlarr API key.
+  # Set one of these, or let tm generate <database.path>.key on first run.
+  # Prefer the environment: TM_SECURITY_SECRET_KEY=$(openssl rand -base64 32)
+  secret_key: ""
+  secret_key_file: ""
+  session_ttl: 720h
+  session_idle_ttl: 168h
+  cookie_secure: true     # false only for plain-HTTP local testing
+  cookie_same_site: "lax"
+  login_rate_limit: 5     # failed attempts per 15 min per IP
+
+poll:
+  interval: 3s            # default; override per instance
+  tracker_refresh: 60s    # how often unattributed torrents get looked up
+  timeout: 20s
+  backoff_min: 1s
+  backoff_max: 60s
+  max_concurrent_instances: 16
+
+actions:
+  require_delete_confirmation: true
+  max_batch: 500
+  timeout: 60s
+
+log:
+  level: "info"           # trace|debug|info|warn|error
+  format: "auto"          # auto|json|console
+  include_caller: false
+
+metrics:
+  enabled: true
+  path: "/metrics"
+  listen: ""              # empty = main server; or "127.0.0.1:9090"
+  require_auth: false

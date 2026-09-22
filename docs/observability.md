@@ -93,12 +93,18 @@ noticing because full resyncs are expensive.
 tm_torrents{instance,state_group}                                  gauge
 tm_torrents_by_tracker{tracker,risk}                               gauge
 tm_torrent_bytes{instance}                                         gauge
-tm_uploaded_bytes_total{instance}                                  counter
-tm_downloaded_bytes_total{instance}                                counter
+tm_uploaded_bytes{instance}                                        gauge
+tm_downloaded_bytes{instance}                                      gauge
 tm_transfer_speed_bytes{instance,direction}                        gauge
 tm_unregistered_torrents{instance}                                 gauge
 tm_stale_torrents{instance}                                        gauge
 ```
+
+`tm_uploaded_bytes` and `tm_downloaded_bytes` are **gauges, not counters**, despite
+being cumulative: the value is whatever the instance reports, and that resets when a
+torrent is rechecked or removed, or when qBittorrent's own statistics are cleared. A
+counter would make Prometheus interpret every such reset as a wraparound. Use
+`delta()` over these rather than `rate()`.
 
 `state_group` is the coarse bucket (`downloading`, `seeding`, `paused`, `checking`,
 `errored`), not the raw qBittorrent state — five series per instance rather than fifteen.
@@ -124,11 +130,13 @@ tm_prowlarr_sync_timestamp_seconds                                 gauge
 tm_prowlarr_search_duration_seconds                                histogram
 tm_prowlarr_search_total{result}                                   counter
 tm_db_size_bytes                                                   gauge
-tm_db_query_duration_seconds{query}                                histogram
-tm_db_busy_total                                                   counter
 tm_maintenance_last_run_timestamp_seconds                          gauge
 tm_maintenance_rows_pruned_total{table}                            counter
 ```
+
+Per-query timing is deliberately not exported. Every query runs against a local SQLite
+file in single-digit milliseconds, so the series would cost cardinality and tell you
+nothing that `tm_http_request_duration_seconds` does not.
 
 ### Alerts worth having
 

@@ -1,0 +1,132 @@
+/* Badges */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 100px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.danger { background: var(--danger-soft); color: var(--danger); }
+.badge.info { background: var(--info-soft); color: var(--info); }
+.badge.muted { background: var(--bg-sunken); color: var(--text-muted); }
+
+.risk-watch { background: var(--bg-sunken); color: var(--text-muted); }
+.risk-at_risk { background: var(--warn-soft); color: var(--warn); }
+.risk-breached { background: var(--danger-soft); color: var(--danger); }
+
+/* Dialogs. <dialog> brings focus trapping and Esc for free. */
+dialog {
+  width: min(560px, calc(100vw - 2 * var(--sp-4)));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+dialog::backdrop { background: rgba(10, 12, 16, 0.5); }
+dialog > form { margin: 0; }
+dialog h2 { padding: var(--sp-4) var(--sp-4) 0; }
+dialog .dialog-body { padding: var(--sp-4); max-height: 65vh; overflow: auto; }
+dialog .dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-sunken);
+}
+dialog .dialog-foot .left { margin-right: auto; }
+
+.blast-radius {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+.blast-radius ul { margin: var(--sp-2) 0 0; padding-left: var(--sp-5); }
+
+.obligations {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.obligations ul { margin: var(--sp-2) 0 0; padding-left: var(--sp-5); }
+.obligations li { margin-bottom: var(--sp-1); }
+
+.destructive-confirm {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Toasts */
+.toasts {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: min(380px, calc(100vw - 2 * var(--sp-4)));
+}
+.toast {
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-sm);
+}
+.toast.ok { border-left-color: var(--ok); }
+.toast.warn { border-left-color: var(--warn); }
+.toast.error { border-left-color: var(--danger); }
+.toast b { display: block; margin-bottom: 2px; }
+.toast ul { margin: var(--sp-2) 0 0; padding-left: var(--sp-4); }
+
+/* Data tables in settings and search */
+table.grid { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+table.grid th, table.grid td {
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+table.grid th { color: var(--text-muted); font-weight: 600; white-space: nowrap; }
+table.grid td.num, table.grid th.num { text-align: right; }
+table.grid tbody tr:hover { background: var(--bg-hover); }
+.table-scroll { overflow-x: auto; }
+
+/* Sparkline */
+.sparkline { width: 100%; height: 56px; display: block; }
+.sparkline path { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.sparkline .area { fill: var(--accent-soft); stroke: none; }
+
+.tag-list { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+
+.state-dot {
+  display: inline-block;
+  width: 7px; height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.state-dot.downloading { background: var(--info); }
+.state-dot.seeding { background: var(--ok); }
+.state-dot.paused { background: var(--text-faint); }
+.state-dot.checking { background: var(--warn); }
+.state-dot.errored { background: var(--danger); }

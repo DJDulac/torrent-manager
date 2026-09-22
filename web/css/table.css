@@ -1,0 +1,106 @@
+/* The torrent table. Rows are absolutely positioned inside a fixed-height
+   spacer, so only the visible window exists in the DOM: this is what makes
+   a 100k-row result set scroll without a framework. Row height is declared
+   here and read by the scroller, so the geometry needs no measurement. */
+
+.table-wrap { position: relative; height: 100%; overflow: auto; }
+
+table.torrents {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+table.torrents thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+}
+table.torrents thead th.sortable { cursor: pointer; }
+table.torrents thead th.sortable:hover { color: var(--text); }
+table.torrents thead th[aria-sort] { color: var(--text); }
+table.torrents thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
+table.torrents thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
+table.torrents th.num, table.torrents td.num { text-align: right; }
+
+table.torrents tbody { position: relative; }
+
+table.torrents tbody tr {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: var(--row-height);
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  contain: layout paint;
+}
+table.torrents tbody tr:hover { background: var(--bg-hover); }
+table.torrents tbody tr[data-selected="true"] { background: var(--bg-selected); }
+table.torrents tbody tr[data-cursor="true"] { box-shadow: inset 2px 0 0 var(--accent); }
+table.torrents tbody tr[data-stale="true"] { opacity: 0.55; }
+table.torrents tbody tr[data-pending="true"] td.state { font-style: italic; color: var(--text-muted); }
+
+table.torrents tbody td {
+  padding: 0 var(--sp-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Column widths, shared by header and body via the same flex basis. */
+.col-select { flex: 0 0 34px; padding-left: var(--sp-3) !important; }
+.col-name   { flex: 1 1 260px; min-width: 120px; }
+.col-instance { flex: 0 0 120px; }
+.col-tracker  { flex: 0 0 130px; }
+.col-size   { flex: 0 0 82px; }
+.col-progress { flex: 0 0 96px; }
+.col-state  { flex: 0 0 110px; }
+.col-ratio  { flex: 0 0 62px; }
+.col-up     { flex: 0 0 88px; }
+.col-down   { flex: 0 0 88px; }
+.col-seed   { flex: 0 0 86px; }
+.col-risk   { flex: 0 0 96px; }
+
+thead tr { display: flex; }
+
+.progress {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.progress.complete > span { background: var(--ok); }
+
+.name-cell { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.name-cell .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.spacer-row { position: relative; display: block !important; height: 0; border: 0; }
+
+.table-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-raised);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}

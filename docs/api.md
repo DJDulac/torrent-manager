@@ -35,7 +35,9 @@ minor version, and usable from `curl`.
 | `confirmation_required` | 422 | Destructive action without `"confirm": true` |
 | `path_not_allowed` | 422 | Target save path outside the instance's allowed prefixes |
 | `instance_unreachable` | 502 | The instance failed to respond |
+| `duplicate` | 409 | An instance or tracker with that name already exists |
 | `rate_limited` | 429 | Login throttle |
+| `prowlarr_not_configured` | 503 | Search was called with no Prowlarr set up |
 | `partial` | 207 | Multi-instance action partially succeeded (body lists both sides) |
 
 ## Auth
@@ -44,8 +46,12 @@ minor version, and usable from `curl`.
 POST   /api/v1/auth/login     {"username": "...", "password": "..."}  → sets tm_session
 POST   /api/v1/auth/logout                                            → clears it
 GET    /api/v1/auth/session                                           → {"username","expires_at"}
+GET    /api/v1/auth/status                                            → {"account_configured"}
 POST   /api/v1/auth/password  {"current": "...", "new": "..."}
 ```
+
+`auth/status` is unauthenticated and says only whether an account exists at all, so a
+fresh install shows a setup hint instead of a form nothing can satisfy.
 
 Login is rate-limited per IP (`security.login_rate_limit`) and its failures are logged at
 `warn` with the source address. Success rotates the session token.
@@ -98,11 +104,15 @@ window; see below.
 ### Related reads
 
 ```http
-GET /api/v1/torrents/{instance}/{hash}          full detail incl. trackers, files, notes
+GET /api/v1/torrents/{instance}/{hash}          full detail incl. trackers and note
 GET /api/v1/torrents/{instance}/{hash}/history  ?range=7d  → samples for graphing
 GET /api/v1/torrents/{instance}/{hash}/peers    live passthrough, not cached
+GET /api/v1/torrents/{instance}/{hash}/files    live passthrough, not cached
 PUT /api/v1/torrents/{instance}/{hash}/note     {"body": "..."}
 ```
+
+Announce URLs are returned host-only, with the path replaced by `/<passkey>/announce`.
+The full URL contains the tracker passkey and never leaves the process.
 
 ### `POST /api/v1/torrents` — add
 
@@ -154,6 +164,19 @@ list — there is no "apply to current filter" server-side, because a filter tha
 between rendering and submitting would delete the wrong torrents. The UI resolves its
 selection to hashes first.
 
+### `POST /api/v1/torrents/preflight`
+
+Takes `{"targets": [...]}` and describes what an action is about to affect, so a
+confirmation dialog can name the blast radius rather than ask an abstract question:
+
+```json
+{ "torrents": 3, "size_bytes": 41875931136,
+  "instances": [{"instance": 1, "instance_name": "seedbox-nl", "count": 2}],
+  "obligations": [{"tracker": "Example HD", "risk": "watch",
+                   "detail": "ratio 0.40/1.00, seeded 1d2h/3d0h"}],
+  "unregistered": 0 }
+```
+
 Response, including the partial case (HTTP 207):
 
 ```json
@@ -174,8 +197,10 @@ GET    /api/v1/instances/{id}/preferences  save paths, categories, tags, speed l
 GET    /api/v1/trackers                  with torrent counts, totals, risk rollup
 POST   /api/v1/trackers                  manual tracker (not in Prowlarr)
 PUT    /api/v1/trackers/{slug}           name, site, hosts
+DELETE /api/v1/trackers/{slug}           torrents keep existing, unattributed
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
 GET    /api/v1/trackers/{slug}/categories
+GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
 
 GET    /api/v1/prowlarr                  config + last sync status
 PUT    /api/v1/prowlarr                  base_url + api_key (tests first)
