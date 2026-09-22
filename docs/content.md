@@ -129,6 +129,12 @@ everything. Groups carry an `unattributed` count and the UI shows *attribution p
 instead of an answer while it is non-zero. Confidently wrong advice in the first hour
 after an install would be worse than none.
 
+## What it is for
+
+The point of knowing which trackers are missing a release is to do something about it.
+[upload.md](upload.md) covers that half: per-tracker templates, the rewritten `.torrent`,
+and the description fields the tool cannot fill in for you.
+
 ## Limits
 
 - **Identity is per infohash, so a torrent must be known to an instance** for its content

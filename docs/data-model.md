@@ -274,6 +274,38 @@ CREATE TABLE content_scan (
   updated_at    INTEGER NOT NULL DEFAULT 0
 );
 
+-- ── Owned: preparing uploads ─────────────────────────────────────────────
+
+-- Each tracker's upload rules. Data, not code: a new tracker is a form to
+-- fill in rather than a release to cut. Nothing here logs into anything.
+CREATE TABLE tracker_uploads (
+  tracker_id       INTEGER PRIMARY KEY REFERENCES trackers(id) ON DELETE CASCADE,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  title_format     TEXT    NOT NULL DEFAULT '',  -- Go template; blank = built-in
+  description      TEXT    NOT NULL DEFAULT '',  -- Go template producing BBCode
+  source_flag      TEXT    NOT NULL DEFAULT '',  -- info.source; changes the infohash
+  set_private      INTEGER NOT NULL DEFAULT 1,
+  announce_enc     BLOB,                         -- encrypted: it carries a passkey
+  min_description  INTEGER NOT NULL DEFAULT 0,
+  default_category INTEGER NOT NULL DEFAULT 0,
+  upload_url       TEXT    NOT NULL DEFAULT '',
+  rules            TEXT    NOT NULL DEFAULT '',
+  updated_at       INTEGER NOT NULL
+);
+
+-- What you typed about a release last time. Keyed by content rather than
+-- by tracker: mediainfo and screenshots describe the release, so the
+-- second upload of it elsewhere should not ask again.
+CREATE TABLE content_drafts (
+  layout_key  TEXT PRIMARY KEY,
+  title       TEXT NOT NULL DEFAULT '',
+  mediainfo   TEXT NOT NULL DEFAULT '',
+  nfo         TEXT NOT NULL DEFAULT '',
+  screenshots TEXT NOT NULL DEFAULT '',
+  notes       TEXT NOT NULL DEFAULT '',
+  updated_at  INTEGER NOT NULL
+);
+
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 ```
 
@@ -323,6 +355,7 @@ and filtering 100k rows by tracker must not require a per-row URL parse.
 | `audit_log` | 1 year | nightly `DELETE` by `at` |
 | `sessions` | on expiry | nightly `DELETE` by `expires_at` |
 | `torrent_content` | while any instance holds the hash | nightly `DELETE` of orphans |
+| `content_drafts` | while the content is still grouped | nightly `DELETE` of orphans |
 
 A single maintenance goroutine runs the prune pass plus `PRAGMA incremental_vacuum` and
 `PRAGMA optimize` once a day, at a configurable hour. All windows are configurable; the

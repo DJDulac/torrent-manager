@@ -1,6 +1,7 @@
 package torrentfile
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
 	"strconv"
@@ -232,3 +233,206 @@ func TestParseMetaRejectsGarbage(t *testing.T) {
 }
 
 func firstReturn(data []byte, _ string) []byte { return data }
+
+// ── Rewriting ─────────────────────────────────────────────────────────────
+
+// Replacing only the announce must leave the infohash alone: the info
+// dictionary's raw bytes have to be spliced through, not re-encoded.
+func TestRewriteAnnounceKeepsTheInfohash(t *testing.T) {
+	data, want := buildTorrent("Some.Release.2024", "")
+
+	out, err := Rewrite(data, RewriteOptions{
+		Announce: []string{"https://other.example/PASSKEY/announce"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.InfoChanged {
+		t.Fatal("replacing the announce must not touch the info dictionary")
+	}
+	if out.InfoHash != want {
+		t.Fatalf("infohash changed: %s, want %s", out.InfoHash, want)
+	}
+
+	meta, err := ParseMeta(out.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Announce) != 1 || meta.Announce[0] != "https://other.example/PASSKEY/announce" {
+		t.Fatalf("announce = %v", meta.Announce)
+	}
+}
+
+// The source flag is how a tracker forces a unique infohash, so changing
+// it *must* change the hash — that is the point, not a bug.
+func TestRewriteSourceChangesTheInfohash(t *testing.T) {
+	data, before := buildTorrent("Some.Release.2024", "")
+
+	out, err := Rewrite(data, RewriteOptions{Source: "EXAMPLE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.InfoChanged {
+		t.Fatal("setting the source should be reported as changing the info dictionary")
+	}
+	if out.InfoHash == before {
+		t.Fatal("the infohash did not change")
+	}
+	if out.PreviousInfoHash != before {
+		t.Fatalf("previous = %s, want %s", out.PreviousInfoHash, before)
+	}
+
+	// And the result really does carry the flag.
+	_, info, _, err := decode(out.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info["source"] != "EXAMPLE" {
+		t.Fatalf("source = %v", info["source"])
+	}
+	// The content is untouched.
+	meta, err := ParseMeta(out.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Name != "Some.Release.2024" || meta.TotalLength != 1024 {
+		t.Fatalf("the rewrite altered the content: %+v", meta)
+	}
+}
+
+// The same source flag must always produce the same infohash, or a
+// re-prepared upload would look like a different torrent every time.
+func TestRewriteIsDeterministic(t *testing.T) {
+	data, _ := buildTorrent("Some.Release.2024", "")
+
+	first, err := Rewrite(data, RewriteOptions{Source: "EXAMPLE", Announce: []string{"https://a.example/announce"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Rewrite(data, RewriteOptions{Source: "EXAMPLE", Announce: []string{"https://a.example/announce"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.InfoHash != second.InfoHash {
+		t.Fatal("two rewrites produced different infohashes")
+	}
+	if !bytes.Equal(first.Data, second.Data) {
+		t.Fatal("two rewrites produced different bytes")
+	}
+}
+
+// Shipping a torrent that still announces to the tracker it came from
+// would hand that tracker's passkey to whoever downloads it.
+func TestRewriteAlwaysDropsTheOldAnnounce(t *testing.T) {
+	data := buildMultiFile(t, "Pack", 16384, "aaaaaaaaaaaaaaaaaaaa", [][2]any{
+		{"Pack/a.mkv", 10},
+	})
+	// The fixture announces to tracker.example with no passkey, but the
+	// principle is the same.
+	out, err := Rewrite(data, RewriteOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out.Data, []byte("tracker.example")) {
+		t.Fatal("the source tracker's announce survived the rewrite")
+	}
+	meta, err := ParseMeta(out.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Announce) != 0 {
+		t.Fatalf("announce = %v, want none", meta.Announce)
+	}
+}
+
+func TestRewriteSetsPrivate(t *testing.T) {
+	data, _ := buildTorrent("Some.Release.2024", "")
+	private := true
+
+	out, err := Rewrite(data, RewriteOptions{Private: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := ParseMeta(out.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !meta.Private {
+		t.Fatal("private was not set")
+	}
+	if !out.InfoChanged {
+		t.Fatal("private lives in the info dictionary, so the hash changes")
+	}
+}
+
+func TestRewriteAddsCommentOutsideTheInfoDict(t *testing.T) {
+	data, before := buildTorrent("Some.Release.2024", "")
+
+	out, err := Rewrite(data, RewriteOptions{Comment: "prepared by torrent-manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.InfoHash != before {
+		t.Fatal("a comment must not change the infohash")
+	}
+	if !bytes.Contains(out.Data, []byte("prepared by torrent-manager")) {
+		t.Fatal("the comment is missing")
+	}
+}
+
+func TestRewriteRejectsGarbage(t *testing.T) {
+	if _, err := Rewrite([]byte("not a torrent"), RewriteOptions{}); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+// Bencode dictionaries are sorted bytewise; two encoders that disagreed on
+// key order would produce two different infohashes for one torrent.
+func TestEncodeSortsDictionaryKeys(t *testing.T) {
+	var buf bytes.Buffer
+	err := encode(&buf, map[string]any{"zeta": int64(1), "alpha": "x", "mid": []any{int64(2)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "d" + bstr("alpha") + bstr("x") + bstr("mid") + "li2ee" + bstr("zeta") + "i1e" + "e"
+	if buf.String() != want {
+		t.Fatalf("encoded %q, want %q", buf.String(), want)
+	}
+}
+
+func TestEncodeRoundTripsEveryType(t *testing.T) {
+	data := buildMultiFile(t, "Pack", 16384, "aaaaaaaaaaaaaaaaaaaa", [][2]any{
+		{"Pack/a.mkv", 10}, {"Pack/sub/b.srt", 20},
+	})
+	root, _, _, err := decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := encode(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	again, _, _, err := decode(buf.Bytes())
+	if err != nil {
+		t.Fatalf("re-encoded torrent does not decode: %v", err)
+	}
+	if again["announce"] != root["announce"] {
+		t.Fatal("announce did not survive the round trip")
+	}
+
+	meta, err := ParseMeta(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Files) != 2 || meta.Files[1].Name() != "Pack/sub/b.srt" {
+		t.Fatalf("files did not survive: %+v", meta.Files)
+	}
+}
+
+func TestEncodeRejectsUnknownTypes(t *testing.T) {
+	var buf bytes.Buffer
+	if err := encode(&buf, 3.5); err == nil {
+		t.Fatal("expected a float to be rejected rather than silently mangled")
+	}
+}

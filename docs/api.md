@@ -203,6 +203,9 @@ PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, �
 GET    /api/v1/trackers/{slug}/categories
 GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
 GET    /api/v1/trackers/{slug}/usage      qBittorrent categories and tags in use
+GET    /api/v1/trackers/{slug}/upload     that tracker's upload rules
+PUT    /api/v1/trackers/{slug}/upload     set them
+DELETE /api/v1/trackers/{slug}/upload/announce  forget the stored announce URL
 
 GET    /api/v1/prowlarr                  config + last sync status
 PUT    /api/v1/prowlarr                  base_url + api_key (tests first)
@@ -216,6 +219,10 @@ GET    /api/v1/content/scan              scan progress
 POST   /api/v1/content/scan/pause        stop the scan
 POST   /api/v1/content/scan/resume       let it continue
 POST   /api/v1/content/rescan            re-arm torrents for scanning
+GET    /api/v1/content/groups/{key}/draft    remembered description fields
+PUT    /api/v1/content/groups/{key}/draft    remember them
+POST   /api/v1/content/groups/{key}/prepare  build an upload for one tracker
+GET    /api/v1/content/groups/{key}/torrent  the rewritten .torrent itself
 
 GET    /api/v1/stats?range=24h           dashboard rollups
 GET    /api/v1/audit?limit=&cursor=      action history
@@ -323,6 +330,49 @@ shape, different layout: the near misses).
 
 `cursor_prefix` rather than the cursor: the full value is an infohash, and there is no
 reason to hand one out. `POST …/scan/pause` and `…/scan/resume` return the same object.
+
+## `POST /api/v1/content/groups/{key}/prepare`
+
+Builds everything a tracker's upload form wants. The tool prepares and never submits —
+see [upload.md](upload.md).
+
+```json
+{ "tracker": "gamma", "category": "2045", "title": "",
+  "mediainfo": "…", "nfo": "", "screenshots": "", "notes": "",
+  "save_draft": true }
+```
+
+```json
+{ "tracker": {"slug": "gamma", "name": "Gamma"},
+  "title": "Some.Release.2024.2160p.REMUX-GRP",
+  "description": "[b]Some.Release…[/b]…",
+  "category": "2045",
+  "upload_url": "https://gamma.example/upload.php",
+  "torrent": { "filename": "Some.Release….gamma.torrent", "size_bytes": 252,
+               "infohash": "977329b8…", "previous_infohash": "0fb5f302…",
+               "infohash_changed": true, "source_flag": "GAMMA", "has_announce": false },
+  "source": {"instance": 1, "hash": "0fb5f302…"},
+  "warnings": ["No mediainfo. Most private trackers require it…"] }
+```
+
+Warnings never block: the operator knows their tracker better than this does.
+`infohash_changed` is `true` when a source flag was applied — the prepared torrent is
+then deliberately a *different* torrent from the copy you hold.
+
+`GET …/torrent?tracker=gamma` returns the bytes as `application/x-bittorrent` with a
+`Content-Disposition`. It rebuilds rather than caching what prepare produced: the rewrite
+is deterministic, so the bytes are identical and the infohash shown is the one that
+downloads.
+
+`GET/PUT …/draft` reads and writes the remembered description fields. They are keyed by
+**content**, not by tracker, so the second upload of the same release starts filled in.
+
+## `GET /api/v1/trackers/{slug}/upload`
+
+That tracker's rules, plus the built-in defaults so an editor can show what a blank field
+will produce. **A stored announce URL is never returned** — it carries a passkey — only
+`announce_set`. `PUT` with an empty `announce_url` keeps the stored one; clearing it is
+an explicit `DELETE`, so "leave blank to keep" cannot silently delete a passkey.
 
 ## `GET /api/v1/events` — SSE stream
 

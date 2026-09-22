@@ -78,6 +78,21 @@ migrate away from later.
 
 See [content.md](content.md).
 
+## M7 — Preparing uploads ✅
+
+- A bencode **encoder**, so a `.torrent` can be rewritten: announce replaced, source
+  flag set, private marked. The info dictionary's raw bytes are spliced through when
+  nothing inside changes, so the infohash only moves when that is the intent.
+- Per-tracker upload rules as data — templates, source flag, announce URL, minimum
+  description — so a new tracker is a form rather than a release.
+- Description fields remembered against the *content*, so the second upload of a release
+  elsewhere starts filled in.
+- A prepared bundle: title, category, BBCode, and the rewritten `.torrent`, with
+  warnings that inform and never block.
+- `tm upload`, exiting 2 when there is something to check.
+
+It prepares and never submits. See [upload.md](upload.md).
+
 ## Known gaps
 
 Small things the implementation leaves out, as opposed to the deliberate non-goals below:
@@ -92,6 +107,10 @@ Small things the implementation leaves out, as opposed to the deliberate non-goa
   digest and is recorded as `unsupported`.
 - **Attribution uses the primary tracker**, so a torrent announcing to several trackers
   counts towards one of them. Private trackers announce to one.
+- **A prepared upload is not submitted, and not seeded.** After the tracker accepts it,
+  download its copy — that one has your passkey — and add that.
+- **No mediainfo or screenshots** can be generated, because the tool never reads a file.
+  They are fields you paste.
 
 ## Deferred
 
@@ -106,5 +125,6 @@ Not planned, with the reason. Revisit only if the reason stops being true.
 | Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. The piece-hash proof in M6 makes the suggestion much stronger without changing who decides. |
 | RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |
 | Tracker website scraping for ratio/bonus | Per-site login flows and HTML scraping are a permanent maintenance treadmill, and the credentials involved are the ones most worth not holding. |
+| Submitting an upload automatically | Same reason: it needs a stored site login and a hand-written adapter per tracker. M7 prepares everything up to the submit button, which is the part that does not rot. |
 | OpenTelemetry tracing | Histograms plus `request_id`-correlated logs answer the same questions at this scale. |
 | Mobile-native app | The web UI is responsive. A second client is a second project. |

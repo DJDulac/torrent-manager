@@ -32,6 +32,7 @@ $ go test ./...
 | [Prowlarr integration](docs/prowlarr.md) | Indexer sync, search, categories, grab-to-instance |
 | [Trackers & policies](docs/trackers.md) | Tracker identity, ratio goals, hit-and-run risk |
 | [Content identity](docs/content.md) | Grouping the same content, the piece-hash proof, the scan |
+| [Preparing an upload](docs/upload.md) | Per-tracker templates, the rewritten .torrent, what it will not do |
 | [CLI](docs/cli.md) | `tm` subcommands, flags, exit codes |
 | [Observability](docs/observability.md) | zerolog conventions, Prometheus metrics, health |
 | [Development](docs/development.md) | Layout, toolchain, testing, release |

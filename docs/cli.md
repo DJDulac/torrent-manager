@@ -148,6 +148,23 @@ work — and `--force` overrides that.
 
 See [content.md](content.md) for what the scan costs and why it is pausable.
 
+### `tm upload`
+
+```console
+$ tm upload template show <tracker>
+$ tm upload template set <tracker> --source-flag GAMMA --announce
+$ tm upload prepare <key | instance/hash> --tracker gamma --out ./uploads
+```
+
+Prepares; never submits. The output is a title, a category, a BBCode description and a
+`.torrent` rewritten for the target — you paste them into that tracker's own form.
+
+`--announce` prompts rather than taking a flag: an announce URL carries a passkey, and
+argv is visible in `ps` and lands in shell history. `prepare` exits **2** when it has
+warnings, so a scripted run notices them.
+
+See [upload.md](upload.md).
+
 ### `tm prowlarr`
 
 ```console

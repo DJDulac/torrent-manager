@@ -165,6 +165,10 @@ not an option. They are encrypted instead.
 The login password for the app itself is different — it is only ever *verified*, so it is
 hashed with **argon2id** (64 MiB, 3 iterations, parallelism 4) and never decryptable.
 
+A tracker's **announce URL** for preparing uploads is encrypted the same way and with
+the same associated data scheme (`"upload:<tracker id>"`). It is never returned by the
+API — only whether one is stored — because it carries a passkey.
+
 ### What is redacted
 
 `tm config check`, the audit log's `params`, all log output and every API response redact

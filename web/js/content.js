@@ -21,6 +21,7 @@ import { api } from './api.js';
 import * as fmt from './format.js';
 import * as detail from './detail.js';
 import { openDialog, reportError, toast } from './actions.js';
+import { prepare } from './upload.js';
 
 // Which groups are open, kept across re-renders so a refresh does not
 // collapse the panel being read.
@@ -300,7 +301,14 @@ function renderPanel(group) {
           trackerChips(group.on, true)),
         el('div', {},
           el('div', { class: 'group-name' }, 'Missing it'),
-          trackerChips(group.missing_from, false))),
+          group.missing_from && group.missing_from.length
+            ? el('div', { class: 'tag-list' },
+              group.missing_from.map((t) => el('button', {
+                class: 'small missing-action',
+                title: `Prepare an upload of this release to ${t.name}`,
+                onClick: () => prepare(group, t),
+              }, `Prepare for ${t.name}`)))
+            : el('span', { class: 'hint' }, '—'))),
 
       el('div', { class: 'card-actions' },
         el('button', {

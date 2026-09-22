@@ -165,3 +165,61 @@ table.grid tbody tr:hover { background: var(--bg-hover); }
 }
 
 td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Copyable output ─────────────────────────────────────────────────── */
+
+.copyable { margin-bottom: var(--sp-4); }
+.copyable-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+.copyable-head h3 { margin: 0; }
+
+.code-block {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: all;
+}
+.code-block.inline { max-height: none; white-space: nowrap; overflow-x: auto; }
+
+/* A link styled as a button: a download has to be a real anchor so the
+   browser handles the attachment, not a click handler. */
+.button-link {
+  display: inline-block;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  text-decoration: none;
+}
+.button-link:hover { text-decoration: none; filter: brightness(1.08); }
+.button-link + .button-link { background: var(--bg-raised); color: var(--text); }
+
+/* A missing tracker is the actionable part of a group, so it reads as a
+   button rather than a chip you might not realise is clickable. */
+.missing-action {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+.missing-action:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}

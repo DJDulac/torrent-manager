@@ -6,6 +6,7 @@ import { $, el, fill, on } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
+import { editTemplate } from './upload.js';
 
 let onChanged = () => {};
 
@@ -212,7 +213,10 @@ export function renderTrackers(list) {
       el('td', {}, policySummary(k.policy)),
       el('td', { class: 'num' }, k.at_risk ? el('span', { class: 'badge warn' }, String(k.at_risk)) : '0'),
       el('td', { class: 'num' }, k.breached ? el('span', { class: 'badge danger' }, String(k.breached)) : '0'),
-      el('td', {}, el('button', { class: 'small', onClick: () => editPolicy(k) }, 'Policy'))));
+      el('td', {},
+        el('button', { class: 'small', onClick: () => editPolicy(k) }, 'Policy'),
+        ' ',
+        el('button', { class: 'small', onClick: () => editTemplate(k) }, 'Upload'))));
     rows.push(panel);
 
     if (isOpen) loadTrackerPanel(k, panel);

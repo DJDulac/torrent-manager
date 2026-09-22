@@ -55,6 +55,7 @@ web/
   js/
     main.js               entry point: wiring, routing, lifecycle
     content.js            content groups: who holds a release, who is missing it
+    upload.js             per-tracker upload rules, and preparing one upload
     overview.js           the homepage: tiles, distributions, throughput
     viz.js                chart primitives: tiles, meters, bars, time series
     api.js               fetch wrapper: base path, CSRF, error envelope → Error
@@ -167,6 +168,17 @@ retry loop. What the client does own:
 - **Dark mode follows `prefers-color-scheme`**, with a manual override stored in
   `localStorage`. Both palettes are defined in `tokens.css`; no colour is hard-coded
   anywhere else.
+
+## Copying to the clipboard
+
+The prepared description has a copy button, and it deliberately does not rely on
+`navigator.clipboard`: that API only exists in a secure context, and this app is commonly
+reached over plain HTTP on a LAN address, where it is simply absent. The button falls
+back to a hidden textarea and `document.execCommand('copy')`, and says so if even that
+fails rather than appearing to work.
+
+The `.torrent` download is a real `<a download>` rather than a click handler, so the
+browser handles the attachment itself.
 
 ## Why the Content view is not in the torrent table
 

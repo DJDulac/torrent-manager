@@ -23,6 +23,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/poller"
 	"github.com/sblah/torrent-manager/internal/qbit"
 	"github.com/sblah/torrent-manager/internal/sse"
+	"github.com/sblah/torrent-manager/internal/upload"
 	"github.com/sblah/torrent-manager/migrations"
 )
 
@@ -65,6 +66,7 @@ func runServe(ctx context.Context, a *app) error {
 	risk := poller.NewRiskRunner(a.store, hub, a.log)
 	maintenance := poller.NewMaintenance(a.store, cfg.Database, a.log)
 	scanner := content.NewScanner(a.store, hub, clients, cfg.Content, cfg.Poll.Timeout, a.log)
+	uploads := upload.New(a.store, clients, cfg.Poll.Timeout, version, a.log)
 	dispatcher := action.New(a.store, clients, hub, cfg.Actions, cfg.Poll, a.log)
 	indexers := indexer.New(a.store, a.log)
 	authManager := auth.New(a.store, cfg.Security, cfg.Server.TrustedProxies)
@@ -78,6 +80,7 @@ func runServe(ctx context.Context, a *app) error {
 		Pollers: pollers,
 		Risk:    risk,
 		Content: scanner,
+		Upload:  uploads,
 		Clients: clients,
 		Config:  cfg,
 		Log:     a.log,

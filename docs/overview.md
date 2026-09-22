@@ -44,7 +44,8 @@ finish, and each is a separate, mature tool already.
 - **Not multi-tenant.** One operator, one account. No roles, no per-user visibility.
 - **Not a tracker scraper.** Ratio, bonus points and upload credit on tracker *websites*
   are read only insofar as Prowlarr exposes them. No per-site HTML scraping, no
-  bespoke login flows.
+  bespoke login flows. The tool will *prepare* an upload — title, category, BBCode and a
+  rewritten `.torrent` — but you submit it yourself; see [upload.md](upload.md).
 - **Not a replacement Web UI.** Deep per-torrent inspection (peer lists, piece maps,
   tracker message detail) stays a click-through to the instance's own UI.
 
@@ -73,5 +74,7 @@ finish, and each is a separate, mature tool already.
 | **Torrent** | A torrent as it exists *on one instance*, keyed by `(instance, infohash)`. |
 | **Release** | A Prowlarr search result — a candidate, not yet added anywhere. |
 | **Cross-seed** | The same infohash present on more than one instance, or the same content on more than one tracker. |
+| **Content group** | Every torrent carrying the same files, whatever each is called. |
+| **Prepared upload** | The title, category, description and `.torrent` for a tracker that is missing content you hold. |
 | **Hit-and-run** | Failing a tracker's minimum seed time/ratio obligation after grabbing. |
 | **Policy** | Locally-defined per-tracker obligations used to compute risk. |

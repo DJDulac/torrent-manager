@@ -309,3 +309,53 @@ type ScanState struct {
 	ScannedTotal int64  `json:"scanned_total"`
 	Cursor       string `json:"-"`
 }
+
+// UploadTemplate is one tracker's upload rules.
+//
+// It is data, not code: each tracker's requirements differ, and encoding
+// them as a form an operator fills in once means a new tracker never needs
+// a release. Nothing here logs into anything — the tool prepares an upload
+// and hands it over.
+type UploadTemplate struct {
+	TrackerSlug string `json:"tracker"`
+	Enabled     bool   `json:"enabled"`
+
+	TitleFormat string `json:"title_format"`
+	Description string `json:"description"`
+
+	SourceFlag string `json:"source_flag"`
+	SetPrivate bool   `json:"set_private"`
+
+	// AnnounceURL carries a passkey, so it is encrypted at rest and never
+	// serialised. AnnounceSet says whether one is stored.
+	AnnounceURL   string `json:"-"`
+	AnnounceSet   bool   `json:"announce_set"`
+	Undecryptable bool   `json:"undecryptable,omitempty"`
+
+	MinDescription  int    `json:"min_description"`
+	DefaultCategory int64  `json:"default_category,omitempty"`
+	UploadURL       string `json:"upload_url,omitempty"`
+	Rules           string `json:"rules,omitempty"`
+	UpdatedAt       int64  `json:"updated_at,omitempty"`
+}
+
+// ContentDraft is what was typed about a release last time.
+//
+// It is keyed by content, not by tracker: mediainfo and screenshots
+// describe the release itself, so the second upload of the same release
+// elsewhere should not ask for them again.
+type ContentDraft struct {
+	LayoutKey   string `json:"layout_key"`
+	Title       string `json:"title"`
+	MediaInfo   string `json:"mediainfo"`
+	NFO         string `json:"nfo"`
+	Screenshots string `json:"screenshots"`
+	Notes       string `json:"notes"`
+	UpdatedAt   int64  `json:"updated_at,omitempty"`
+}
+
+// Empty reports whether a draft holds nothing worth remembering.
+func (d ContentDraft) Empty() bool {
+	return d.Title == "" && d.MediaInfo == "" && d.NFO == "" &&
+		d.Screenshots == "" && d.Notes == ""
+}

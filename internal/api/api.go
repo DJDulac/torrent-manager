@@ -26,6 +26,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/qbit"
 	"github.com/sblah/torrent-manager/internal/sse"
 	"github.com/sblah/torrent-manager/internal/store"
+	"github.com/sblah/torrent-manager/internal/upload"
 	"github.com/sblah/torrent-manager/web"
 )
 
@@ -40,6 +41,7 @@ type Deps struct {
 	Pollers *poller.Pool
 	Risk    *poller.RiskRunner
 	Content *content.Scanner
+	Upload  *upload.Service
 	Clients *qbit.Pool
 	Config  config.Config
 	Log     zerolog.Logger
@@ -131,6 +133,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	write(http.MethodPost, "/api/v1/content/scan/pause", s.handlePauseContentScan)
 	write(http.MethodPost, "/api/v1/content/scan/resume", s.handleResumeContentScan)
 	write(http.MethodPost, "/api/v1/content/rescan", s.handleRescanContent)
+
+	get("/api/v1/content/groups/{key}/draft", s.handleGetDraft)
+	write(http.MethodPut, "/api/v1/content/groups/{key}/draft", s.handleSaveDraft)
+	write(http.MethodPost, "/api/v1/content/groups/{key}/prepare", s.handlePrepareUpload)
+	get("/api/v1/content/groups/{key}/torrent", s.handlePrepareTorrent)
+
+	get("/api/v1/trackers/{slug}/upload", s.handleGetUploadTemplate)
+	write(http.MethodPut, "/api/v1/trackers/{slug}/upload", s.handleSetUploadTemplate)
+	write(http.MethodDelete, "/api/v1/trackers/{slug}/upload/announce", s.handleClearUploadAnnounce)
 
 	get("/api/v1/prowlarr", s.handleGetProwlarr)
 	write(http.MethodPut, "/api/v1/prowlarr", s.handleSetProwlarr)

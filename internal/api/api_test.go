@@ -23,6 +23,7 @@ import (
 	"github.com/sblah/torrent-manager/internal/secret"
 	"github.com/sblah/torrent-manager/internal/sse"
 	"github.com/sblah/torrent-manager/internal/store"
+	"github.com/sblah/torrent-manager/internal/upload"
 )
 
 type testServer struct {
@@ -64,6 +65,7 @@ func newTestServer(t *testing.T) *testServer {
 		Pollers: poller.New(st, hub, clients, cfg.Poll, zerolog.Nop()),
 		Risk:    poller.NewRiskRunner(st, hub, zerolog.Nop()),
 		Clients: clients,
+		Upload:  upload.New(st, clients, cfg.Poll.Timeout, "test", zerolog.Nop()),
 		Config:  cfg,
 		Log:     zerolog.Nop(),
 		Version: "test",
@@ -780,5 +782,142 @@ func TestTorrentsFilterByContentKey(t *testing.T) {
 		if item.(map[string]any)["content_key"] != "layoutA" {
 			t.Fatalf("leaked a row from another group: %v", item)
 		}
+	}
+}
+
+// ── Preparing uploads ─────────────────────────────────────────────────────
+
+func TestUploadTemplateRoundTrip(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	res := ts.do(t, http.MethodGet, "/api/v1/trackers/alpha-tracker/upload", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+	// The defaults travel alongside, so the editor can show what a blank
+	// field produces.
+	defaults := body["defaults"].(map[string]any)
+	if defaults["description"] == "" {
+		t.Fatal("no default description offered")
+	}
+
+	res = ts.do(t, http.MethodPut, "/api/v1/trackers/alpha-tracker/upload",
+		`{"source_flag":"ALPHA","announce_url":"https://alpha.example/SECRET/announce",
+		  "description":"[b]{{ .Name }}[/b]","min_description":10,"upload_url":"https://alpha.example/upload"}`)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save status = %d: %v", res.StatusCode, decodeBody(t, res))
+	}
+
+	res = ts.do(t, http.MethodGet, "/api/v1/trackers/alpha-tracker/upload", "")
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	// The announce carries a passkey and must never come back out.
+	if strings.Contains(string(raw), "SECRET") {
+		t.Fatal("the API returned a stored announce URL")
+	}
+	if !strings.Contains(string(raw), `"announce_set":true`) {
+		t.Fatalf("the response does not say an announce is stored: %s", raw)
+	}
+}
+
+func TestUploadTemplateRejectsABrokenTemplate(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	res := ts.do(t, http.MethodPut, "/api/v1/trackers/alpha-tracker/upload",
+		`{"description":"{{ .Name "}`)
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", res.StatusCode)
+	}
+	if code := errorCode(t, res); code != "validation" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func TestUploadTemplateUnknownTracker(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/trackers/nope/upload", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestDraftRoundTrip(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	res := ts.do(t, http.MethodPut, "/api/v1/content/groups/layoutA/draft",
+		`{"mediainfo":"Video: HEVC","screenshots":"[img]x[/img]"}`)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+
+	res = ts.do(t, http.MethodGet, "/api/v1/content/groups/layoutA/draft", "")
+	body := decodeBody(t, res)
+	if body["mediainfo"] != "Video: HEVC" {
+		t.Fatalf("draft = %v", body)
+	}
+}
+
+func TestUploadEndpointsNeedCSRF(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	saved := ts.csrf
+	ts.csrf = ""
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/v1/trackers/alpha-tracker/upload", `{}`},
+		{http.MethodPut, "/api/v1/content/groups/layoutA/draft", `{}`},
+		{http.MethodPost, "/api/v1/content/groups/layoutA/prepare", `{"tracker":"beta-tracker"}`},
+	} {
+		res := ts.do(t, c.method, c.path, c.body)
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("%s %s: status = %d, want 403", c.method, c.path, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+	ts.csrf = saved
+}
+
+func TestUploadEndpointsRequireASession(t *testing.T) {
+	ts := newTestServer(t)
+	for _, path := range []string{
+		"/api/v1/trackers/x/upload",
+		"/api/v1/content/groups/x/draft",
+		"/api/v1/content/groups/x/torrent",
+	} {
+		res := ts.do(t, http.MethodGet, path, "")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status = %d, want 401", path, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+}
+
+// Preparing needs a real instance to export from, which this harness has
+// none of — but the failure must be an honest error, not a 500 or a
+// half-built bundle.
+func TestPrepareWithoutAReachableInstance(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	seedGroup(t, ts, "layoutA")
+
+	res := ts.do(t, http.MethodPost, "/api/v1/content/groups/layoutA/prepare",
+		`{"tracker":"beta-tracker"}`)
+	if res.StatusCode == http.StatusOK {
+		t.Fatal("preparing without a reachable instance reported success")
+	}
+	body := decodeBody(t, res)
+	if _, ok := body["error"]; !ok {
+		t.Fatalf("no error envelope: %v", body)
 	}
 }

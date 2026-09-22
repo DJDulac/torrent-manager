@@ -273,6 +273,12 @@ func (s *Store) Prune(ctx context.Context, retainSamples, retainRollups, retainA
 		out["torrent_content"] = n
 	}
 
+	if n, err := s.PruneOrphanDrafts(ctx); err != nil {
+		return out, err
+	} else {
+		out["content_drafts"] = n
+	}
+
 	// Samples whose torrent is long gone: keep them only while the audit
 	// window can still explain what happened to it.
 	res, err := s.db.ExecContext(ctx, `
