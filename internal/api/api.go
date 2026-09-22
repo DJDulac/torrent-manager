@@ -42,6 +42,10 @@ type Deps struct {
 	Config  config.Config
 	Log     zerolog.Logger
 	Version string
+	Commit  string
+	// Started is when the process began serving, for the uptime the
+	// dashboard reports.
+	Started time.Time
 }
 
 // Server routes requests.
@@ -117,6 +121,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	write(http.MethodPut, "/api/v1/trackers/{slug}/policy", s.handleSetPolicy)
 	get("/api/v1/trackers/{slug}/categories", s.handleTrackerCategories)
 	get("/api/v1/trackers/unattributed", s.handleUnattributedHosts)
+	get("/api/v1/trackers/{slug}/usage", s.handleTrackerUsage)
 
 	get("/api/v1/prowlarr", s.handleGetProwlarr)
 	write(http.MethodPut, "/api/v1/prowlarr", s.handleSetProwlarr)
@@ -124,6 +129,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	write(http.MethodPost, "/api/v1/prowlarr/sync", s.handleProwlarrSync)
 	get("/api/v1/search", s.handleSearch)
 
+	get("/api/v1/overview", s.handleOverview)
 	get("/api/v1/stats", s.handleStats)
 	get("/api/v1/audit", s.handleAudit)
 	write(http.MethodPost, "/api/v1/auth/password", s.handleChangePassword)

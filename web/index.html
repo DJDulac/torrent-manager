@@ -10,13 +10,15 @@
 <link rel="stylesheet" href="css/layout.css">
 <link rel="stylesheet" href="css/table.css">
 <link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/viz.css">
 </head>
 <body>
 <div class="app">
   <header class="topbar">
     <span class="brand"><img src="assets/favicon.svg" alt="">Torrent Manager</span>
     <nav aria-label="Views">
-      <button data-view="torrents" aria-current="page">Torrents</button>
+      <button data-view="overview" aria-current="page">Overview</button>
+      <button data-view="torrents">Torrents</button>
       <button data-view="trackers">Trackers</button>
       <button data-view="search">Search</button>
       <button data-view="settings">Settings</button>
@@ -81,8 +83,16 @@
   </div>
 
   <main>
+    <!-- Overview: the homepage -->
+    <section class="view padded" id="view-overview">
+      <!-- Filters sit in one row above everything they scope, never inside
+           a chart card. -->
+      <div class="viz-filters" id="overview-range"></div>
+      <div id="overview-body"></div>
+    </section>
+
     <!-- Torrents -->
-    <section class="view" id="view-torrents">
+    <section class="view" id="view-torrents" hidden>
       <div class="table-wrap" id="table-wrap">
         <!-- The stylesheet lays these out as blocks and a grid, which drops
              native table semantics, so the roles are spelled out. -->
@@ -124,6 +134,7 @@
           every torrent attributed to that tracker is evaluated against it.</p>
         <div class="table-scroll"><table class="grid" id="tracker-table">
           <thead><tr>
+            <th><span class="visually-hidden">Expand</span></th>
             <th>Tracker</th><th class="num">Torrents</th><th class="num">Size</th>
             <th class="num">Uploaded</th><th>Policy</th><th class="num">At risk</th>
             <th class="num">Breached</th><th></th>

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	"golang.org/x/net/publicsuffix"
@@ -648,4 +649,96 @@ func nullableID(id int64) any {
 		return nil
 	}
 	return id
+}
+
+// TagUsage is one qBittorrent tag and how many of a tracker's torrents
+// carry it.
+type TagUsage struct {
+	Tag      string `json:"tag"`
+	Torrents int64  `json:"torrents"`
+}
+
+// CategoryUsage is one qBittorrent category a tracker's torrents sit in,
+// with the tags in use within it.
+type CategoryUsage struct {
+	Category  string     `json:"category"`
+	Torrents  int64      `json:"torrents"`
+	SizeBytes int64      `json:"size_bytes"`
+	Tags      []TagUsage `json:"tags"`
+}
+
+// TrackerUsage reports how a tracker's torrents are organised on the
+// instances: which qBittorrent categories they sit in, and which tags
+// appear within each. This is the counterpart to the tracker's Prowlarr
+// taxonomy — what the tracker offers versus what you actually hold.
+//
+// The grouping is by (category, tags) pair rather than per torrent,
+// because qBittorrent stores tags as one comma-separated string and those
+// strings repeat heavily. Splitting them happens here, over the collapsed
+// groups rather than over every row.
+func (s *Store) TrackerUsage(ctx context.Context, trackerID int64) ([]CategoryUsage, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT category, tags, COUNT(*), COALESCE(SUM(size),0)
+		FROM torrents WHERE tracker_id = ?
+		GROUP BY category, tags`, trackerID)
+	if err != nil {
+		return nil, fmt.Errorf("reading tracker usage: %w", err)
+	}
+	defer rows.Close()
+
+	type acc struct {
+		torrents, size int64
+		tags           map[string]int64
+	}
+	byCategory := map[string]*acc{}
+	var order []string
+
+	for rows.Next() {
+		var category, tags string
+		var count, size int64
+		if err := rows.Scan(&category, &tags, &count, &size); err != nil {
+			return nil, err
+		}
+		entry, ok := byCategory[category]
+		if !ok {
+			entry = &acc{tags: map[string]int64{}}
+			byCategory[category] = entry
+			order = append(order, category)
+		}
+		entry.torrents += count
+		entry.size += size
+		for _, tag := range splitTags(tags) {
+			entry.tags[tag] += count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]CategoryUsage, 0, len(order))
+	for _, category := range order {
+		entry := byCategory[category]
+		usage := CategoryUsage{
+			Category: category, Torrents: entry.torrents, SizeBytes: entry.size,
+			Tags: make([]TagUsage, 0, len(entry.tags)),
+		}
+		for tag, n := range entry.tags {
+			usage.Tags = append(usage.Tags, TagUsage{Tag: tag, Torrents: n})
+		}
+		// Busiest tag first; ties alphabetically so the order is stable.
+		sort.Slice(usage.Tags, func(i, j int) bool {
+			if usage.Tags[i].Torrents != usage.Tags[j].Torrents {
+				return usage.Tags[i].Torrents > usage.Tags[j].Torrents
+			}
+			return usage.Tags[i].Tag < usage.Tags[j].Tag
+		})
+		out = append(out, usage)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Torrents != out[j].Torrents {
+			return out[i].Torrents > out[j].Torrents
+		}
+		return out[i].Category < out[j].Category
+	})
+	return out, nil
 }

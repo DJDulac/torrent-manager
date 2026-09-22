@@ -10,6 +10,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/sblah/torrent-manager/internal/model"
+	"github.com/sblah/torrent-manager/internal/store"
 )
 
 // demoCommand fills a database with plausible data. The table renderer is
@@ -49,6 +50,7 @@ func randomHash(rng *rand.Rand) string {
 func seedDemo(ctx context.Context, a *app) error {
 	// Seeded deterministically so two runs produce comparable databases.
 	rng := rand.New(rand.NewSource(1))
+	totals := map[int64]instanceTotals{}
 
 	trackers := []struct{ slug, name, host string }{
 		{"example-hd", "Example HD", "announce.example-hd.org"},
@@ -68,6 +70,15 @@ func seedDemo(ctx context.Context, a *app) error {
 			return err
 		}
 		ids[tr.slug] = id
+
+		// A taxonomy for the Prowlarr-synced trackers, so the category
+		// half of the tracker panel has something to show. The public one
+		// is left bare, which is what an unsynced tracker looks like.
+		if tr.slug != "open-public" {
+			if err := a.store.ReplaceCategories(ctx, id, demoCategories()); err != nil {
+				return err
+			}
+		}
 	}
 
 	// One tracker gets a real policy, so risk states have something to say.
@@ -111,6 +122,7 @@ func seedDemo(ctx context.Context, a *app) error {
 			return err
 		}
 
+		var uploaded, downloaded, size int64
 		rows := make([]model.Torrent, 0, perInstance)
 		for j := range perInstance {
 			added := time.Now().Unix() - int64(rng.Intn(60))*day
@@ -132,6 +144,13 @@ func seedDemo(ctx context.Context, a *app) error {
 				SavePath:     "/data/" + []string{"movies", "tv", "music", "misc"}[j%4],
 			})
 		}
+		for _, row := range rows {
+			uploaded += row.Uploaded
+			downloaded += row.Downloaded
+			size += row.Size
+		}
+		totals[in.ID] = instanceTotals{uploaded: uploaded, downloaded: downloaded, size: size}
+
 		if err := a.store.UpsertTorrents(ctx, in.ID, rows); err != nil {
 			return err
 		}
@@ -178,6 +197,9 @@ func seedDemo(ctx context.Context, a *app) error {
 	if err := a.store.WriteRollups(ctx); err != nil {
 		return err
 	}
+	if err := backfillRollups(ctx, a, rng, instances, totals); err != nil {
+		return err
+	}
 	stats, err := a.store.Stats(ctx)
 	if err != nil {
 		return err
@@ -186,4 +208,100 @@ func seedDemo(ctx context.Context, a *app) error {
 		stats.Torrents, stats.Instances, stats.Trackers)
 	fmt.Fprintln(stderr(), "instances are created disabled; nothing will be polled")
 	return nil
+}
+
+// instanceTotals is what an instance's torrents actually add up to.
+type instanceTotals struct{ uploaded, downloaded, size int64 }
+
+// backfillRollups invents 72 hours of hourly history so the dashboard's
+// charts have a shape to draw.
+//
+// It works *backwards* from each instance's real totals, so the newest
+// backfilled hour equals what the torrents actually say. Inventing an
+// unrelated ramp instead leaves a cliff at the current hour the moment
+// the server's maintenance loop folds in the real figures — which looks
+// like a charting bug and is not one.
+//
+// The per-hour amounts carry a daily rhythm rather than being flat: a
+// straight ramp would hide a chart that is not really plotting deltas.
+func backfillRollups(ctx context.Context, a *app, rng *rand.Rand, instances []model.Instance, totals map[int64]instanceTotals) error {
+	const hours = 72
+	nowHour := (time.Now().Unix() / 3600) * 3600
+
+	for _, in := range instances {
+		total := totals[in.ID]
+
+		// Draw an hourly shape first, then scale it so the hours sum to
+		// at most the real total and the last hour lands exactly on it.
+		shape := make([]float64, hours+1)
+		var sum float64
+		for h := range shape {
+			hour := nowHour - int64(hours-h)*3600
+			local := time.Unix(hour, 0).Hour()
+			busy := 1.0
+			switch {
+			case local >= 19 || local <= 1:
+				busy = 3.0 // evening
+			case local >= 2 && local <= 7:
+				busy = 0.25 // overnight
+			}
+			shape[h] = busy * float64(rng.Intn(6)+1)
+			sum += shape[h]
+		}
+
+		// Two thirds of the lifetime total accrued in the window; the
+		// rest predates it, which is what a real instance looks like.
+		window := float64(total.uploaded) * 2 / 3
+		cumulative := total.uploaded - int64(window)
+
+		for h := range shape {
+			hour := nowHour - int64(hours-h)*3600
+			if sum > 0 {
+				cumulative += int64(window * shape[h] / sum)
+			}
+			if h == len(shape)-1 {
+				cumulative = total.uploaded // land exactly on the real figure
+			}
+			err := a.store.WriteRollupAt(ctx, "instance", in.ID, hour, store.RollupPoint{
+				Torrents:   int64(in.Torrents),
+				Size:       total.size,
+				Uploaded:   cumulative,
+				Downloaded: total.downloaded,
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// demoCategories is a plausible tracker taxonomy: native ids under the
+// normalised Newznab groups, the shape Prowlarr reports.
+func demoCategories() []model.Category {
+	groups := []struct {
+		newznab int64
+		name    string
+		subs    []string
+	}{
+		{2000, "Movies", []string{"Movies/HD", "Movies/UHD", "Movies/Remux", "Movies/Foreign"}},
+		{5000, "TV", []string{"TV/SD", "TV/HD", "TV/UHD", "TV/Documentary"}},
+		{3000, "Audio", []string{"Audio/MP3", "Audio/Lossless", "Audio/Video"}},
+		{7000, "Books", []string{"Books/EBook", "Books/Comics"}},
+	}
+
+	var out []model.Category
+	for _, g := range groups {
+		out = append(out, model.Category{ID: g.newznab, Newznab: g.newznab, Name: g.name})
+		for i, sub := range g.subs {
+			out = append(out, model.Category{
+				// Tracker-native ids that normalise back to the group.
+				ID:      g.newznab + int64(10*(i+1)),
+				Newznab: g.newznab,
+				Name:    sub,
+				Parent:  g.newznab,
+			})
+		}
+	}
+	return out
 }

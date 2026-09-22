@@ -50,8 +50,12 @@ web/
     layout.css            app shell grid, sidebar, responsive breakpoints
     table.css             the torrent table, including virtual-scroll geometry
     components.css        dialogs, toasts, badges, menus, progress bars
+  css/
+    viz.css               chart palette and marks — see § Data visualisation
   js/
     main.js               entry point: wiring, routing, lifecycle
+    overview.js           the homepage: tiles, distributions, throughput
+    viz.js                chart primitives: tiles, meters, bars, time series
     api.js               fetch wrapper: base path, CSRF, error envelope → Error
     store.js              in-memory torrent map, filter state, subscriber notify
     stream.js             EventSource lifecycle, revision tracking, resync
@@ -162,6 +166,58 @@ retry loop. What the client does own:
 - **Dark mode follows `prefers-color-scheme`**, with a manual override stored in
   `localStorage`. Both palettes are defined in `tokens.css`; no colour is hard-coded
   anywhere else.
+
+## Data visualisation
+
+The homepage leads with a hero figure, a KPI row, two distribution bars and one
+time-series chart. All of it is hand-written inline SVG — consistent with having no
+build step, and cheaper than the charting library it would otherwise pull in.
+
+**The palette is computed, not chosen.** The categorical slots and the status scale were
+run through the six checks against this app's own surfaces (`#ffffff` light,
+`#1c2028` dark) rather than against a reference surface, because contrast and band
+results only mean anything against the surface the chart actually renders on:
+
+| Check | Light | Dark |
+| --- | --- | --- |
+| Worst adjacent CVD ΔE (≥ 8) | 9.1 | 8.4 |
+| Worst adjacent normal-vision ΔE (≥ 15) | 19.6 | 19.3 |
+| Contrast vs surface (≥ 3:1) | 3 slots below | all pass |
+
+That run produced two obligations, and both are enforced by tests in `web/viz_test.go`:
+
+- **Relief for the sub-3:1 light slots.** Aqua (2.82:1), yellow (2.17:1) and magenta
+  (2.69:1) sit under 3:1 on white. Every distribution bar therefore ships visible direct
+  labels *and* a table-view twin, so no value depends on telling those fills apart.
+- **Status colours never travel alone.** Warning and serious are sub-3:1 on light by
+  design; every status slice and chip carries a glyph and a text label.
+
+The rest of the rules the layer follows:
+
+- **Identity and state are different channels.** The state breakdown is identity — what
+  torrents are doing — so it wears categorical slots, *including* for "errored". The
+  obligation breakdown means good-to-critical, so it wears status tokens throughout. A
+  chart never mixes the two: a status colour among series impersonates a state, and the
+  reverse impersonates a series.
+- **One axis, always.** Upload and download throughput are two stat tiles, never one
+  plot with two y-scales. Two measures of different magnitude on one plot invent a
+  correlation that is not in the data.
+- **Dark is selected, not flipped.** The dark steps are their own values, stepped for
+  the dark surface and validated as a set, declared under both the media query and the
+  `data-theme` scope so the in-app toggle wins in either direction.
+- **Marks stay thin and chrome stays recessive.** ≤24px bars with 4px rounded outer
+  data-ends, 2px lines, ≥8px end markers with a 2px surface ring, solid hairline
+  gridlines, and a 2px *surface gap* between stacked fills rather than a stroke around
+  them.
+- **Labels are placed only where they fit.** An in-bar label is measured first; one that
+  would not fit is dropped to the legend and the table rather than clipped.
+- **The hover layer ships with the chart.** The time series has a crosshair that snaps
+  to the nearest hour, a tooltip where the value leads and the label follows, and the
+  same detail on keyboard focus with arrow keys. Every value it shows is also in the
+  table view, so the tooltip enhances and never gates.
+- **Filters sit in one row above everything they scope.** The range control re-renders
+  the chart and the deltas together, and a refetch holds the previous render at reduced
+  opacity rather than flashing a skeleton.
 
 ## Accessibility and degradation
 

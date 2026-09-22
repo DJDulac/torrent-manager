@@ -284,3 +284,50 @@ func (s *Store) Prune(ctx context.Context, retainSamples, retainRollups, retainA
 	}
 	return out, nil
 }
+
+// HourlyTotals aggregates a scope's rollups across every id, for the
+// instance-wide series the dashboard plots.
+//
+// The `uploaded` figure is cumulative, because that is what the instances
+// report. Callers that want "uploaded during this hour" difference
+// consecutive points and clamp negatives: a recheck, a removal or a
+// statistics reset makes the counter go down, and reading that as a
+// wraparound would invent an enormous spike.
+func (s *Store) HourlyTotals(ctx context.Context, scope string, since int64) ([]RollupPoint, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT hour, 0, SUM(torrents), SUM(size), SUM(uploaded), SUM(downloaded)
+		FROM rollup_hourly WHERE scope = ? AND hour >= ?
+		GROUP BY hour ORDER BY hour`, scope, since)
+	if err != nil {
+		return nil, fmt.Errorf("reading hourly totals: %w", err)
+	}
+	defer rows.Close()
+
+	var out []RollupPoint
+	for rows.Next() {
+		var p RollupPoint
+		if err := rows.Scan(&p.Hour, &p.ScopeID, &p.Torrents, &p.Size, &p.Uploaded, &p.Downloaded); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// WriteRollupAt writes one hourly rollup point directly. WriteRollups
+// folds the *current* totals, which is all the maintenance loop needs;
+// this exists for backfill — importing history, or `tm demo seed` giving
+// the dashboard's charts something to draw.
+func (s *Store) WriteRollupAt(ctx context.Context, scope string, scopeID, hour int64, p RollupPoint) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO rollup_hourly (scope, scope_id, hour, torrents, size, uploaded, downloaded)
+		VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(scope, scope_id, hour) DO UPDATE SET
+			torrents=excluded.torrents, size=excluded.size,
+			uploaded=excluded.uploaded, downloaded=excluded.downloaded`,
+		scope, scopeID, hour, p.Torrents, p.Size, p.Uploaded, p.Downloaded)
+	if err != nil {
+		return fmt.Errorf("writing rollup point: %w", err)
+	}
+	return nil
+}

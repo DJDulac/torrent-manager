@@ -11,6 +11,7 @@ import * as actions from './actions.js';
 import * as detail from './detail.js';
 import * as search from './search.js';
 import * as settings from './settings.js';
+import * as overview from './overview.js';
 import * as fmt from './format.js';
 
 let table = null;
@@ -37,6 +38,7 @@ async function init() {
   detail.bind();
   search.bind();
   settings.bind(() => refreshReference());
+  overview.bind({ onFilter: (patch) => jumpToTorrents(patch) });
   bindChrome();
   bindKeyboard();
 
@@ -48,11 +50,12 @@ async function init() {
   store.filter = fromURL();
   renderFilterBar(store.filter);
   renderSortState(store.filter.sort || '-added_on');
-  showView(store.filter.view || 'torrents');
+  showView(store.filter.view || 'overview');
 
   await refreshReference();
   await store.load(store.filter);
   stream.connect();
+  if ((store.filter.view || 'overview') === 'overview') overview.load();
 
   if (store.filter.open) openDetail(store.filter.open);
   setInterval(() => refreshStats(), 30000);
@@ -74,6 +77,7 @@ async function refreshReference() {
     search.setTrackers(trackers);
     settings.renderInstances(instances);
     settings.renderTrackers(trackers);
+    overview.refresh(instances, trackers);
 
     populateOptions($('#f-instance'), instances, {
       value: (i) => i.id,
@@ -145,10 +149,7 @@ function renderSummary(stats) {
 }
 
 function jumpToRisk() {
-  const filter = { ...store.filter, risk: 'at_risk,breached', view: 'torrents' };
-  renderFilterBar(filter);
-  showView('torrents');
-  applyFilter(filter);
+  jumpToTorrents({ risk: 'at_risk,breached' });
 }
 
 // ── Filtering and sorting ─────────────────────────────────────────────────
@@ -296,8 +297,8 @@ function applyFilterQuiet(patch) {
 }
 
 function showView(view) {
-  const views = ['torrents', 'trackers', 'search', 'settings'];
-  if (!views.includes(view)) view = 'torrents';
+  const views = ['overview', 'torrents', 'trackers', 'search', 'settings'];
+  if (!views.includes(view)) view = 'overview';
   for (const name of views) {
     $(`#view-${name}`).hidden = name !== view;
   }
@@ -305,9 +306,21 @@ function showView(view) {
     if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   }
-  // The filter bar belongs to the torrent table only.
+  // The filter and selection bars belong to the torrent table only.
   $('#filterbar').hidden = view !== 'torrents';
+  if (view !== 'torrents') $('#selection-bar').hidden = true;
   if (view === 'settings') refreshProwlarr();
+  if (view === 'overview') overview.load();
+}
+
+/** Jump to the torrent table under a filter, from a dashboard link. */
+function jumpToTorrents(patch) {
+  const filter = { ...store.filter, view: 'torrents' };
+  for (const key of ['risk', 'unregistered', 'cross_seed', 'stale']) delete filter[key];
+  Object.assign(filter, patch);
+  renderFilterBar(filter);
+  showView('torrents');
+  applyFilter(filter);
 }
 
 function openDetail(key) {

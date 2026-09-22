@@ -168,10 +168,16 @@ anything is broken, `2` if only warnings.
 $ tm demo seed [--instances 3] [--torrents 40]
 ```
 
-Fills the database with fake instances, trackers, policies and torrents — including an
-unregistered handful and a deliberate cross-seed — so the UI can be exercised without
-five real seedboxes. The instances are created **disabled**, so nothing tries to reach a
-host that does not exist.
+Fills the database with fake instances, trackers, policies, categories and torrents —
+including an unregistered handful and a deliberate cross-seed — so the UI can be
+exercised without five real seedboxes. The instances are created **disabled**, so
+nothing tries to reach a host that does not exist.
+
+It also backfills 72 hours of hourly rollups so the homepage's chart has a shape to
+draw. The backfill works *backwards* from each instance's real totals, so the newest
+invented hour equals what the torrents actually say: an unrelated ramp would leave a
+cliff at the current hour the moment the maintenance loop folds in the real figures,
+which looks like a charting bug and is not one.
 
 ### `tm version`
 

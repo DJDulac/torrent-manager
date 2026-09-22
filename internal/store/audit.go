@@ -64,3 +64,36 @@ func (s *Store) Audit(ctx context.Context, limit int, beforeID int64) ([]model.A
 	}
 	return out, rows.Err()
 }
+
+// AuditSummary counts recent actions, which is the dashboard's "what has
+// this instance been doing" panel.
+type AuditSummary struct {
+	Since   int64            `json:"since"`
+	Total   int64            `json:"total"`
+	Outcome map[string]int64 `json:"by_outcome"`
+	Action  map[string]int64 `json:"by_action"`
+}
+
+// AuditSummary aggregates the audit log since a cutoff.
+func (s *Store) AuditSummary(ctx context.Context, since int64) (AuditSummary, error) {
+	sum := AuditSummary{Since: since, Outcome: map[string]int64{}, Action: map[string]int64{}}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT action, outcome, COUNT(*) FROM audit_log WHERE at >= ? GROUP BY action, outcome`, since)
+	if err != nil {
+		return sum, fmt.Errorf("summarising audit log: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var action, outcome string
+		var n int64
+		if err := rows.Scan(&action, &outcome, &n); err != nil {
+			return sum, err
+		}
+		sum.Total += n
+		sum.Outcome[outcome] += n
+		sum.Action[action] += n
+	}
+	return sum, rows.Err()
+}

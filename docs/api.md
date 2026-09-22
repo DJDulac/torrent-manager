@@ -201,17 +201,74 @@ DELETE /api/v1/trackers/{slug}           torrents keep existing, unattributed
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
 GET    /api/v1/trackers/{slug}/categories
 GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
+GET    /api/v1/trackers/{slug}/usage      qBittorrent categories and tags in use
 
 GET    /api/v1/prowlarr                  config + last sync status
 PUT    /api/v1/prowlarr                  base_url + api_key (tests first)
 POST   /api/v1/prowlarr/sync             pull indexers, capabilities, categories
 GET    /api/v1/search?q=&indexer=&cat=   proxied Prowlarr search — see prowlarr.md
 
+GET    /api/v1/overview?range=24h        everything the homepage needs, in one call
 GET    /api/v1/stats?range=24h           dashboard rollups
 GET    /api/v1/audit?limit=&cursor=      action history
 GET    /api/v1/healthz                   unauthenticated liveness
 GET    /metrics                          Prometheus, see observability.md
 ```
+
+## `GET /api/v1/overview`
+
+One request for the homepage: facts about the process, the totals, polling health, the
+Prowlarr summary, retention, recent action counts, and the throughput series for the
+selected range.
+
+The instance and tracker lists are deliberately **not** repeated here — the UI already
+holds them for its filter controls, and duplicating them would double the payload of the
+most frequently loaded view.
+
+```json
+{ "app":  { "version": "1.2.0", "commit": "f7de3166", "go_version": "go1.26.5",
+            "started_at": 1758400000, "uptime_seconds": 86400,
+            "schema_version": 3, "schema_available": 3,
+            "db_size_bytes": 282624, "revision": 1790066849919,
+            "sessions": 1, "sse_clients": 2 },
+  "totals": { "…": "as GET /stats" },
+  "poll": { "interval_seconds": 3, "tracker_refresh_seconds": 60,
+            "instances_configured": 3, "instances_enabled": 3, "instances_ok": 2,
+            "stalest_success_age_seconds": 12 },
+  "prowlarr": { "configured": true, "enabled": true, "indexers": 14,
+                "last_sync_at": 1758390000 },
+  "retention": { "samples_hours": 336, "rollups_hours": 17520,
+                 "audit_hours": 8760, "maintenance_hour": 4 },
+  "activity": { "since": 1758313600, "total": 9,
+                "by_outcome": {"ok": 8, "partial": 1}, "by_action": {"start": 6} },
+  "series": [{"t": 1758313600, "torrents": 412, "size": 0,
+              "uploaded": 4398046511104, "downloaded": 0}],
+  "range": "24h" }
+```
+
+`stalest_success_age_seconds` is how long ago the least recently polled *enabled*
+instance last succeeded, or `-1` when one has never succeeded at all. It is the single
+number that says "polling has quietly stopped" without reading the instance table.
+
+`series` is **cumulative**, because that is what the instances report. Clients difference
+consecutive points to get per-hour throughput and clamp negatives: a recheck, a removal
+or a statistics reset makes the counter go down, and reading that as a wraparound would
+invent an enormous spike.
+
+## `GET /api/v1/trackers/{slug}/usage`
+
+How a tracker's torrents are organised on the instances — the counterpart to
+`/categories`, which is what the tracker *offers*:
+
+```json
+{ "items": [
+    { "category": "movies", "torrents": 231, "size_bytes": 2199023255552,
+      "tags": [{"tag": "archive", "torrents": 88}, {"tag": "4k", "torrents": 40}] },
+    { "category": "", "torrents": 8, "size_bytes": 8589934592, "tags": [] } ] }
+```
+
+Categories are busiest-first, tags busiest-first within each, and torrents with no
+category are reported under an empty `category` rather than dropped.
 
 ## `GET /api/v1/events` — SSE stream
 

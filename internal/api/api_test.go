@@ -418,3 +418,127 @@ func itoa(n int64) string {
 }
 
 func newJar() (http.CookieJar, error) { return cookiejar.New(nil) }
+
+func TestOverviewReportsProcessAndTotals(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/overview?range=24h", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	body := decodeBody(t, res)
+
+	for _, key := range []string{"app", "totals", "poll", "prowlarr", "retention", "activity", "series", "range"} {
+		if _, ok := body[key]; !ok {
+			t.Errorf("overview has no %q: %v", key, keysOf(body))
+		}
+	}
+	app := body["app"].(map[string]any)
+	for _, key := range []string{
+		"version", "go_version", "started_at", "uptime_seconds",
+		"schema_version", "db_size_bytes", "revision", "sessions", "sse_clients",
+	} {
+		if _, ok := app[key]; !ok {
+			t.Errorf("app has no %q: %v", key, keysOf(app))
+		}
+	}
+	if app["version"] != "test" {
+		t.Fatalf("version = %v", app["version"])
+	}
+	// A fresh install has no Prowlarr, and that is not an error.
+	if body["prowlarr"].(map[string]any)["configured"] != false {
+		t.Fatal("prowlarr should report as unconfigured")
+	}
+}
+
+func TestOverviewRejectsABadRange(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	for _, bad := range []string{"?range=lots", "?range=0d", "?range=7y"} {
+		res := ts.do(t, http.MethodGet, "/api/v1/overview"+bad, "")
+		if res.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status = %d, want 422", bad, res.StatusCode)
+		}
+		res.Body.Close()
+	}
+}
+
+func TestOverviewRequiresASession(t *testing.T) {
+	ts := newTestServer(t)
+	res := ts.do(t, http.MethodGet, "/api/v1/overview", "")
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestTrackerUsageEndpoint(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+	ctx := context.Background()
+
+	in, err := ts.store.CreateInstance(ctx, model.Instance{
+		Name: "alpha", BaseURL: "http://alpha:8080", Username: "u", Password: "p", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := ts.store.UpsertTracker(ctx, model.Tracker{Slug: "astra", Name: "AstraTorrent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.store.AddTrackerHost(ctx, id, "astra.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.store.UpsertTorrents(ctx, in.ID, []model.Torrent{{
+		Hash: "aaa", Name: "Release", State: "stalledUP",
+		Category: "movies", Tags: []string{"archive"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	err = ts.store.SetTorrentTrackers(ctx, model.TorrentRef{Instance: in.ID, Hash: "aaa"},
+		[]model.TorrentTracker{{URL: "https://astra.example/k/announce", Host: "astra.example", Status: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := ts.do(t, http.MethodGet, "/api/v1/trackers/astra/usage", "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	items := decodeBody(t, res)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", items)
+	}
+	entry := items[0].(map[string]any)
+	if entry["category"] != "movies" {
+		t.Fatalf("category = %v", entry["category"])
+	}
+	tags := entry["tags"].([]any)
+	if len(tags) != 1 || tags[0].(map[string]any)["tag"] != "archive" {
+		t.Fatalf("tags = %v", tags)
+	}
+}
+
+func TestTrackerUsageUnknownTracker(t *testing.T) {
+	ts := newTestServer(t)
+	ts.login(t)
+
+	res := ts.do(t, http.MethodGet, "/api/v1/trackers/nope/usage", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", res.StatusCode)
+	}
+	if code := errorCode(t, res); code != "not_found" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

@@ -79,6 +79,8 @@ func runServe(ctx context.Context, a *app) error {
 		Config:  cfg,
 		Log:     a.log,
 		Version: version,
+		Commit:  buildRevision(),
+		Started: time.Now(),
 	})
 
 	// Background workers. Each owns its own lifecycle and stops with ctx.

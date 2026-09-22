@@ -56,7 +56,12 @@ migrate away from later.
 ## M5 — History and operations ✅
 
 - `torrent_samples`, `rollup_hourly`, the maintenance/prune pass.
-- History graphs in the detail drawer; per-tracker and per-instance charts.
+- History graphs in the detail drawer.
+- An overview homepage: hero figure, KPI tiles, state and obligation
+  distributions, upload-per-hour chart, instance and tracker tables, and the
+  process's own facts. See [frontend.md](frontend.md#data-visualisation).
+- Per-tracker expansion showing the categories the tracker offers alongside the
+  qBittorrent categories and tags actually in use.
 - Prometheus metrics, `healthz`/`readyz`.
 - `tm doctor`, `tm secret rotate`.
 - Audit log view in the UI.

@@ -549,3 +549,193 @@ func TestDuplicateInstanceNameIsReportedClearly(t *testing.T) {
 		t.Fatalf("the raw SQLite message leaked: %v", err)
 	}
 }
+
+func TestTrackerUsageGroupsCategoriesAndTags(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	in := seedInstance(t, s, "alpha")
+
+	id, err := s.UpsertTracker(ctx, model.Tracker{Slug: "astra", Name: "AstraTorrent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTrackerHost(ctx, id, "astra.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two categories, overlapping tags, and one torrent with no category.
+	rows := []struct {
+		hash, category string
+		tags           []string
+		size           int64
+	}{
+		{"h1", "movies", []string{"archive", "4k"}, 10},
+		{"h2", "movies", []string{"archive"}, 20},
+		{"h3", "movies", nil, 30},
+		{"h4", "tv", []string{"seasonal"}, 40},
+		{"h5", "", []string{"archive"}, 50},
+	}
+	for _, r := range rows {
+		seedTorrent(t, s, in.ID, r.hash, "Release "+r.hash, func(x *model.Torrent) {
+			x.Category = r.category
+			x.Tags = r.tags
+			x.Size = r.size
+		})
+		err := s.SetTorrentTrackers(ctx, model.TorrentRef{Instance: in.ID, Hash: r.hash},
+			[]model.TorrentTracker{{URL: "https://astra.example/k/announce", Host: "astra.example", Status: 2}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	usage, err := s.TrackerUsage(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) != 3 {
+		t.Fatalf("got %d categories, want 3: %+v", len(usage), usage)
+	}
+	// Busiest category first.
+	if usage[0].Category != "movies" || usage[0].Torrents != 3 {
+		t.Fatalf("first category = %+v, want movies with 3", usage[0])
+	}
+	if usage[0].SizeBytes != 60 {
+		t.Fatalf("movies size = %d, want 60", usage[0].SizeBytes)
+	}
+
+	tags := map[string]int64{}
+	for _, tag := range usage[0].Tags {
+		tags[tag.Tag] = tag.Torrents
+	}
+	if tags["archive"] != 2 || tags["4k"] != 1 {
+		t.Fatalf("movies tags = %+v, want archive 2 and 4k 1", usage[0].Tags)
+	}
+	// Busiest tag first within a category.
+	if usage[0].Tags[0].Tag != "archive" {
+		t.Fatalf("tags are not ordered by count: %+v", usage[0].Tags)
+	}
+
+	// The uncategorised bucket is reported, not dropped.
+	var uncategorised bool
+	for _, u := range usage {
+		if u.Category == "" {
+			uncategorised = true
+			if u.Torrents != 1 {
+				t.Fatalf("uncategorised = %+v, want 1 torrent", u)
+			}
+		}
+	}
+	if !uncategorised {
+		t.Fatal("torrents with no category were dropped")
+	}
+}
+
+func TestTrackerUsageIgnoresOtherTrackers(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	in := seedInstance(t, s, "alpha")
+
+	mine, err := s.UpsertTracker(ctx, model.Tracker{Slug: "mine", Name: "Mine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTrackerHost(ctx, mine, "mine.example"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.UpsertTracker(ctx, model.Tracker{Slug: "other", Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTrackerHost(ctx, other, "other.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	for hash, host := range map[string]string{"h1": "mine.example", "h2": "other.example"} {
+		seedTorrent(t, s, in.ID, hash, "Release", func(x *model.Torrent) { x.Category = "movies" })
+		err := s.SetTorrentTrackers(ctx, model.TorrentRef{Instance: in.ID, Hash: hash},
+			[]model.TorrentTracker{{URL: "https://" + host + "/k/announce", Host: host, Status: 2}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	usage, err := s.TrackerUsage(ctx, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) != 1 || usage[0].Torrents != 1 {
+		t.Fatalf("usage = %+v, want only this tracker's single torrent", usage)
+	}
+}
+
+func TestAuditSummaryCounts(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	entries := []model.AuditEntry{
+		{Actor: "ui", Action: "start", Outcome: "ok"},
+		{Actor: "ui", Action: "start", Outcome: "ok"},
+		{Actor: "cli", Action: "delete", Outcome: "partial"},
+		{Actor: "ui", Action: "delete", Outcome: "error"},
+	}
+	for _, e := range entries {
+		if err := s.WriteAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One entry outside the window.
+	old := model.AuditEntry{Actor: "ui", Action: "stop", Outcome: "ok", At: time.Now().Unix() - 86400}
+	if err := s.WriteAudit(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := s.AuditSummary(ctx, time.Now().Unix()-3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total != 4 {
+		t.Fatalf("total = %d, want 4 (the older entry is outside the window)", sum.Total)
+	}
+	if sum.Outcome["ok"] != 2 || sum.Outcome["partial"] != 1 || sum.Outcome["error"] != 1 {
+		t.Fatalf("by outcome = %+v", sum.Outcome)
+	}
+	if sum.Action["start"] != 2 || sum.Action["delete"] != 2 {
+		t.Fatalf("by action = %+v", sum.Action)
+	}
+}
+
+func TestHourlyTotalsAggregatesAcrossInstances(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	a := seedInstance(t, s, "alpha")
+	b := seedInstance(t, s, "beta")
+
+	hour := (time.Now().Unix() / 3600) * 3600
+	for i, in := range []model.Instance{a, b} {
+		for h := 0; h < 2; h++ {
+			_, err := s.db.ExecContext(ctx, `
+				INSERT INTO rollup_hourly (scope, scope_id, hour, torrents, size, uploaded, downloaded)
+				VALUES ('instance', ?, ?, ?, ?, ?, ?)`,
+				in.ID, hour-int64(h)*3600, 1, 100, int64(1000*(i+1)+h), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	points, err := s.HourlyTotals(ctx, "instance", hour-7200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 2 {
+		t.Fatalf("got %d hours, want 2: %+v", len(points), points)
+	}
+	// Both instances' figures are summed per hour.
+	if points[1].Uploaded != 1000+2000 {
+		t.Fatalf("latest hour uploaded = %d, want 3000", points[1].Uploaded)
+	}
+	// Ascending by hour, so a caller can difference consecutive points.
+	if points[0].Hour >= points[1].Hour {
+		t.Fatal("points are not in ascending hour order")
+	}
+}
