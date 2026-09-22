@@ -378,10 +378,26 @@ async function syncProwlarr() {
   status.textContent = 'Syncing…';
   try {
     const res = await api.post('prowlarr/sync');
-    status.textContent = `Synced ${fmt.plural(res.indexers, 'indexer')}, `
-      + `${fmt.plural(res.categories, 'category', 'categories')}.`;
-    toast('ok', 'Prowlarr synced',
-      `${fmt.plural(res.trackers, 'tracker')} updated, ${fmt.plural(res.hosts, 'announce host')} recorded.`);
+    const failed = res.failed || [];
+    const warnings = res.warnings || [];
+
+    status.textContent = failed.length
+      ? `Synced ${res.trackers} of ${fmt.plural(res.indexers, 'indexer')} — `
+        + `${fmt.plural(failed.length, 'failure')}.`
+      : `Synced ${fmt.plural(res.indexers, 'indexer')}, `
+        + `${fmt.plural(res.categories, 'category', 'categories')}.`;
+
+    // Name the trackers that did not make it: a count alone leaves the
+    // operator guessing which of forty indexers is missing.
+    const lines = [
+      ...failed.map((f) => `${f.tracker}: ${f.error}`),
+      ...warnings,
+    ];
+    toast(failed.length ? 'warn' : 'ok',
+      failed.length ? 'Prowlarr synced with failures' : 'Prowlarr synced',
+      `${fmt.plural(res.trackers, 'tracker')} updated, `
+      + `${fmt.plural(res.hosts, 'announce host')} recorded.`,
+      lines);
     onChanged();
   } catch (err) {
     status.textContent = '';

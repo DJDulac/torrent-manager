@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -101,21 +102,32 @@ func (s *Service) Test(ctx context.Context, baseURL, apiKey string) (indexers in
 
 // ── Sync ─────────────────────────────────────────────────────────────────
 
-// SyncResult summarises an indexer sync.
+// SyncResult summarises an indexer sync. Failures are per indexer and do
+// not stop the others: one tracker Prowlarr cannot describe must not cost
+// you every tracker listed after it.
 type SyncResult struct {
-	Indexers   int `json:"indexers"`
-	Trackers   int `json:"trackers"`
-	Hosts      int `json:"hosts"`
-	Categories int `json:"categories"`
-	Skipped    int `json:"skipped"`
+	Indexers   int            `json:"indexers"`
+	Trackers   int            `json:"trackers"`
+	Hosts      int            `json:"hosts"`
+	Categories int            `json:"categories"`
+	Skipped    int            `json:"skipped"`
+	Failed     []IndexerError `json:"failed"`
+	Warnings   []string       `json:"warnings"`
 }
+
+// Ok reports whether every torrent indexer synced.
+func (r SyncResult) Ok() bool { return len(r.Failed) == 0 }
 
 // Sync pulls indexers, their announce hosts and their taxonomy. It is
 // idempotent: running it twice changes nothing the second time. A tracker
 // whose indexer disappeared is never deleted — a disabled indexer does not
 // mean the torrents stopped seeding.
+//
+// An indexer that cannot be saved is recorded and skipped, not fatal.
+// Aborting the loop used to mean one malformed indexer silently cost you
+// every indexer Prowlarr happened to list after it.
 func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
-	var res SyncResult
+	res := SyncResult{Failed: []IndexerError{}, Warnings: []string{}}
 
 	c, err := s.client(ctx)
 	if err != nil {
@@ -129,6 +141,14 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 	}
 	metrics.ProwlarrUp.Set(1)
 
+	// Process in a stable order so "the first claim wins" below means the
+	// same thing on every run. Prowlarr's own ordering is not guaranteed,
+	// and an unstable winner would flip attribution back and forth.
+	sort.Slice(indexers, func(i, j int) bool { return indexers[i].ID < indexers[j].ID })
+
+	claimedSlug := map[string]int64{}
+	claimedHost := map[string]int64{}
+
 	for _, idx := range indexers {
 		// Usenet indexers are skipped: this tool manages torrents.
 		if strings.EqualFold(idx.Protocol, "usenet") {
@@ -137,52 +157,114 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		}
 		res.Indexers++
 
-		slug := Slug(idx)
-		trackerID, err := s.store.UpsertTracker(ctx, model.Tracker{
-			Slug:           slug,
-			Name:           idx.Name,
-			SiteURL:        idx.BaseURLField(),
-			ProwlarrID:     idx.ID,
-			ProwlarrSynced: true,
-		})
-		if err != nil {
-			return res, fmt.Errorf("saving tracker %s: %w", slug, err)
-		}
-		res.Trackers++
-
-		for _, host := range indexerHosts(idx) {
-			if err := s.store.AddTrackerHost(ctx, trackerID, host); err != nil {
-				return res, fmt.Errorf("saving host %s: %w", host, err)
+		if err := s.syncIndexer(ctx, idx, claimedSlug, claimedHost, &res); err != nil {
+			label := idx.Name
+			if label == "" {
+				label = Slug(idx)
 			}
-			res.Hosts++
+			res.Failed = append(res.Failed, IndexerError{Tracker: label, Error: err.Error()})
+			s.log.Warn().Err(err).
+				Str("indexer", label).Int64("prowlarr_id", idx.ID).
+				Msg("indexer did not sync; continuing with the rest")
 		}
-
-		var flat []prowlarr.FlatCategory
-		prowlarr.FlattenCategories(idx.Capabilities.Categories, 0, &flat)
-		cats := make([]model.Category, 0, len(flat))
-		for _, f := range flat {
-			cats = append(cats, model.Category{
-				ID:      f.ID,
-				Newznab: prowlarr.NewznabID(f.ID, f.Parent),
-				Name:    f.Name,
-				Parent:  f.Parent,
-			})
-		}
-		if err := s.store.ReplaceCategories(ctx, trackerID, cats); err != nil {
-			return res, fmt.Errorf("saving categories for %s: %w", slug, err)
-		}
-		res.Categories += len(cats)
 	}
 
-	if err := s.store.SetProwlarrSyncResult(ctx, ""); err != nil {
+	// Record the outcome either way, so Settings does not show a stale
+	// "last synced" after a run that partly failed.
+	summary := ""
+	if !res.Ok() {
+		summary = fmt.Sprintf("%d of %d indexer(s) failed: %s",
+			len(res.Failed), res.Indexers, res.Failed[0].Tracker)
+	}
+	if err := s.store.SetProwlarrSyncResult(ctx, summary); err != nil {
 		return res, err
 	}
-	metrics.ProwlarrSync.Set(float64(time.Now().Unix()))
-	s.log.Info().
+	if res.Ok() {
+		metrics.ProwlarrSync.Set(float64(time.Now().Unix()))
+	}
+
+	ev := s.log.Info()
+	if !res.Ok() {
+		ev = s.log.Warn()
+	}
+	ev.
 		Int("indexers", res.Indexers).Int("hosts", res.Hosts).
 		Int("categories", res.Categories).Int("skipped", res.Skipped).
+		Int("failed", len(res.Failed)).Int("warnings", len(res.Warnings)).
 		Msg("prowlarr sync complete")
 	return res, nil
+}
+
+// syncIndexer saves one indexer. Everything it can fail at is scoped to
+// that indexer, so the caller can carry on with the next one.
+func (s *Service) syncIndexer(ctx context.Context, idx prowlarr.Indexer,
+	claimedSlug, claimedHost map[string]int64, res *SyncResult) error {
+
+	slug := Slug(idx)
+	if slug == "" {
+		return fmt.Errorf("indexer %d has no name to derive a key from", idx.ID)
+	}
+
+	// Two Prowlarr entries for the same tracker — a site and its API
+	// variant, say — share a definition name and so a slug. Upserting both
+	// would silently merge them into one row, and whichever synced last
+	// would win. Give the later one its own key instead.
+	if owner, taken := claimedSlug[slug]; taken && owner != idx.ID {
+		disambiguated := fmt.Sprintf("%s-%d", slug, idx.ID)
+		res.Warnings = append(res.Warnings, fmt.Sprintf(
+			"%q and Prowlarr indexer %d both derive the key %q; the latter is stored as %q",
+			slug, idx.ID, slug, disambiguated))
+		slug = disambiguated
+	}
+	claimedSlug[slug] = idx.ID
+
+	trackerID, err := s.store.UpsertTracker(ctx, model.Tracker{
+		Slug:           slug,
+		Name:           idx.Name,
+		SiteURL:        idx.BaseURLField(),
+		ProwlarrID:     idx.ID,
+		ProwlarrSynced: true,
+	})
+	if err != nil {
+		return fmt.Errorf("saving tracker %s: %w", slug, err)
+	}
+	res.Trackers++
+
+	for _, host := range indexerHosts(idx) {
+		// A host belongs to exactly one tracker. When two indexers in the
+		// same run claim it, the first wins and keeps it: reassigning on
+		// every sync would flip thousands of torrents' attribution back
+		// and forth. A genuine move still works, because this only guards
+		// conflicts *within* a run.
+		if owner, taken := claimedHost[host]; taken && owner != idx.ID {
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"announce host %q is claimed by more than one indexer; keeping the first",
+				host))
+			continue
+		}
+		if err := s.store.AddTrackerHost(ctx, trackerID, host); err != nil {
+			return fmt.Errorf("saving host %s: %w", host, err)
+		}
+		claimedHost[host] = idx.ID
+		res.Hosts++
+	}
+
+	var flat []prowlarr.FlatCategory
+	prowlarr.FlattenCategories(idx.Capabilities.Categories, 0, &flat)
+	cats := make([]model.Category, 0, len(flat))
+	for _, f := range flat {
+		cats = append(cats, model.Category{
+			ID:      f.ID,
+			Newznab: prowlarr.NewznabID(f.ID, f.Parent),
+			Name:    f.Name,
+			Parent:  f.Parent,
+		})
+	}
+	if err := s.store.ReplaceCategories(ctx, trackerID, cats); err != nil {
+		return fmt.Errorf("saving categories for %s: %w", slug, err)
+	}
+	res.Categories += len(cats)
+	return nil
 }
 
 // Slug derives a stable local key for an indexer. The definition name is

@@ -307,7 +307,19 @@ func (s *Server) handleProwlarrSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Risk.Trigger()
-	s.ok(w, r, http.StatusOK, res)
+
+	// Same convention as a multi-instance action: a partial success is a
+	// 207 and names both halves, because the operator needs to know which
+	// trackers did not make it.
+	status := http.StatusOK
+	switch {
+	case res.Ok():
+	case res.Trackers > 0:
+		status = http.StatusMultiStatus
+	default:
+		status = http.StatusBadGateway
+	}
+	s.ok(w, r, status, res)
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {

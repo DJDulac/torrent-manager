@@ -288,8 +288,19 @@ func syncProwlarr(ctx context.Context, a *app) error {
 	if err != nil {
 		return fail(exitUnreachable, "%v", err)
 	}
-	fmt.Printf("synced %d indexer(s): %d tracker(s), %d host(s), %d categories (%d usenet skipped)\n",
-		res.Indexers, res.Trackers, res.Hosts, res.Categories, res.Skipped)
+	fmt.Printf("synced %d of %d indexer(s): %d tracker(s), %d host(s), %d categories (%d usenet skipped)\n",
+		res.Trackers, res.Indexers, res.Trackers, res.Hosts, res.Categories, res.Skipped)
+
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr(), "warning: %s\n", w)
+	}
+	for _, f := range res.Failed {
+		fmt.Fprintf(stderr(), "failed:  %s: %s\n", f.Tracker, f.Error)
+	}
+	if !res.Ok() {
+		return codedError{code: exitWarnings, err: fmt.Errorf(
+			"%d indexer(s) did not sync", len(res.Failed))}
+	}
 	return nil
 }
 

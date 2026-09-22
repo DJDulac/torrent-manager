@@ -35,7 +35,9 @@ retried once on a 5xx, never on a 4xx.
 `POST /api/v1/prowlarr/sync` — run on demand from Settings, and automatically every 12
 hours.
 
-For each enabled Prowlarr indexer:
+For every torrent indexer Prowlarr reports — including ones disabled there, since a
+disabled indexer does not mean its torrents stopped seeding and attribution still needs
+its announce hosts:
 
 ```
 GET /api/v1/indexer                    → id, name, protocol, enable, indexerUrls,
@@ -61,8 +63,30 @@ The sync then:
    `prowlarr_synced = 0` and keeps its policy and its torrents, because a disabled
    indexer does not mean the torrents stopped seeding.
 
-Sync is idempotent; running it twice changes nothing the second time. Failures are
-recorded in `prowlarr.last_error` and surfaced in Settings — never fatal to startup.
+Indexers are processed in ascending Prowlarr id, so the conflict rules below resolve the
+same way on every run: an unstable winner would flip attribution back and forth.
+
+**Failures are per indexer.** One indexer that cannot be saved is recorded in the result
+and skipped; the rest still sync. Aborting the loop instead would mean a single malformed
+indexer silently cost you every indexer Prowlarr happened to list after it, which looks
+exactly like "that one tracker never syncs". The API answers `207` with a `failed` array
+naming each one, the UI lists them in a toast, and `tm prowlarr sync` prints them and
+exits `2`.
+
+Two conflicts are reported as warnings rather than resolved silently:
+
+- **Slug collisions.** Two Prowlarr entries for the same tracker — a site and its API
+  variant, commonly — share a `definitionName` and therefore a slug. Upserting both would
+  merge them into one row where the last to sync wins. The lower Prowlarr id keeps the
+  plain slug; the other is stored as `<slug>-<prowlarr id>`.
+- **Announce host conflicts.** A host belongs to exactly one tracker. When two indexers
+  in the same run claim it, the first keeps it. Reassigning on every sync would flip
+  thousands of torrents' attribution back and forth; a genuine move still works, because
+  this only guards conflicts *within* a run.
+
+Sync is idempotent; running it twice changes nothing the second time. The outcome is
+recorded in `prowlarr.last_error` either way and surfaced in Settings, so a partly failed
+run does not leave a stale "last synced" behind. Never fatal to startup.
 
 ## Attribution: announce host → tracker
 
@@ -169,6 +193,7 @@ duplicate rather than an error — and if it is on a *different* instance, the U
 | Condition | Behaviour |
 | --- | --- |
 | Prowlarr unreachable | Search view shows an error banner; attribution and policies keep working from cached data |
+| One indexer fails to save | Recorded in the sync result, the others still sync |
 | API key rejected | Settings flags it; sync and search disabled until fixed |
 | Indexer times out during search | Listed in `indexers_failed`, other results returned |
 | Release's download URL 404s | Grab fails with the tracker's message, nothing added |
