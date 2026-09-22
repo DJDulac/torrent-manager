@@ -84,25 +84,28 @@
     <!-- Torrents -->
     <section class="view" id="view-torrents">
       <div class="table-wrap" id="table-wrap">
-        <table class="torrents" id="torrent-table" aria-label="Torrents across all instances">
-          <thead>
-            <tr>
-              <th class="col-select"><input type="checkbox" id="select-page"
+        <!-- The stylesheet lays these out as blocks and a grid, which drops
+             native table semantics, so the roles are spelled out. -->
+        <table class="torrents" id="torrent-table" role="table"
+               aria-label="Torrents across all instances">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th class="col-select" role="columnheader"><input type="checkbox" id="select-page"
                     aria-label="Select all loaded rows"></th>
-              <th class="col-name sortable" data-sort="name">Name</th>
-              <th class="col-instance sortable" data-sort="instance">Instance</th>
-              <th class="col-tracker sortable" data-sort="tracker">Tracker</th>
-              <th class="col-size num sortable" data-sort="size">Size</th>
-              <th class="col-progress sortable" data-sort="progress">Progress</th>
-              <th class="col-state sortable" data-sort="state">State</th>
-              <th class="col-ratio num sortable" data-sort="ratio">Ratio</th>
-              <th class="col-up num sortable" data-sort="up_speed">Up</th>
-              <th class="col-down num sortable" data-sort="dl_speed">Down</th>
-              <th class="col-seed num sortable" data-sort="seeding_time">Seeded</th>
-              <th class="col-risk sortable" data-sort="risk">Risk</th>
+              <th class="col-name sortable" role="columnheader" data-sort="name">Name</th>
+              <th class="col-instance sortable" role="columnheader" data-sort="instance">Instance</th>
+              <th class="col-tracker sortable" role="columnheader" data-sort="tracker">Tracker</th>
+              <th class="col-size num sortable" role="columnheader" data-sort="size">Size</th>
+              <th class="col-progress sortable" role="columnheader" data-sort="progress">Progress</th>
+              <th class="col-state sortable" role="columnheader" data-sort="state">State</th>
+              <th class="col-ratio num sortable" role="columnheader" data-sort="ratio">Ratio</th>
+              <th class="col-up num sortable" role="columnheader" data-sort="up_speed">Up</th>
+              <th class="col-down num sortable" role="columnheader" data-sort="dl_speed">Down</th>
+              <th class="col-seed num sortable" role="columnheader" data-sort="seeding_time">Seeded</th>
+              <th class="col-risk sortable" role="columnheader" data-sort="risk">Risk</th>
             </tr>
           </thead>
-          <tbody id="torrent-body"></tbody>
+          <tbody id="torrent-body" role="rowgroup"></tbody>
         </table>
         <div class="empty" id="torrent-empty" hidden></div>
       </div>

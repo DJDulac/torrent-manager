@@ -8,6 +8,9 @@ import * as fmt from './format.js';
 
 const OVERSCAN = 8;
 
+// Cell classes, in column order. Widths live in the --table-cols grid
+// track list in tokens.css, shared with the header; these classes only
+// carry alignment and per-cell styling.
 const COLUMNS = [
   { cls: 'col-select' },
   { cls: 'col-name' },
@@ -33,7 +36,7 @@ export class TorrentTable {
     this.rows = new Map();     // key -> {tr, cells}
     this.pool = [];
     this.lastAnchor = null;    // for shift-click ranges
-    this.spacer = el('tr', { class: 'spacer-row', 'aria-hidden': 'true' });
+    this.spacer = el('tr', { class: 'spacer-row', role: 'presentation', 'aria-hidden': 'true' });
     this.body.appendChild(this.spacer);
 
     this.wrap.addEventListener('scroll', () => this.render(), { passive: true });
@@ -202,7 +205,7 @@ export class TorrentTable {
 
 function buildRow() {
   const cells = {};
-  const tds = COLUMNS.map((col) => el('td', { class: col.cls }));
+  const tds = COLUMNS.map((col) => el('td', { class: col.cls, role: 'cell' }));
 
   cells.checkbox = el('input', { type: 'checkbox', 'aria-label': 'Select torrent' });
   tds[0].appendChild(cells.checkbox);

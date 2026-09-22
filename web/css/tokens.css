@@ -28,6 +28,31 @@
   --header-height: 52px;
   --filterbar-height: 46px;
 
+  /* The content column. Backgrounds run full width; content is centred
+     inside them at this width, so the header, the filter bar and the
+     table all line up. */
+  --content-max: 1400px;
+  --content-gutter: max(var(--sp-4), calc((100% - var(--content-max)) / 2));
+
+  /* The torrent table's columns, defined once and shared by the header
+     row and every body row. Their sum is --table-min, below which the
+     table scrolls horizontally inside its own container rather than
+     squashing into unreadable columns. */
+  --table-cols:
+    36px                      /* select   */
+    minmax(150px, 1fr)        /* name     */
+    110px                     /* instance */
+    120px                     /* tracker  */
+    84px                      /* size     */
+    96px                      /* progress */
+    110px                     /* state    */
+    60px                      /* ratio    */
+    88px                      /* up       */
+    88px                      /* down     */
+    86px                      /* seeded   */
+    96px;                     /* risk     */
+  --table-min: 1124px;
+
   /* Light palette */
   --bg: #f6f7f9;
   --bg-raised: #ffffff;

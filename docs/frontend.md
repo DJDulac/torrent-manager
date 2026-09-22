@@ -92,6 +92,30 @@ body is a fixed-height spacer with absolutely-positioned rows; row height is uni
 declared in CSS so the geometry needs no measurement pass. This is what makes a 100k-row
 result set scroll at all without a framework.
 
+Two details of that make the difference between a table that lines up and one that does
+not, and both are asserted by tests in `web/layout_test.go`:
+
+- **Columns are one grid track list**, `--table-cols` in `tokens.css`, applied to the
+  header row and to every body row. A separate width list per row is how a header drifts
+  out of alignment with its content; one list cannot disagree with itself.
+- **The table parts are laid out as blocks, not as table parts.** `position` on a
+  `table-row-group` is undefined and browsers ignore it, so an absolutely-positioned row
+  inside a `tbody` resolves `width` against the nearest *actually* positioned ancestor —
+  the scroll container, whose padding box includes the vertical scrollbar that the header
+  does not span. The symptom is a header offset from its rows by exactly a scrollbar's
+  width. Making the `tbody` a block gives the rows a real containing block.
+
+Because overriding `display` on table elements removes their semantics from the
+accessibility tree, the markup spells out `role="table"`, `rowgroup`, `row`,
+`columnheader` and `cell`.
+
+**One content column.** `--content-max` (1400px) and `--content-gutter` centre the
+header, the filter bar, the table and the padded views in the same column, with their
+backgrounds still running full width. The table also carries a `--table-min`: below that
+it scrolls horizontally inside its own container rather than squashing columns into
+unreadability, and `scrollbar-gutter: stable both-edges` keeps its centre line matching
+the bars above it, which have no scrollbar of their own.
+
 **Sorting and filtering happen on the server.** The client sends the query; it does not
 sort 100k rows in JS. The only client-side sort is within the already-fetched page when
 the user clicks a column header and the result set is small enough to be complete.

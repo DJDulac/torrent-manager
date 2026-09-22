@@ -1,0 +1,230 @@
+package web
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The torrent table's header and body are separate DOM rows that must
+// share one column geometry. They did not once, and the symptom — a header
+// offset from its content by exactly a scrollbar's width — is easy to
+// introduce and easy to miss. These tests assert the three places that
+// describe the columns still agree.
+
+func read(t *testing.T, name string) string {
+	t.Helper()
+	b, err := files.ReadFile(name)
+	if err != nil {
+		t.Fatalf("reading %s: %v", name, err)
+	}
+	return string(b)
+}
+
+var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+
+// trackPattern matches one grid track: a minmax(), a length, or a fraction.
+var trackPattern = regexp.MustCompile(`minmax\([^)]*\)|[\d.]+px|[\d.]+fr|auto`)
+
+// tableTracks returns the track list declared in --table-cols.
+func tableTracks(t *testing.T) []string {
+	t.Helper()
+	css := cssComment.ReplaceAllString(read(t, "css/tokens.css"), "")
+
+	_, rest, ok := strings.Cut(css, "--table-cols:")
+	if !ok {
+		t.Fatal("tokens.css declares no --table-cols")
+	}
+	value, _, ok := strings.Cut(rest, ";")
+	if !ok {
+		t.Fatal("--table-cols is not terminated")
+	}
+	tracks := trackPattern.FindAllString(value, -1)
+	if len(tracks) == 0 {
+		t.Fatalf("no tracks parsed from %q", value)
+	}
+	return tracks
+}
+
+func TestColumnCountsAgree(t *testing.T) {
+	tracks := tableTracks(t)
+
+	// The header cells.
+	headers := strings.Count(read(t, "index.html"), `role="columnheader"`)
+
+	// The cell classes the renderer builds, counted between the COLUMNS
+	// array's brackets.
+	js := read(t, "js/table.js")
+	_, rest, ok := strings.Cut(js, "const COLUMNS = [")
+	if !ok {
+		t.Fatal("table.js declares no COLUMNS array")
+	}
+	body, _, ok := strings.Cut(rest, "];")
+	if !ok {
+		t.Fatal("the COLUMNS array is not terminated")
+	}
+	cells := strings.Count(body, "cls:")
+
+	if len(tracks) != headers || headers != cells {
+		t.Fatalf("column counts disagree: %d grid tracks, %d header cells, %d rendered cells",
+			len(tracks), headers, cells)
+	}
+}
+
+// --table-min must equal the sum of the tracks' minimum widths. If it is
+// smaller, the grid overflows its own container instead of scrolling;
+// if larger, the table scrolls horizontally sooner than it needs to.
+func TestTableMinimumMatchesTheTracks(t *testing.T) {
+	tracks := tableTracks(t)
+
+	sum := 0.0
+	for _, track := range tracks {
+		sum += minimumWidth(t, track)
+	}
+
+	css := cssComment.ReplaceAllString(read(t, "css/tokens.css"), "")
+	_, rest, ok := strings.Cut(css, "--table-min:")
+	if !ok {
+		t.Fatal("tokens.css declares no --table-min")
+	}
+	value, _, _ := strings.Cut(rest, ";")
+	declared, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(value), "px"), 64)
+	if err != nil {
+		t.Fatalf("parsing --table-min %q: %v", value, err)
+	}
+
+	if declared != sum {
+		t.Fatalf("--table-min is %.0fpx but the tracks add up to %.0fpx", declared, sum)
+	}
+}
+
+// minimumWidth returns a track's smallest width in pixels: the first
+// argument of a minmax(), or the length itself. A bare fraction has no
+// minimum and contributes nothing.
+func minimumWidth(t *testing.T, track string) float64 {
+	t.Helper()
+	if strings.HasPrefix(track, "minmax(") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(track, "minmax("), ")")
+		first, _, _ := strings.Cut(inner, ",")
+		track = strings.TrimSpace(first)
+	}
+	switch {
+	case strings.HasSuffix(track, "px"):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(track, "px"), 64)
+		if err != nil {
+			t.Fatalf("parsing track %q: %v", track, err)
+		}
+		return v
+	case strings.HasSuffix(track, "fr"), track == "auto":
+		return 0
+	default:
+		t.Fatalf("unrecognised track %q", track)
+		return 0
+	}
+}
+
+// The header and the body rows must both be driven by --table-cols. A
+// second, hand-maintained width list is how they drifted apart before.
+func TestHeaderAndBodyShareOneTrackList(t *testing.T) {
+	css := cssComment.ReplaceAllString(read(t, "css/table.css"), "")
+
+	if n := strings.Count(css, "grid-template-columns: var(--table-cols)"); n != 1 {
+		t.Fatalf("expected one shared grid-template-columns rule, found %d", n)
+	}
+	rule, _, _ := strings.Cut(css, "grid-template-columns: var(--table-cols)")
+	for _, want := range []string{"thead tr", "tbody tr"} {
+		if !strings.Contains(rule, want) {
+			t.Fatalf("the shared column rule does not apply to %q", want)
+		}
+	}
+	// Per-column widths must not reappear alongside the track list.
+	for _, banned := range []string{"flex: 0 0", "flex: 1 1", "table-layout:"} {
+		if strings.Contains(css, banned) {
+			t.Fatalf("table.css reintroduces per-column sizing (%q)", banned)
+		}
+	}
+}
+
+// Rows are absolutely positioned, so their containing block must be the
+// tbody. `position` on a table-row-group is undefined and ignored, which
+// is what made rows size against the scroll container — and its scrollbar
+// — instead of the table.
+func TestRowsHaveARealContainingBlock(t *testing.T) {
+	css := cssComment.ReplaceAllString(read(t, "css/table.css"), "")
+
+	tbody, _, ok := strings.Cut(css, "/* The single source")
+	if !ok {
+		tbody = css
+	}
+	_, decl, ok := strings.Cut(tbody, "table.torrents tbody {")
+	if !ok {
+		t.Fatal("no tbody rule found")
+	}
+	block, _, _ := strings.Cut(decl, "}")
+	if !strings.Contains(block, "display: block") {
+		t.Fatalf("the tbody must be a block to be a containing block, got %q", block)
+	}
+	if !strings.Contains(block, "position: relative") {
+		t.Fatalf("the tbody must be positioned, got %q", block)
+	}
+}
+
+// Overriding display on table elements removes their semantics from the
+// accessibility tree, so the roles have to be explicit.
+func TestTableSemanticsAreDeclared(t *testing.T) {
+	html := read(t, "index.html")
+	for _, want := range []string{
+		`role="table"`, `role="rowgroup"`, `role="row"`, `role="columnheader"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html is missing %s", want)
+		}
+	}
+	if !strings.Contains(read(t, "js/table.js"), `role: 'cell'`) {
+		t.Error("rendered cells carry no role")
+	}
+}
+
+// The centred content column is one token, used by the bars, the padded
+// views and the table alike. A hard-coded width somewhere else is how
+// they stop lining up.
+func TestContentColumnIsTokenised(t *testing.T) {
+	tokens := cssComment.ReplaceAllString(read(t, "css/tokens.css"), "")
+	if !strings.Contains(tokens, "--content-max:") || !strings.Contains(tokens, "--content-gutter:") {
+		t.Fatal("tokens.css must declare --content-max and --content-gutter")
+	}
+
+	layout := cssComment.ReplaceAllString(read(t, "css/layout.css"), "")
+	if !strings.Contains(layout, "var(--content-gutter)") {
+		t.Fatal("layout.css does not use the content gutter")
+	}
+	// The old hard-coded cap must be gone.
+	if strings.Contains(layout, "1100px") {
+		t.Fatal("layout.css still hard-codes a content width")
+	}
+}
+
+// The spacer row is what gives the tbody its scroll height, since every
+// real row is out of flow. Its rule has to out-specify the generic
+// `tbody tr` rule, or the spacer is absolutely positioned too and the
+// table stops scrolling.
+func TestSpacerRuleOutSpecifiesTheGenericRow(t *testing.T) {
+	css := cssComment.ReplaceAllString(read(t, "css/table.css"), "")
+
+	generic := "table.torrents tbody tr {"
+	spacer := "table.torrents tbody tr.spacer-row {"
+
+	if !strings.Contains(css, spacer) {
+		t.Fatalf("the spacer rule must be written as %q so it wins over %q", spacer, generic)
+	}
+	if strings.Index(css, spacer) < strings.Index(css, generic) {
+		t.Fatal("the spacer rule must come after the generic row rule")
+	}
+
+	_, decl, _ := strings.Cut(css, spacer)
+	block, _, _ := strings.Cut(decl, "}")
+	if !strings.Contains(block, "position: relative") {
+		t.Fatalf("the spacer must stay in flow, got %q", block)
+	}
+}

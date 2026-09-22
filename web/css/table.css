@@ -1,29 +1,76 @@
-/* The torrent table. Rows are absolutely positioned inside a fixed-height
-   spacer, so only the visible window exists in the DOM: this is what makes
-   a 100k-row result set scroll without a framework. Row height is declared
-   here and read by the scroller, so the geometry needs no measurement. */
+/* The torrent table.
+   Rows are absolutely positioned inside a fixed-height spacer, so only the
+   visible window exists in the DOM: this is what makes a 100k-row result
+   set scroll without a framework. Row height is declared in tokens.css and
+   read by the scroller, so the geometry needs no measurement pass.
 
-.table-wrap { position: relative; height: 100%; overflow: auto; }
+   Two rules keep the header and the body aligned, and both are load-bearing:
 
-table.torrents {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
+   1. The table parts are laid out as blocks, not as table parts. `position`
+      on a `table-row-group` is undefined and browsers ignore it, so an
+      absolutely-positioned row inside a `tbody` resolves its width against
+      the nearest *actually* positioned ancestor — the scroll container,
+      whose padding box includes the vertical scrollbar. The header, sized
+      to the table, excludes it. That mismatch is exactly a scrollbar wide.
+      Blocks make the `tbody` a real containing block.
+
+   2. Columns are one grid track list in a custom property, applied to the
+      header row and to every body row. Two lists cannot drift apart.
+
+   Overriding `display` on table elements drops their semantics from the
+   accessibility tree, so the markup carries explicit ARIA roles. */
+
+.table-wrap {
+  position: relative;
+  height: 100%;
+  overflow: auto;
+  /* Reserve the scrollbar on both edges so the table's centre matches the
+     header and filter bars, which have no scrollbar of their own, and so
+     the layout does not shift when the scrollbar appears. */
+  scrollbar-gutter: stable both-edges;
 }
 
-table.torrents thead th {
+table.torrents {
+  display: block;
+  /* Centred, and never wider than the content column. */
+  max-width: var(--content-max);
+  min-width: var(--table-min);
+  margin-inline: auto;
+  /* A box wider than its container zeroes its auto margins rather than
+     centring, so the first column stays reachable when this scrolls. */
+}
+
+table.torrents thead {
+  display: block;
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: var(--sp-2) var(--sp-3);
   background: var(--bg-sunken);
   border-bottom: 1px solid var(--border);
+}
+
+table.torrents tbody {
+  display: block;
+  position: relative;
+}
+
+/* The single source of column geometry. */
+table.torrents thead tr,
+table.torrents tbody tr {
+  display: grid;
+  grid-template-columns: var(--table-cols);
+  align-items: center;
+}
+
+table.torrents thead th {
+  padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-muted);
   text-align: left;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   user-select: none;
 }
 table.torrents thead th.sortable { cursor: pointer; }
@@ -31,17 +78,14 @@ table.torrents thead th.sortable:hover { color: var(--text); }
 table.torrents thead th[aria-sort] { color: var(--text); }
 table.torrents thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
 table.torrents thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
-table.torrents th.num, table.torrents td.num { text-align: right; }
 
-table.torrents tbody { position: relative; }
+table.torrents th.num, table.torrents td.num { text-align: right; }
 
 table.torrents tbody tr {
   position: absolute;
   left: 0;
-  width: 100%;
+  right: 0;
   height: var(--row-height);
-  display: flex;
-  align-items: center;
   border-bottom: 1px solid var(--border);
   background: var(--bg-raised);
   contain: layout paint;
@@ -54,26 +98,26 @@ table.torrents tbody tr[data-pending="true"] td.state { font-style: italic; colo
 
 table.torrents tbody td {
   padding: 0 var(--sp-3);
+  min-width: 0;          /* grid items floor at min-content; allow ellipsis */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Column widths, shared by header and body via the same flex basis. */
-.col-select { flex: 0 0 34px; padding-left: var(--sp-3) !important; }
-.col-name   { flex: 1 1 260px; min-width: 120px; }
-.col-instance { flex: 0 0 120px; }
-.col-tracker  { flex: 0 0 130px; }
-.col-size   { flex: 0 0 82px; }
-.col-progress { flex: 0 0 96px; }
-.col-state  { flex: 0 0 110px; }
-.col-ratio  { flex: 0 0 62px; }
-.col-up     { flex: 0 0 88px; }
-.col-down   { flex: 0 0 88px; }
-.col-seed   { flex: 0 0 86px; }
-.col-risk   { flex: 0 0 96px; }
+/* The checkbox column is tight, so it gets less breathing room. */
+.col-select { padding-inline: var(--sp-3) var(--sp-1); }
 
-thead tr { display: flex; }
+/* The spacer gives the tbody its full scroll height: without it the tbody
+   would collapse, since every real row is out of flow. It is the one row
+   that is not absolutely positioned, and the selector has to out-specify
+   the generic `tbody tr` rule above — otherwise the spacer becomes an
+   absolutely-positioned grid and the table stops scrolling altogether. */
+table.torrents tbody tr.spacer-row {
+  display: block;
+  position: relative;
+  height: 0;
+  border: 0;
+}
 
 .progress {
   position: relative;
@@ -92,13 +136,11 @@ thead tr { display: flex; }
 .name-cell { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .name-cell .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.spacer-row { position: relative; display: block !important; height: 0; border: 0; }
-
 .table-footer {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--content-gutter);
   border-top: 1px solid var(--border);
   background: var(--bg-raised);
   font-size: var(--fs-sm);

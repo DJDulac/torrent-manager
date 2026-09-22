@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  padding: 0 var(--sp-4);
+  padding-inline: var(--content-gutter);
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
 }
@@ -55,7 +55,7 @@
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
-  padding: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--content-gutter);
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
 }
@@ -67,7 +67,7 @@
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
-  padding: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--content-gutter);
   background: var(--accent-soft);
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-sm);
@@ -79,8 +79,8 @@
 main { min-height: 0; overflow: hidden; }
 .view { height: 100%; overflow: auto; }
 .view[hidden] { display: none !important; }
-.view.padded { padding: var(--sp-5); }
-.view.padded > * { max-width: 1100px; }
+.view.padded { padding: var(--sp-5) var(--content-gutter); }
+.view.padded > * { max-width: var(--content-max); margin-inline: auto; }
 
 .card {
   margin-bottom: var(--sp-4);
