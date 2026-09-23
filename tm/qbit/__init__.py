@@ -15,8 +15,10 @@ from tm.qbit.client import (
     compare_versions,
 )
 from tm.qbit.pool import Pool
+from tm.qbit.view import FIELD_MAP, View
 
 __all__ = [
+    "FIELD_MAP",
     "AddOptions",
     "BannedError",
     "Client",
@@ -29,5 +31,6 @@ __all__ = [
     "QbitError",
     "Tracker",
     "UnauthorisedError",
+    "View",
     "compare_versions",
 ]

@@ -36,6 +36,19 @@ read = APIRouter(prefix="/api/v1", dependencies=[Depends(require_session)])
 write = APIRouter(prefix="/api/v1", dependencies=[Depends(require_session), Depends(require_csrf)])
 
 
+def reload_pollers(deps: Deps) -> None:
+    """Reconcile the poller's workers now rather than at its next tick, so
+    an instance edit takes effect immediately."""
+    if deps.pollers is not None:
+        deps.pollers.reload()
+
+
+def trigger_risk(deps: Deps) -> None:
+    """Re-evaluate risk now, after a policy or attribution change."""
+    if deps.risk is not None:
+        deps.risk.trigger()
+
+
 def items(values: list[Any]) -> dict[str, Any]:
     """The list envelope. Never ``null``: the frontend iterates it directly."""
     return {"items": values}
@@ -222,6 +235,7 @@ async def list_instances(deps: DepsDep) -> dict[str, Any]:
 @write.post("/instances", status_code=201)
 async def create_instance(body: InstanceBody, deps: DepsDep) -> dict[str, Any]:
     created = await deps.store.create_instance(Instance(**body.model_dump()))
+    reload_pollers(deps)
     return created.model_dump()
 
 
@@ -231,6 +245,7 @@ async def update_instance(instance_id: int, body: InstanceBody, deps: DepsDep) -
     updated = Instance(id=existing.id, **body.model_dump())
     await deps.store.update_instance(updated)
     await deps.clients.drop(instance_id)
+    reload_pollers(deps)
     return (await deps.store.get_instance(instance_id)).model_dump()
 
 
@@ -239,6 +254,7 @@ async def delete_instance(instance_id: int, request: Request, deps: DepsDep) -> 
     purge = (request.query_params.get("purge_history") or "").lower() in ("1", "true", "yes")
     await deps.store.delete_instance(instance_id, purge_history=purge)
     await deps.clients.drop(instance_id)
+    reload_pollers(deps)
     return {"ok": True}
 
 
@@ -316,6 +332,7 @@ class PolicyBody(Body):
 async def set_policy(slug: str, body: PolicyBody, deps: DepsDep) -> dict[str, Any]:
     tracker = await deps.store.get_tracker(slug)
     await deps.store.set_policy(tracker.id, Policy(**body.model_dump()))
+    trigger_risk(deps)
     return (await deps.store.get_tracker(slug)).model_dump()
 
 
@@ -353,6 +370,9 @@ class HostBody(Body):
 async def add_host(slug: str, body: HostBody, deps: DepsDep) -> dict[str, bool]:
     tracker = await deps.store.get_tracker(slug)
     await deps.store.add_tracker_host(tracker.id, body.host)
+    # Assigning a host re-attributes torrents, which changes which policy
+    # applies to them.
+    trigger_risk(deps)
     return {"ok": True}
 
 

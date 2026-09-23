@@ -38,6 +38,7 @@ class Deps:
     content: Any = None
     upload: Any = None
     pollers: Any = None
+    risk: Any = None
 
     async def aclose(self) -> None:
         """Release everything this owns, in dependency order.

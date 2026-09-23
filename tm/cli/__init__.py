@@ -120,7 +120,16 @@ def _register_subcommands() -> None:
     Done at call time rather than at module import, because each of them
     imports this module back for `app` and the decorators.
     """
-    from tm.cli import migrate, serve, user  # noqa: F401
+    from tm.cli import (  # noqa: F401
+        content,
+        doctor,
+        instance,
+        migrate,
+        serve,
+        torrent,
+        tracker,
+        user,
+    )
 
 
 def main() -> None:

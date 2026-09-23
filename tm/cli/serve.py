@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -17,12 +18,45 @@ from tm.auth import Manager
 from tm.cli import EXIT_ERROR, State, app
 from tm.config import Config
 from tm.content import Scanner
+from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
 from tm.logging import get
+from tm.poller import Maintenance, Poller, RiskRunner
 from tm.qbit import Pool
 from tm.sse import Hub
 from tm.store import Store
 from tm.upload import Service as UploadService
+
+
+def _periodic_sync(indexer: IndexerService, cfg: Config) -> Callable[[], Coroutine[Any, Any, None]]:
+    """Re-sync Prowlarr on a slow cadence.
+
+    Indexer definitions change rarely, so this is hourly rather than
+    frequent, and a failure is logged and retried rather than fatal:
+    Prowlarr is optional throughout.
+    """
+    log = get("prowlarr-sync")
+
+    async def run() -> None:
+        # Long enough after startup that the first poll is not competing
+        # with it for the writer.
+        await asyncio.sleep(60)
+        while True:
+            try:
+                result = await indexer.sync()
+            except NotConfiguredError:
+                # Nothing to do, and nothing worth logging every hour.
+                pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                log.warning("periodic prowlarr sync failed", error=str(err))
+            else:
+                if not result.ok:
+                    log.warning("periodic prowlarr sync partly failed", failed=len(result.failed))
+            await asyncio.sleep(3600)
+
+    return run
 
 
 async def _open_store(cfg: Config) -> tuple[Store, str]:
@@ -86,6 +120,9 @@ def serve(
         hub = Hub(start_revision=store.revision)
         clients = Pool()
         scanner = Scanner(store, hub, clients, cfg.content, cfg.poll.timeout.total_seconds())
+        pollers = Poller(store, hub, clients, cfg.poll)
+        risk = RiskRunner(store, hub)
+        maintenance = Maintenance(store, cfg.database)
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -100,12 +137,19 @@ def serve(
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
         )
+        # Maintenance runs even with --no-poll: retention and rollups are
+        # about the database, not the instances.
+        workers = [("maintenance", maintenance.run)]
         if no_poll:
             log.warning("polling disabled; serving cached data only")
-
-        application = create_app(
-            deps, own_resources=True, workers=[] if no_poll else [("content-scan", scanner.run)]
-        )
+        else:
+            workers += [
+                ("poller", pollers.run),
+                ("risk", risk.run),
+                ("content-scan", scanner.run),
+                ("prowlarr-sync", _periodic_sync(deps.indexer, cfg)),
+            ]
+        application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")
         server = uvicorn.Server(
             uvicorn.Config(

@@ -1,0 +1,401 @@
+"""The incremental view and the poll cycle.
+
+qBittorrent's sync endpoint sends *partial* updates. Holding the merged
+view here is what lets the store receive complete rows and never
+read-modify-write — so a bug in the merge corrupts the mirror silently,
+which is why most of this file is about the merge.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from tests.fake_qbit import FakeQbit
+from tm.config import Config
+from tm.models import INSTANCE_OK, INSTANCE_UNAUTHORISED, INSTANCE_UNREACHABLE, Instance
+from tm.poller import Poller
+from tm.poller.poller import changed_fields, to_model
+from tm.qbit import MainData, Pool
+from tm.qbit.view import View
+from tm.sse import Hub
+from tm.store import Filter, Store
+
+
+def sync(
+    rid: int = 1, *, full: bool = False, torrents: dict | None = None, removed: list | None = None
+) -> MainData:
+    return MainData(
+        rid=rid, full_update=full, torrents=torrents or {}, torrents_removed=removed or []
+    )
+
+
+# ── The view ─────────────────────────────────────────────────────────────
+
+
+def test_an_empty_view_asks_for_a_full_update() -> None:
+    assert View().rid == 0
+
+
+def test_a_full_update_populates_everything() -> None:
+    view = View()
+    changed, removed = view.apply(
+        sync(full=True, torrents={"a": {"name": "A", "size": 10}, "b": {"name": "B"}})
+    )
+    assert set(changed) == {"a", "b"}
+    assert removed == []
+    assert len(view) == 2
+
+
+def test_a_full_update_is_authoritative() -> None:
+    """Anything absent from a full update is gone — that is what makes it
+    a resync rather than a merge."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A"}, "b": {"name": "B"}}))
+    _, removed = view.apply(sync(rid=2, full=True, torrents={"a": {"name": "A"}}))
+    assert removed == ["b"]
+    assert len(view) == 1
+
+
+def test_a_partial_update_merges_rather_than_replaces() -> None:
+    """The whole point: a delta carrying only `uploaded` must not wipe the
+    name and size that came in the full update."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A", "size": 10, "uploaded": 0}}))
+    view.apply(sync(rid=2, torrents={"a": {"uploaded": 500}}))
+
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert torrent.name == "A"
+    assert torrent.size == 10
+    assert torrent.uploaded == 500
+
+
+def test_a_delta_reports_only_what_moved() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A", "uploaded": 0, "ratio": 0.0}}))
+    changed, _ = view.apply(sync(rid=2, torrents={"a": {"uploaded": 500, "ratio": 0.0}}))
+    # ratio was resent unchanged, so it is not part of the delta.
+    assert changed == {"a": {"uploaded": 500}}
+
+
+def test_an_unchanged_resend_produces_no_delta() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A", "uploaded": 5}}))
+    changed, removed = view.apply(sync(rid=2, torrents={"a": {"uploaded": 5}}))
+    assert changed == {}
+    assert removed == []
+
+
+def test_a_newly_seen_torrent_is_reported_even_with_no_fields() -> None:
+    view = View()
+    changed, _ = view.apply(sync(torrents={"a": {}}))
+    assert "a" in changed
+
+
+def test_removals_are_reported_once() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A"}}))
+    _, removed = view.apply(sync(rid=2, removed=["a"]))
+    assert removed == ["a"]
+    # Removing it again says nothing: it is already gone.
+    _, removed = view.apply(sync(rid=3, removed=["a"]))
+    assert removed == []
+
+
+def test_reset_forces_a_full_resync() -> None:
+    """After a transport failure the instance's own delta buffer may have
+    moved on, so the next sync has to start over."""
+    view = View()
+    view.apply(sync(rid=7, full=True, torrents={"a": {"name": "A"}}))
+    assert view.rid == 7
+    view.reset()
+    assert view.rid == 0
+    assert len(view) == 0
+
+
+def test_the_rid_advances() -> None:
+    view = View()
+    view.apply(sync(rid=42, full=True, torrents={}))
+    assert view.rid == 42
+
+
+def test_infohash_v1_wins_over_the_map_key() -> None:
+    """qBittorrent keys by `hash`, but reports the canonical v1 infohash in
+    a field; the pair (instance, infohash) is the identity."""
+    view = View()
+    view.apply(sync(full=True, torrents={"keyed": {"infohash_v1": "real", "name": "A"}}))
+    torrent = view.torrent("keyed")
+    assert torrent is not None
+    assert torrent.hash == "real"
+
+
+def test_total_size_is_the_fallback_for_size() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"total_size": 99}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert torrent.size == 99
+
+
+def test_tags_are_split() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"tags": "keep, hd"}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert torrent.tags == ["keep", "hd"]
+
+
+def test_a_missing_torrent_is_none() -> None:
+    assert View().torrent("nope") is None
+
+
+# ── Field translation ────────────────────────────────────────────────────
+
+
+def test_changed_fields_translates_qbit_names() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"dlspeed": 100, "upspeed": 200}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    out = changed_fields({"dlspeed": 100, "upspeed": 200}, torrent)
+    assert out["dl_speed"] == 100
+    assert out["up_speed"] == 200
+
+
+def test_a_state_change_carries_its_group() -> None:
+    """The table filters on state_group, so a state change that did not
+    carry it would leave the row in the wrong bucket until the next full
+    fetch."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"state": "pausedUP"}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    out = changed_fields({"state": "pausedUP"}, torrent)
+    assert out["state_group"] == "paused"
+
+
+def test_every_delta_carries_the_hash() -> None:
+    """Without it a client cannot tell which row moved."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"infohash_v1": "abc", "uploaded": 5}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert changed_fields({"uploaded": 5}, torrent)["hash"] == "abc"
+
+
+def test_unknown_qbit_fields_are_dropped() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A"}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert "some_new_qbit_field" not in changed_fields({"some_new_qbit_field": 1}, torrent)
+
+
+def test_to_model_fills_the_state_group() -> None:
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"state": "uploading", "name": "A"}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert to_model(torrent).state_group == "seeding"
+
+
+# ── The poll cycle ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def fake() -> FakeQbit:
+    fake = FakeQbit()
+    fake.torrents = {
+        "aaaa1111": {
+            "infohash_v1": "aaaa1111",
+            "name": "Big.Movie",
+            "size": 100,
+            "state": "uploading",
+            "uploaded": 10,
+            "save_path": "/data",
+        }
+    }
+    return fake
+
+
+@pytest.fixture
+async def polling(store: Store, fake: FakeQbit):
+    await store.create_instance(
+        Instance(name="box", base_url="http://qb.test:8080", username="u", password="p")
+    )
+    cfg = Config()
+    pool = Pool(transport=fake.transport())
+    poller = Poller(store, Hub(), pool, cfg.poll)
+    yield poller
+    await pool.aclose()
+
+
+async def worker_for(poller: Poller):
+    """Reconcile once and hand back the single worker, without its loop."""
+    await poller._reconcile()
+    worker, task = next(iter(poller._workers.values()))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return worker
+
+
+async def test_a_poll_mirrors_the_instance(polling: Poller, store: Store) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    page = await store.query_torrents(Filter())
+    assert page.total == 1
+    assert page.items[0].name == "Big.Movie"
+    assert page.items[0].state_group == "seeding"
+
+
+async def test_a_removed_torrent_leaves_the_mirror(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    fake.torrents = {}
+    fake.removed_next = ["aaaa1111"]
+    await worker.poll()
+    assert (await store.query_torrents(Filter())).total == 0
+
+
+async def test_a_successful_poll_marks_the_instance_ok(polling: Poller, store: Store) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    await worker._handle_success()
+    assert (await store.list_instances())[0].state == INSTANCE_OK
+
+
+async def test_a_failure_marks_rows_stale_rather_than_hiding_them(
+    polling: Poller, store: Store
+) -> None:
+    """ "I cannot see it" and "it is gone" must not look the same."""
+    worker = await worker_for(polling)
+    await worker.poll()
+    await worker._handle_failure(OSError("connection refused"))
+
+    instance = (await store.list_instances())[0]
+    assert instance.state == INSTANCE_UNREACHABLE
+    assert all(t.stale for t in (await store.query_torrents(Filter())).items)
+
+
+async def test_bad_credentials_are_distinguished_from_a_dead_network(
+    polling: Poller, store: Store
+) -> None:
+    """Waiting will not fix a rejected password, and the operator needs to
+    be told which one it is."""
+    from tm.qbit import UnauthorisedError
+
+    worker = await worker_for(polling)
+    await worker._handle_failure(UnauthorisedError("nope"))
+    assert (await store.list_instances())[0].state == INSTANCE_UNAUTHORISED
+
+
+async def test_backoff_grows_and_is_capped(polling: Poller) -> None:
+    worker = await worker_for(polling)
+    waits = [await worker._handle_failure(OSError("x")) for _ in range(12)]
+    assert waits[0] < waits[3]
+    cap = polling.cfg.backoff_max.total_seconds()
+    assert all(w <= cap * 1.25 + 0.001 for w in waits)
+
+
+async def test_recovery_clears_the_stale_flag_and_the_backoff(
+    polling: Poller, store: Store
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    await worker._handle_failure(OSError("x"))
+    assert worker.backoff > 0
+
+    await worker.poll()
+    await worker._handle_success()
+    assert worker.backoff == 0
+    assert worker.failures == 0
+    assert not any(t.stale for t in (await store.query_torrents(Filter())).items)
+
+
+async def test_a_failure_forces_the_next_sync_to_be_full(polling: Poller) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    assert worker.view.rid != 0
+    await worker._handle_failure(OSError("x"))
+    assert worker.view.rid == 0
+
+
+async def test_attribution_is_refreshed_on_the_slow_cadence(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()  # first poll also refreshes, since last_tracker is 0
+    assert fake.calls_to("torrents/trackers")
+
+    from tm.models import TorrentRef
+
+    instance_id = (await store.list_instances())[0].id
+    announces = await store.torrent_trackers(TorrentRef(instance=instance_id, hash="aaaa1111"))
+    assert [a.host for a in announces] == ["tracker.example"]
+
+
+async def test_samples_are_written(polling: Poller, store: Store) -> None:
+    from tm.models import TorrentRef
+
+    worker = await worker_for(polling)
+    await worker.poll()
+    instance_id = (await store.list_instances())[0].id
+    samples = await store.samples(TorrentRef(instance=instance_id, hash="aaaa1111"), 0)
+    assert len(samples) == 1
+    assert samples[0].uploaded == 10
+
+
+# ── Reconciliation ───────────────────────────────────────────────────────
+
+
+async def test_a_disabled_instance_is_not_polled(store: Store, fake: FakeQbit) -> None:
+    created = await store.create_instance(
+        Instance(name="off", base_url="http://x.test", enabled=False)
+    )
+    assert created.enabled is False
+    pool = Pool(transport=fake.transport())
+    poller = Poller(store, Hub(), pool, Config().poll)
+    await poller._reconcile()
+    assert poller._workers == {}
+    await poller._stop_all()
+    await pool.aclose()
+
+
+async def test_an_undecryptable_instance_is_not_polled(store: Store, fake: FakeQbit) -> None:
+    """Retrying it every few seconds would only fill the log with the same
+    failure; it stays listed and editable instead."""
+    created = await store.create_instance(
+        Instance(name="broken", base_url="http://x.test", password="p")
+    )
+    await store.execute(
+        "UPDATE instances SET password_enc = ? WHERE id = ?", (b"garbage", created.id)
+    )
+    pool = Pool(transport=fake.transport())
+    poller = Poller(store, Hub(), pool, Config().poll)
+    await poller._reconcile()
+    assert poller._workers == {}
+    await poller._stop_all()
+    await pool.aclose()
+
+
+async def test_a_deleted_instance_stops_its_worker(polling: Poller, store: Store) -> None:
+    await polling._reconcile()
+    assert len(polling._workers) == 1
+    instance_id = (await store.list_instances())[0].id
+    await store.delete_instance(instance_id)
+    await polling._reconcile()
+    assert polling._workers == {}
+    await polling._stop_all()
+
+
+async def test_reconcile_is_idempotent(polling: Poller) -> None:
+    await polling._reconcile()
+    first = next(iter(polling._workers.values()))[0]
+    await polling._reconcile()
+    assert next(iter(polling._workers.values()))[0] is first
+    await polling._stop_all()

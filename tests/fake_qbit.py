@@ -26,6 +26,8 @@ class FakeQbit:
     #: Fail the next N non-login requests with 403, as an expired session does.
     expire_next: int = 0
     torrents: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Reported as removed on the next sync, then cleared.
+    removed_next: list[str] = field(default_factory=list)
     export_data: bytes = b"d4:infod4:name1:aee"
 
     requests: list[httpx.Request] = field(default_factory=list)
@@ -84,12 +86,14 @@ class FakeQbit:
             return httpx.Response(200, json={"save_path": "/downloads"})
 
         if path == "sync/maindata":
+            removed, self.removed_next = self.removed_next, []
             return httpx.Response(
                 200,
                 json={
                     "rid": 7,
                     "full_update": request.url.params.get("rid") == "0",
                     "torrents": self.torrents,
+                    "torrents_removed": removed,
                     "categories": {"films": {"name": "films", "savePath": "/d/films"}},
                     "tags": ["keep"],
                     "server_state": {"dl_info_speed": 10},

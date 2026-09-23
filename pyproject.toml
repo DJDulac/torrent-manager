@@ -73,6 +73,11 @@ ignore = [
     "RUF003",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# A CLI command owns its event loop for the length of one command, so a
+# blocking local file read is not competing with anything.
+"tm/cli/*.py" = ["ASYNC240"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["tm"]
 
