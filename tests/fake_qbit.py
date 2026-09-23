@@ -1,0 +1,133 @@
+"""A fake qBittorrent, good enough to test the client against.
+
+It emulates the behaviours that actually caused bugs against real
+instances — the 204 login, the "Fails." body, session expiry, the 5.0
+endpoint rename — rather than trying to be a complete server.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+
+@dataclass
+class FakeQbit:
+    """Records what it was asked and answers plausibly."""
+
+    api_version: str = "2.11.2"
+    app_version: str = "v5.0.0"
+    #: "ok" answers 200 Ok., "bypass" answers 204 empty, "fail" answers
+    #: 200 Fails., "ban" answers 403.
+    login_mode: str = "ok"
+    #: Fail the next N non-login requests with 403, as an expired session does.
+    expire_next: int = 0
+    torrents: dict[str, dict[str, Any]] = field(default_factory=dict)
+    export_data: bytes = b"d4:infod4:name1:aee"
+
+    requests: list[httpx.Request] = field(default_factory=list)
+    logins: int = 0
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    # ── Inspection helpers ───────────────────────────────────────────────
+
+    def paths(self) -> list[str]:
+        return [r.url.path for r in self.requests]
+
+    def calls_to(self, suffix: str) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path.endswith(suffix)]
+
+    def last_form(self) -> dict[str, str]:
+        body = self.requests[-1].content.decode()
+        out: dict[str, str] = {}
+        for pair in body.split("&"):
+            if not pair:
+                continue
+            key, _, value = pair.partition("=")
+            from urllib.parse import unquote_plus
+
+            out[unquote_plus(key)] = unquote_plus(value)
+        return out
+
+    # ── The server ───────────────────────────────────────────────────────
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path.removeprefix("/api/v2/")
+
+        if path == "auth/login":
+            self.logins += 1
+            if self.login_mode == "bypass":
+                # A real instance answers 204 with no body when auth is
+                # bypassed for the caller's subnet.
+                return httpx.Response(204)
+            if self.login_mode == "fail":
+                return httpx.Response(200, text="Fails.")
+            if self.login_mode == "ban":
+                return httpx.Response(403, text="banned")
+            return httpx.Response(200, text="Ok.")
+
+        if self.expire_next > 0:
+            self.expire_next -= 1
+            return httpx.Response(403, text="Forbidden")
+
+        if path == "app/webapiVersion":
+            return httpx.Response(200, text=self.api_version)
+        if path == "app/version":
+            return httpx.Response(200, text=self.app_version)
+        if path == "app/preferences":
+            return httpx.Response(200, json={"save_path": "/downloads"})
+
+        if path == "sync/maindata":
+            return httpx.Response(
+                200,
+                json={
+                    "rid": 7,
+                    "full_update": request.url.params.get("rid") == "0",
+                    "torrents": self.torrents,
+                    "categories": {"films": {"name": "films", "savePath": "/d/films"}},
+                    "tags": ["keep"],
+                    "server_state": {"dl_info_speed": 10},
+                },
+            )
+        if path == "torrents/info":
+            return httpx.Response(200, json=[{"hash": h} for h in self.torrents])
+        if path == "torrents/categories":
+            return httpx.Response(200, json={"films": {"name": "films", "savePath": "/d/films"}})
+        if path == "torrents/tags":
+            return httpx.Response(200, json=["keep", "hnr"])
+        if path == "torrents/files":
+            return httpx.Response(200, json=[{"name": "a.mkv", "size": 10}])
+        if path == "sync/torrentPeers":
+            return httpx.Response(200, json={"peers": {}})
+        if path == "torrents/export":
+            return httpx.Response(200, content=self.export_data)
+        if path == "torrents/trackers":
+            return httpx.Response(
+                200,
+                json=[
+                    {"url": "** [DHT] **", "status": 0, "tier": 0, "num_peers": 0, "msg": ""},
+                    {"url": "** [PeX] **", "status": 0, "tier": 0, "num_peers": 0, "msg": ""},
+                    {"url": "** [LSD] **", "status": 0, "tier": 0, "num_peers": 0, "msg": ""},
+                    {
+                        "url": "https://tracker.example/abc/announce",
+                        "status": 2,
+                        "tier": 0,
+                        "num_peers": 4,
+                        "msg": "",
+                    },
+                ],
+            )
+        if path == "torrents/add":
+            return httpx.Response(200, text="Ok.")
+
+        # Every write endpoint answers a bare 200.
+        if path.startswith("torrents/"):
+            return httpx.Response(200, text="")
+
+        return httpx.Response(404, text=json.dumps({"path": path}))
