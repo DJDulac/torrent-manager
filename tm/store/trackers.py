@@ -1,0 +1,414 @@
+"""Trackers, their policies, their taxonomy, and torrent attribution."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+from tm.models import Category, Policy, Torrent, TorrentRef, TorrentTracker, Tracker
+from tm.store.base import NotFoundError, StoreBase, StoreError, now, placeholders
+from tm.store.hosts import is_unregistered, normalise_host, registrable_domain
+from tm.store.torrents import TORRENT_SELECT, scan_torrent
+
+__all__ = ["RiskUpdate", "TrackerQueries", "UnattributedHost"]
+
+TRACKER_SELECT = """
+    SELECT k.id, k.slug, k.name, k.site_url, k.prowlarr_id, k.prowlarr_synced,
+           p.min_seed_time_s, p.min_ratio, p.hnr_window_s, p.target_ratio,
+           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,'')
+    FROM trackers k
+    LEFT JOIN tracker_policies p ON p.tracker_id = k.id"""
+
+#: qBittorrent's tracker status enum: 2 means "working".
+STATUS_WORKING = 2
+
+
+@dataclass(frozen=True, slots=True)
+class UnattributedHost:
+    """An announce host with no tracker, and how many torrents wait on it."""
+
+    host: str
+    torrents: int
+
+
+@dataclass(frozen=True, slots=True)
+class RiskUpdate:
+    """One computed risk verdict."""
+
+    ref: TorrentRef
+    risk: str
+    reason: str
+
+
+def scan_tracker(row: sqlite3.Row) -> Tracker:
+    tracker = Tracker(
+        id=row[0],
+        slug=row[1],
+        name=row[2],
+        site_url=row[3] or "",
+        prowlarr_id=row[4] or 0,
+        prowlarr_synced=bool(row[5]),
+    )
+    tracker.policy = Policy(
+        min_seed_time=row[6],
+        min_ratio=row[7],
+        hnr_window=row[8],
+        target_ratio=row[9],
+        max_active=row[10],
+        require_both=bool(row[11]),
+        notes=row[12] or "",
+    )
+    return tracker
+
+
+class TrackerQueries(StoreBase):
+    """Mixed into :class:`tm.store.Store`."""
+
+    # ── Trackers ─────────────────────────────────────────────────────────
+
+    async def list_trackers(self) -> list[Tracker]:
+        """Every tracker with its policy and aggregates."""
+        rows = await self.fetch_all(TRACKER_SELECT + " ORDER BY k.name")
+        trackers = [scan_tracker(row) for row in rows]
+        await self._attach_tracker_hosts(trackers)
+        await self._attach_tracker_totals(trackers)
+        return trackers
+
+    async def get_tracker(self, slug: str) -> Tracker:
+        row = await self.fetch_one(TRACKER_SELECT + " WHERE k.slug = ?", (slug,))
+        if row is None:
+            raise NotFoundError(f"no tracker {slug!r}")
+        trackers = [scan_tracker(row)]
+        await self._attach_tracker_hosts(trackers)
+        await self._attach_tracker_totals(trackers)
+        return trackers[0]
+
+    async def _attach_tracker_hosts(self, trackers: list[Tracker]) -> None:
+        if not trackers:
+            return
+        rows = await self.fetch_all("SELECT tracker_id, host FROM tracker_hosts ORDER BY host")
+        hosts: dict[int, list[str]] = {}
+        for row in rows:
+            hosts.setdefault(row[0], []).append(row[1])
+        for tracker in trackers:
+            tracker.hosts = hosts.get(tracker.id, [])
+
+    async def _attach_tracker_totals(self, trackers: list[Tracker]) -> None:
+        if not trackers:
+            return
+        rows = await self.fetch_all(
+            """SELECT tracker_id, COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(uploaded),0),
+                      COALESCE(SUM(CASE WHEN risk = 'at_risk'  THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM(CASE WHEN risk = 'breached' THEN 1 ELSE 0 END),0)
+               FROM torrents WHERE tracker_id IS NOT NULL GROUP BY tracker_id"""
+        )
+        totals = {row[0]: row[1:] for row in rows}
+        for tracker in trackers:
+            if tracker.id in totals:
+                count, size, uploaded, at_risk, breached = totals[tracker.id]
+                tracker.torrents, tracker.size_bytes, tracker.uploaded = count, size, uploaded
+                tracker.at_risk, tracker.breached = at_risk, breached
+
+    async def upsert_tracker(self, tracker: Tracker) -> int:
+        """Create or update a tracker by slug and return its id.
+
+        Prowlarr sync and manual creation share this path.
+        """
+        await self.execute(
+            """INSERT INTO trackers (slug, name, site_url, prowlarr_id, prowlarr_synced, created_at)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(slug) DO UPDATE SET name=excluded.name, site_url=excluded.site_url,
+                   prowlarr_id=excluded.prowlarr_id, prowlarr_synced=excluded.prowlarr_synced""",
+            (
+                tracker.slug,
+                tracker.name,
+                tracker.site_url,
+                tracker.prowlarr_id,
+                tracker.prowlarr_synced,
+                now(),
+            ),
+        )
+        tracker_id = int(
+            await self.fetch_value("SELECT id FROM trackers WHERE slug = ?", (tracker.slug,))
+        )
+        self.bump_revision()
+        return tracker_id
+
+    async def delete_tracker(self, slug: str) -> None:
+        """Remove a tracker.
+
+        Torrents keep existing with a NULL attribution (ON DELETE SET NULL):
+        losing the tracker must not lose the torrent.
+        """
+        if await self.execute("DELETE FROM trackers WHERE slug = ?", (slug,)) == 0:
+            raise NotFoundError(f"no tracker {slug!r}")
+        self.bump_revision()
+
+    async def set_policy(self, tracker_id: int, policy: Policy) -> None:
+        """Replace a tracker's policy."""
+        await self.execute(
+            """INSERT INTO tracker_policies (tracker_id, min_seed_time_s, min_ratio,
+                   hnr_window_s, target_ratio, max_active, require_both, notes)
+               VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(tracker_id) DO UPDATE SET
+                   min_seed_time_s=excluded.min_seed_time_s, min_ratio=excluded.min_ratio,
+                   hnr_window_s=excluded.hnr_window_s, target_ratio=excluded.target_ratio,
+                   max_active=excluded.max_active, require_both=excluded.require_both,
+                   notes=excluded.notes""",
+            (
+                tracker_id,
+                policy.min_seed_time,
+                policy.min_ratio,
+                policy.hnr_window,
+                policy.target_ratio,
+                policy.max_active,
+                policy.require_both,
+                policy.notes,
+            ),
+        )
+        self.bump_revision()
+
+    # ── Hosts ────────────────────────────────────────────────────────────
+
+    async def add_tracker_host(self, tracker_id: int, host: str) -> None:
+        """Bind an announce host to a tracker.
+
+        A host belongs to exactly one tracker, so this reassigns rather than
+        duplicating, and re-attributes the torrents already announcing there
+        — which is what makes one click in settings resolve a whole backlog.
+        """
+        host = normalise_host(host)
+        if not host:
+            raise StoreError("empty host")
+        async with self.transaction() as conn:
+            await conn.execute(
+                """INSERT INTO tracker_hosts (host, tracker_id) VALUES (?,?)
+                   ON CONFLICT(host) DO UPDATE SET tracker_id=excluded.tracker_id""",
+                (host, tracker_id),
+            )
+            await conn.execute(
+                """UPDATE torrents SET tracker_id = ?
+                   WHERE (instance_id, infohash) IN (
+                       SELECT instance_id, infohash FROM torrent_trackers WHERE host = ?)""",
+                (tracker_id, host),
+            )
+        self.bump_revision()
+
+    async def remove_tracker_host(self, host: str) -> None:
+        await self.execute("DELETE FROM tracker_hosts WHERE host = ?", (normalise_host(host),))
+
+    async def unattributed_hosts(self) -> list[UnattributedHost]:
+        """Powers the "assign to a tracker?" prompt in settings."""
+        rows = await self.fetch_all(
+            """SELECT tt.host, COUNT(DISTINCT tt.instance_id || ':' || tt.infohash) AS n
+               FROM torrent_trackers tt
+               LEFT JOIN tracker_hosts th ON th.host = tt.host
+               WHERE th.host IS NULL AND tt.host != ''
+               GROUP BY tt.host ORDER BY n DESC"""
+        )
+        return [UnattributedHost(host=row[0], torrents=row[1]) for row in rows]
+
+    # ── Categories ───────────────────────────────────────────────────────
+
+    async def replace_categories(self, tracker_id: int, categories: list[Category]) -> None:
+        """Swap a tracker's taxonomy wholesale, as Prowlarr sync does."""
+        # An indexer's category tree may list the same id twice — a
+        # subcategory reachable under two parents, or a tracker-native id
+        # that collides with a normalised one. The first occurrence wins,
+        # which is the shallowest and most general name. Without this the
+        # sync fails on a UNIQUE constraint and the whole tracker goes
+        # unsynced.
+        seen: set[int] = set()
+        rows = []
+        for category in categories:
+            if category.id in seen:
+                continue
+            seen.add(category.id)
+            rows.append((tracker_id, category.id, category.newznab, category.name, category.parent))
+
+        async with self.transaction() as conn:
+            await conn.execute("DELETE FROM tracker_categories WHERE tracker_id = ?", (tracker_id,))
+            if rows:
+                await conn.executemany(
+                    """INSERT INTO tracker_categories
+                           (tracker_id, cat_id, newznab_id, name, parent_id)
+                       VALUES (?,?,?,?,?)
+                       ON CONFLICT(tracker_id, cat_id) DO NOTHING""",
+                    rows,
+                )
+
+    async def categories(self, tracker_id: int) -> list[Category]:
+        """A tracker's taxonomy."""
+        rows = await self.fetch_all(
+            """SELECT cat_id, newznab_id, name, parent_id FROM tracker_categories
+               WHERE tracker_id = ? ORDER BY cat_id""",
+            (tracker_id,),
+        )
+        return [
+            Category(id=row[0], newznab=row[1] or 0, name=row[2], parent=row[3] or 0)
+            for row in rows
+        ]
+
+    # ── Attribution ──────────────────────────────────────────────────────
+
+    async def set_torrent_trackers(self, ref: TorrentRef, announces: list[TorrentTracker]) -> None:
+        """Replace a torrent's announce list and re-run attribution.
+
+        The primary attribution is the first announce with a working
+        status: that is the tracker whose rules actually bind you.
+        """
+        async with self.transaction() as conn:
+            await conn.execute(
+                "DELETE FROM torrent_trackers WHERE instance_id = ? AND infohash = ?",
+                (ref.instance, ref.hash),
+            )
+            if announces:
+                await conn.executemany(
+                    """INSERT INTO torrent_trackers
+                           (instance_id, infohash, url, host, status, msg)
+                       VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                    [
+                        (
+                            ref.instance,
+                            ref.hash,
+                            a.url,
+                            normalise_host(a.host),
+                            a.status,
+                            a.message,
+                        )
+                        for a in announces
+                    ],
+                )
+
+            tracker_id, message = await self._resolve_attribution(conn, announces)
+            await conn.execute(
+                """UPDATE torrents SET tracker_id = ?, tracker_msg = ?, unregistered = ?,
+                       trackers_at = ?
+                   WHERE instance_id = ? AND infohash = ?""",
+                (
+                    tracker_id or None,
+                    message,
+                    is_unregistered(message),
+                    now(),
+                    ref.instance,
+                    ref.hash,
+                ),
+            )
+        self.bump_revision()
+
+    async def _resolve_attribution(
+        self, conn: object, announces: list[TorrentTracker]
+    ) -> tuple[int, str]:
+        """Pick the tracker for a torrent.
+
+        Prefers an exact host match on a working announce, then any exact
+        match, then a registrable-domain match which it records so the next
+        lookup is an exact hit.
+        """
+        message = ""
+        fallback = 0
+
+        async def lookup(host: str) -> int:
+            cursor = await conn.execute(  # type: ignore[attr-defined]
+                "SELECT tracker_id FROM tracker_hosts WHERE host = ?", (normalise_host(host),)
+            )
+            row = await cursor.fetchone()
+            return int(row[0]) if row else 0
+
+        for announce in announces:
+            if not announce.host:
+                continue
+            if announce.message and not message:
+                message = announce.message
+
+            tracker_id = await lookup(announce.host)
+            if tracker_id == 0:
+                domain = registrable_domain(announce.host)
+                if domain:
+                    cursor = await conn.execute(  # type: ignore[attr-defined]
+                        """SELECT tracker_id FROM tracker_hosts
+                           WHERE host = ? OR host LIKE ? LIMIT 1""",
+                        (domain, f"%.{domain}"),
+                    )
+                    row = await cursor.fetchone()
+                    if row:
+                        tracker_id = int(row[0])
+                        await conn.execute(  # type: ignore[attr-defined]
+                            """INSERT INTO tracker_hosts (host, tracker_id) VALUES (?,?)
+                               ON CONFLICT(host) DO NOTHING""",
+                            (normalise_host(announce.host), tracker_id),
+                        )
+            if tracker_id == 0:
+                continue
+            if announce.status == STATUS_WORKING:
+                return tracker_id, announce.message
+            if fallback == 0:
+                fallback = tracker_id
+        return fallback, message
+
+    async def torrent_trackers(self, ref: TorrentRef) -> list[TorrentTracker]:
+        """A torrent's announce list."""
+        rows = await self.fetch_all(
+            """SELECT url, host, status, msg FROM torrent_trackers
+               WHERE instance_id = ? AND infohash = ? ORDER BY url""",
+            (ref.instance, ref.hash),
+        )
+        return [
+            TorrentTracker(url=row[0], host=row[1], status=row[2], message=row[3] or "")
+            for row in rows
+        ]
+
+    async def stale_attributions(self, instance_id: int, before: int, limit: int) -> list[str]:
+        """Torrents whose announce list has not been fetched recently.
+
+        The poller works through these on the slow cadence, since each
+        needs a per-torrent call.
+        """
+        rows = await self.fetch_all(
+            """SELECT infohash FROM torrents
+               WHERE instance_id = ? AND trackers_at < ?
+               ORDER BY trackers_at ASC LIMIT ?""",
+            (instance_id, before, limit),
+        )
+        return [row[0] for row in rows]
+
+    # ── Risk ─────────────────────────────────────────────────────────────
+
+    async def apply_risk(self, updates: list[RiskUpdate]) -> int:
+        """Write computed risk states, touching only rows that changed."""
+        if not updates:
+            return 0
+        changed = 0
+        async with self.transaction() as conn:
+            for update in updates:
+                cursor = await conn.execute(
+                    """UPDATE torrents SET risk = ?, risk_reason = ?
+                       WHERE instance_id = ? AND infohash = ?
+                         AND (risk != ? OR risk_reason != ?)""",
+                    (
+                        update.risk,
+                        update.reason,
+                        update.ref.instance,
+                        update.ref.hash,
+                        update.risk,
+                        update.reason,
+                    ),
+                )
+                if cursor.rowcount > 0:
+                    changed += 1
+        if changed:
+            self.bump_revision()
+        return changed
+
+    async def policy_candidates(self) -> tuple[list[Torrent], dict[str, Policy]]:
+        """The torrents a risk pass needs to consider: everything attributed
+        to a tracker that declares an obligation."""
+        trackers = await self.list_trackers()
+        policies = {k.slug: k.policy for k in trackers if k.policy and k.policy.tracked}
+        if not policies:
+            return [], {}
+        slugs = list(policies)
+        rows = await self.fetch_all(
+            TORRENT_SELECT + f" WHERE k.slug IN ({placeholders(len(slugs))})", slugs
+        )
+        return [scan_torrent(row) for row in rows], policies

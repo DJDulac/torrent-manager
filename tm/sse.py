@@ -1,0 +1,276 @@
+"""Server-sent events: store changes pushed to browsers.
+
+The data flow is one-directional, so SSE beats WebSockets here: it is plain
+HTTP, reconnects on its own with ``Last-Event-ID``, and needs no framing
+library. Commands travel over ordinary POSTs, where their status codes are
+useful.
+
+Two things the hub does *not* do, both deliberate. It never queries the
+store — a change arrives carrying the full row, so each subscriber can
+evaluate its own filter without a database round trip per client per delta.
+And it never blocks on a slow client: a browser that cannot keep up is
+dropped and reconnects with ``Last-Event-ID``, which is cheaper for
+everyone than stalling the poller behind it.
+
+The Go build guarded all of this with a mutex. One asyncio event loop
+removes that need — nothing here runs concurrently with itself — so the
+locking is gone rather than translated. What remains is the queue depth,
+which is what actually bounds a slow consumer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import suppress
+from dataclasses import dataclass, field
+from typing import Any
+
+from tm import logging as tm_logging
+from tm import metrics
+from tm.models import Torrent, TorrentRef
+from tm.store import Filter
+
+__all__ = [
+    "EVENT_ACTION",
+    "EVENT_CONTENT",
+    "EVENT_INSTANCE",
+    "EVENT_RESYNC",
+    "EVENT_TORRENTS",
+    "EVENT_TRACKER",
+    "Change",
+    "Client",
+    "Hub",
+    "parse_last_event_id",
+]
+
+#: Event names, mirrored in the frontend's stream.js.
+EVENT_TORRENTS = "torrents"
+EVENT_INSTANCE = "instance"
+EVENT_TRACKER = "tracker"
+EVENT_ACTION = "action"
+EVENT_RESYNC = "resync"
+EVENT_CONTENT = "content"
+
+#: How many published deltas are retained for reconnects.
+DEFAULT_BACKLOG = 512
+#: Minimum gap between flushes to one client, so a burst on a busy instance
+#: cannot flood a slow browser.
+DEFAULT_COALESCE = 0.5
+#: Queue depth before a client is considered hopeless.
+CLIENT_QUEUE_SIZE = 64
+
+
+@dataclass(slots=True)
+class Change:
+    """One torrent update: the fields that actually moved, plus the full row
+    so each subscriber can evaluate its own filter locally."""
+
+    fields: dict[str, Any]
+    full: Torrent
+
+
+@dataclass(slots=True)
+class _BufferedDelta:
+    revision: int
+    changes: list[Change]
+    removed: list[TorrentRef]
+
+
+def frame(event: str, event_id: int, data: Any) -> str:
+    """Render one SSE frame."""
+    out = f"event: {event}\n"
+    if event_id:
+        out += f"id: {event_id}\n"
+    out += f"data: {json.dumps(data, separators=(',', ':'))}\n\n"
+    return out
+
+
+def parse_last_event_id(value: str) -> int:
+    try:
+        return int(value.strip())
+    except (ValueError, AttributeError):
+        return 0
+
+
+# eq=False keeps identity hashing. A dataclass generates __eq__, which sets
+# __hash__ to None, and the hub holds clients in a set — so without this the
+# very first subscriber raises "unhashable type" *after* the 200 has already
+# been sent, and the stream silently yields nothing.
+@dataclass(eq=False)
+class Client:
+    """One browser connection. Two are never equal: they are connections,
+    not values."""
+
+    hub: Hub
+    filter: Filter
+    queue: asyncio.Queue[str] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=CLIENT_QUEUE_SIZE)
+    )
+    pending: dict[tuple[int, str], dict[str, Any]] = field(default_factory=dict)
+    removed: set[tuple[int, str]] = field(default_factory=set)
+    revision: int = 0
+    closed: bool = False
+
+    def offer(self, delta: _BufferedDelta) -> None:
+        """Accumulate what this client cares about. Flushed on a timer."""
+        for change in delta.changes:
+            if not self.filter.matches(change.full):
+                continue
+            key = (change.full.instance, change.full.hash)
+            self.pending.setdefault(key, {}).update(change.fields)
+            self.removed.discard(key)
+        for ref in delta.removed:
+            key = (ref.instance, ref.hash)
+            self.removed.add(key)
+            self.pending.pop(key, None)
+        self.revision = max(self.revision, delta.revision)
+
+    def take(self) -> str | None:
+        """Drain the accumulator into one frame, or None if nothing changed."""
+        if not self.pending and not self.removed:
+            return None
+        payload: dict[str, Any] = {}
+        if self.pending:
+            payload["changed"] = list(self.pending.values())
+        if self.removed:
+            payload["removed"] = [
+                {"instance": instance, "hash": h} for instance, h in sorted(self.removed)
+            ]
+        self.pending.clear()
+        self.removed.clear()
+        return frame(EVENT_TORRENTS, self.revision, payload)
+
+    def send(self, text: str) -> None:
+        """Enqueue a frame, dropping the client if it cannot keep up."""
+        if self.closed:
+            return
+        try:
+            self.queue.put_nowait(text)
+        except asyncio.QueueFull:
+            metrics.sse_dropped.inc()
+            self.close()
+
+    def close(self) -> None:
+        self.closed = True
+        # Wake the reader so its generator can finish rather than hang on
+        # an empty queue forever.
+        with suppress(asyncio.QueueFull):
+            self.queue.put_nowait("")
+
+
+class Hub:
+    """Fans changes out to clients. It only forwards: it never queries the
+    store."""
+
+    def __init__(
+        self,
+        coalesce: float = DEFAULT_COALESCE,
+        backlog: int = DEFAULT_BACKLOG,
+        start_revision: int = 0,
+    ) -> None:
+        self._log = tm_logging.get("sse")
+        self._interval = coalesce if coalesce > 0 else DEFAULT_COALESCE
+        self._clients: set[Client] = set()
+        self._ring: deque[_BufferedDelta] = deque(
+            maxlen=backlog if backlog > 0 else DEFAULT_BACKLOG
+        )
+        # The store's revision when this process started. Anything below it
+        # was issued by a previous process, whose deltas are gone.
+        self._start_revision = start_revision
+
+    @property
+    def client_count(self) -> int:
+        return len(self._clients)
+
+    # ── Publishing ───────────────────────────────────────────────────────
+
+    def publish_delta(
+        self, revision: int, changes: list[Change], removed: list[TorrentRef]
+    ) -> None:
+        """Fan a torrent change set out to every matching client."""
+        if not changes and not removed:
+            return
+        delta = _BufferedDelta(revision=revision, changes=changes, removed=removed)
+        self._ring.append(delta)
+        metrics.sse_events.labels(event=EVENT_TORRENTS).inc()
+        for client in list(self._clients):
+            client.offer(delta)
+
+    def publish(self, event: str, revision: int, data: Any) -> None:
+        """Send a non-torrent event to every client, unfiltered.
+
+        Instance status, tracker changes and scan progress are not
+        per-torrent, so no filter applies and they go out immediately
+        rather than waiting for the coalescing tick.
+        """
+        text = frame(event, revision, data)
+        metrics.sse_events.labels(event=event).inc()
+        for client in list(self._clients):
+            client.send(text)
+
+    # ── Subscribing ──────────────────────────────────────────────────────
+
+    async def stream(self, f: Filter, last_id: int = 0) -> AsyncIterator[str]:
+        """Yield SSE frames for one connection.
+
+        A ``Last-Event-ID`` that cannot be caught up on yields a resync
+        event rather than a silently incomplete stream: the client refetches
+        and is correct, instead of quietly showing stale rows forever.
+        """
+        client = Client(hub=self, filter=f)
+        self._clients.add(client)
+        metrics.sse_clients.set(len(self._clients))
+        try:
+            # An immediate comment frame so proxies flush headers and the
+            # browser fires onopen rather than waiting for the first change.
+            yield ": connected\n\n"
+
+            if last_id > 0:
+                if not self._replayable(last_id):
+                    yield frame(EVENT_RESYNC, 0, {"reason": "revision_gap"})
+                else:
+                    for delta in self._ring:
+                        if delta.revision > last_id:
+                            client.offer(delta)
+                    caught_up = client.take()
+                    if caught_up:
+                        yield caught_up
+
+            while not client.closed:
+                try:
+                    text = await asyncio.wait_for(client.queue.get(), timeout=self._interval)
+                    if text:
+                        yield text
+                except TimeoutError:
+                    pass
+                pending = client.take()
+                if pending:
+                    yield pending
+        finally:
+            client.closed = True
+            self._clients.discard(client)
+            metrics.sse_clients.set(len(self._clients))
+
+    def _replayable(self, last_id: int) -> bool:
+        """Whether the ring still holds everything after *last_id*.
+
+        An id below this process's start revision came from a previous
+        process, whose buffered deltas died with it. Treating that as
+        replayable is how a browser left open across a restart ends up
+        showing stale rows forever — the revision counter is seeded from the
+        wall clock precisely so this case is detectable.
+        """
+        if last_id < self._start_revision:
+            return False
+        if not self._ring:
+            return True
+        return self._ring[0].revision <= last_id + 1
+
+    def close(self) -> None:
+        for client in list(self._clients):
+            client.close()
+        self._clients.clear()
+        metrics.sse_clients.set(0)

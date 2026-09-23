@@ -12,7 +12,7 @@ values, not just nulls, and a field that used to vanish must still vanish.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 from pydantic.json_schema import JsonDict
@@ -47,20 +47,37 @@ CONTENT_UNSUPPORTED: ContentStatus = "unsupported"
 # ── Serialisation ────────────────────────────────────────────────────────
 
 
-def _is_empty(value: Any) -> bool:
+def _is_empty(value: Any, *, nullable: bool) -> bool:
     """Whether Go's ``omitempty`` would have dropped this value.
 
-    Go omits the zero value of the type: nil, false, 0, "" and empty
-    slices and maps. It does *not* omit an empty struct, which is why this
-    deliberately does not recurse into models.
+    The distinction that matters is *pointer versus value*. Go omits the
+    zero value of a plain type — false, 0, "", an empty slice — but for a
+    pointer it omits only nil, so ``*float64`` pointing at 0 still
+    serialises as ``0``.
+
+    That is load-bearing for Policy: ``min_ratio: 0`` means "zero is
+    enough" and an absent key means "not tracked". Collapsing the two turns
+    a declared obligation into no obligation at all, silently.
+
+    Optional fields here are exactly the ones Go declared as pointers, so
+    nullability is the signal — no per-field annotation needed.
     """
-    if value is None or value is False:
+    if value is None:
+        return True
+    if nullable:
+        return False
+    if value is False:
         return True
     if isinstance(value, str | list | dict | tuple | set | bytes):
         return len(value) == 0
     if isinstance(value, int | float):
         return value == 0
     return False
+
+
+def _nullable(field: Any) -> bool:
+    """Whether a field accepts None — i.e. whether Go declared it a pointer."""
+    return type(None) in get_args(field.annotation)
 
 
 _OMIT: JsonDict = {"omitempty": True}
@@ -91,13 +108,12 @@ class APIModel(BaseModel):
     @model_serializer(mode="wrap")
     def _omitempty(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = handler(self)
-        fields = type(self).model_fields
-        for name, field in fields.items():
+        for name, field in type(self).model_fields.items():
             extra = field.json_schema_extra
             if not isinstance(extra, dict) or not extra.get("omitempty"):
                 continue
             key = field.alias or name
-            if key in data and _is_empty(data[key]):
+            if key in data and _is_empty(data[key], nullable=_nullable(field)):
                 del data[key]
         return data
 

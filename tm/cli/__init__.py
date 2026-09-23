@@ -114,8 +114,18 @@ def version() -> None:
     typer.echo(_version_string())
 
 
+def _register_subcommands() -> None:
+    """Import the subcommand modules for their registration side effects.
+
+    Done at call time rather than at module import, because each of them
+    imports this module back for `app` and the decorators.
+    """
+    from tm.cli import migrate, serve, user  # noqa: F401
+
+
 def main() -> None:
     """Console-script entry point."""
+    _register_subcommands()
     app()
 
 

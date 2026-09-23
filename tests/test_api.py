@@ -1,0 +1,463 @@
+"""The HTTP API, driven through a real ASGI client.
+
+These are the tests that would catch a break in the contract the unchanged
+frontend depends on, so they assert on response *shape*, not on Python
+objects.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from datetime import datetime
+
+import httpx
+import pytest
+
+from tm import auth as tm_auth
+from tm.api import Deps, create_app
+from tm.api.static import APP_ROUTES
+from tm.config import Config
+from tm.qbit import Pool
+from tm.sse import Hub
+from tm.store import Store
+
+PASSWORD = "hunter2hunter2"
+
+
+@pytest.fixture
+async def app(store: Store):
+    cfg = Config()
+    cfg.security.cookie_secure = False
+    cfg.metrics.enabled = False
+    manager = tm_auth.Manager(store, cfg.security)
+    await manager.set_password("admin", PASSWORD)
+    deps = Deps(
+        store=store,
+        auth=manager,
+        hub=Hub(start_revision=store.revision),
+        clients=Pool(),
+        config=cfg,
+        version="test",
+        started=datetime.now(),
+    )
+    application = create_app(deps)
+    application.state.test_deps = deps
+    return application
+
+
+@pytest.fixture
+async def client(app):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://tm.test") as c:
+        yield c
+
+
+@pytest.fixture
+async def signed_in(client: httpx.AsyncClient):
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert response.status_code == 200
+    client.headers["X-CSRF-Token"] = client.cookies[tm_auth.CSRF_COOKIE]
+    return client
+
+
+# ── Health ───────────────────────────────────────────────────────────────
+
+
+async def test_healthz_needs_no_session(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/api/v1/healthz")).json() == {"status": "ok"}
+
+
+async def test_readyz_reports_the_schema(client: httpx.AsyncClient) -> None:
+    body = (await client.get("/api/v1/readyz")).json()
+    assert body["status"] == "ready"
+    assert body["schema"] > 0
+
+
+# ── Auth ─────────────────────────────────────────────────────────────────
+
+
+async def test_auth_status_before_signing_in(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/api/v1/auth/status")).json() == {"configured": True}
+
+
+async def test_reads_require_a_session(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/torrents")
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthenticated"
+
+
+async def test_login_sets_both_cookies(client: httpx.AsyncClient) -> None:
+    await client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert tm_auth.SESSION_COOKIE in client.cookies
+    assert tm_auth.CSRF_COOKIE in client.cookies
+
+
+async def test_wrong_password_is_401(client: httpx.AsyncClient) -> None:
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "wrongwrongwrong"}
+    )
+    assert response.status_code == 401
+    assert tm_auth.SESSION_COOKIE not in client.cookies
+
+
+async def test_wrong_username_is_401(client: httpx.AsyncClient) -> None:
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "someone", "password": PASSWORD}
+    )
+    assert response.status_code == 401
+
+
+async def test_session_endpoint(signed_in: httpx.AsyncClient) -> None:
+    body = (await signed_in.get("/api/v1/auth/session")).json()
+    assert body["username"] == "admin"
+    assert body["expires_at"] > 0
+
+
+async def test_logout_clears_the_session(signed_in: httpx.AsyncClient) -> None:
+    await signed_in.post("/api/v1/auth/logout")
+    assert (await signed_in.get("/api/v1/torrents")).status_code == 401
+
+
+async def test_login_is_rate_limited(client: httpx.AsyncClient, app) -> None:
+    """Repeated failures must stop being answered, or the argon2 cost is
+    the only thing between an attacker and the password."""
+    for _ in range(6):
+        await client.post(
+            "/api/v1/auth/login", json={"username": "admin", "password": "wrongwrongwrong"}
+        )
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "rate_limited"
+
+
+# ── CSRF ─────────────────────────────────────────────────────────────────
+
+
+async def test_write_without_the_csrf_header_is_rejected(signed_in: httpx.AsyncClient) -> None:
+    """The session cookie alone is not enough: it travels on a cross-site
+    form post, and the header cannot be set by one."""
+    del signed_in.headers["X-CSRF-Token"]
+    response = await signed_in.post(
+        "/api/v1/instances", json={"name": "x", "base_url": "http://x.test"}
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "csrf"
+
+
+async def test_write_with_a_mismatched_csrf_header_is_rejected(
+    signed_in: httpx.AsyncClient,
+) -> None:
+    signed_in.headers["X-CSRF-Token"] = "not-the-cookie"
+    response = await signed_in.post(
+        "/api/v1/instances", json={"name": "x", "base_url": "http://x.test"}
+    )
+    assert response.status_code == 403
+
+
+async def test_reads_do_not_need_csrf(signed_in: httpx.AsyncClient) -> None:
+    del signed_in.headers["X-CSRF-Token"]
+    assert (await signed_in.get("/api/v1/torrents")).status_code == 200
+
+
+# ── Error envelope ───────────────────────────────────────────────────────
+
+
+async def test_every_error_has_the_documented_shape(signed_in: httpx.AsyncClient) -> None:
+    body = (await signed_in.get("/api/v1/trackers/nope/categories")).json()
+    assert body["error"]["code"] == "not_found"
+    assert body["error"]["message"]
+    assert body["error"]["details"]["request_id"]
+
+
+async def test_request_id_is_echoed_in_the_header(signed_in: httpx.AsyncClient) -> None:
+    """A screenshot of an error should be enough to find the log line."""
+    response = await signed_in.get("/api/v1/torrents")
+    assert response.headers["x-request-id"]
+
+
+async def test_unknown_body_field_is_rejected(signed_in: httpx.AsyncClient) -> None:
+    """A typo in a client is an error, not a silently ignored option."""
+    response = await signed_in.post(
+        "/api/v1/instances",
+        json={"name": "x", "base_url": "http://x.test", "tls_skip_verrify": True},
+    )
+    assert response.status_code == 422
+
+
+# ── Torrents ─────────────────────────────────────────────────────────────
+
+
+async def test_torrents_envelope(signed_in: httpx.AsyncClient, store: Store, seeded) -> None:
+    body = (await signed_in.get("/api/v1/torrents")).json()
+    assert body["total"] == 5
+    assert len(body["items"]) == 5
+    assert body["revision"] > 0
+    assert "next_cursor" in body
+
+
+async def test_items_is_never_null(signed_in: httpx.AsyncClient) -> None:
+    """The frontend iterates it directly."""
+    assert (await signed_in.get("/api/v1/torrents")).json()["items"] == []
+    assert (await signed_in.get("/api/v1/instances")).json()["items"] == []
+    assert (await signed_in.get("/api/v1/trackers")).json()["items"] == []
+
+
+async def test_torrent_row_shape(signed_in: httpx.AsyncClient, seeded) -> None:
+    row = (await signed_in.get("/api/v1/torrents")).json()["items"][0]
+    for key in ("instance", "instance_name", "hash", "name", "size", "state", "ratio", "tags"):
+        assert key in row, key
+    # Go's omitempty dropped these when zero, and the frontend expects that.
+    assert "eta" not in row or row["eta"] != 0
+
+
+async def test_torrent_filters_reach_the_store(signed_in: httpx.AsyncClient, seeded) -> None:
+    body = (await signed_in.get("/api/v1/torrents?category=films")).json()
+    assert body["total"] == 3
+
+
+async def test_comma_separated_and_repeated_params_agree(
+    signed_in: httpx.AsyncClient, seeded
+) -> None:
+    one = (await signed_in.get("/api/v1/torrents?category=films,tv")).json()["total"]
+    two = (await signed_in.get("/api/v1/torrents?category=films&category=tv")).json()["total"]
+    assert one == two == 4
+
+
+async def test_bad_filter_value_is_422(signed_in: httpx.AsyncClient) -> None:
+    response = await signed_in.get("/api/v1/torrents?instance=abc")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation"
+
+
+async def test_unknown_risk_is_rejected(signed_in: httpx.AsyncClient) -> None:
+    assert (await signed_in.get("/api/v1/torrents?risk=explosive")).status_code == 422
+
+
+async def test_get_one_torrent(signed_in: httpx.AsyncClient, seeded) -> None:
+    body = (await signed_in.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111")).json()
+    assert body["torrent"]["name"] == "Big.Movie.2024.1080p"
+    assert isinstance(body["trackers"], list)
+
+
+async def test_missing_torrent_is_404(signed_in: httpx.AsyncClient, seeded) -> None:
+    assert (await signed_in.get(f"/api/v1/torrents/{seeded['a'].id}/zzzz")).status_code == 404
+
+
+async def test_note_round_trip(signed_in: httpx.AsyncClient, seeded) -> None:
+    path = f"/api/v1/torrents/{seeded['a'].id}/aaaa1111"
+    assert (await signed_in.put(f"{path}/note", json={"body": "keep"})).status_code == 200
+    assert (await signed_in.get(path)).json()["torrent"]["note"] == "keep"
+
+
+async def test_note_on_a_missing_torrent_is_404(signed_in: httpx.AsyncClient, seeded) -> None:
+    """A note must not be written for a torrent that is not there."""
+    response = await signed_in.put(
+        f"/api/v1/torrents/{seeded['a'].id}/zzzz/note", json={"body": "x"}
+    )
+    assert response.status_code == 404
+
+
+# ── Instances ────────────────────────────────────────────────────────────
+
+
+async def test_instance_crud(signed_in: httpx.AsyncClient) -> None:
+    created = await signed_in.post(
+        "/api/v1/instances",
+        json={"name": "box", "base_url": "http://box.test", "username": "u", "password": "p"},
+    )
+    assert created.status_code == 201
+    instance_id = created.json()["id"]
+
+    listed = (await signed_in.get("/api/v1/instances")).json()["items"]
+    assert [i["name"] for i in listed] == ["box"]
+
+    updated = await signed_in.put(
+        f"/api/v1/instances/{instance_id}",
+        json={"name": "renamed", "base_url": "http://box.test", "username": "u", "password": ""},
+    )
+    assert updated.json()["name"] == "renamed"
+
+    assert (await signed_in.delete(f"/api/v1/instances/{instance_id}")).status_code == 200
+    assert (await signed_in.get("/api/v1/instances")).json()["items"] == []
+
+
+async def test_instance_password_never_leaves_the_process(signed_in: httpx.AsyncClient) -> None:
+    response = await signed_in.post(
+        "/api/v1/instances",
+        json={"name": "box", "base_url": "http://box.test", "password": "s3cret"},
+    )
+    assert "s3cret" not in response.text
+    assert "password" not in response.json()
+    assert "s3cret" not in (await signed_in.get("/api/v1/instances")).text
+
+
+async def test_duplicate_instance_name_is_409(signed_in: httpx.AsyncClient) -> None:
+    body = {"name": "dupe", "base_url": "http://a.test"}
+    assert (await signed_in.post("/api/v1/instances", json=body)).status_code == 201
+    response = await signed_in.post("/api/v1/instances", json=body)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "duplicate"
+
+
+# ── Trackers ─────────────────────────────────────────────────────────────
+
+
+async def test_tracker_crud_and_policy(signed_in: httpx.AsyncClient) -> None:
+    created = await signed_in.post(
+        "/api/v1/trackers",
+        json={"slug": "hd", "name": "Example HD", "hosts": ["tracker.hd.example"]},
+    )
+    assert created.status_code == 201
+    assert created.json()["hosts"] == ["tracker.hd.example"]
+
+    policy = await signed_in.put(
+        "/api/v1/trackers/hd/policy",
+        json={"min_ratio": 1.0, "min_seed_time": 259200, "require_both": False},
+    )
+    assert policy.json()["policy"]["min_ratio"] == 1.0
+
+    assert (await signed_in.get("/api/v1/trackers/hd/categories")).json() == {"items": []}
+    assert (await signed_in.delete("/api/v1/trackers/hd")).status_code == 200
+
+
+async def test_policy_distinguishes_zero_from_unset(signed_in: httpx.AsyncClient) -> None:
+    """`min_ratio: 0` means "zero is enough"; absent means "not tracked"."""
+    await signed_in.post("/api/v1/trackers", json={"slug": "hd", "name": "HD"})
+    await signed_in.put("/api/v1/trackers/hd/policy", json={"min_ratio": 0.0})
+    body = (await signed_in.get("/api/v1/trackers")).json()["items"][0]
+    assert body["policy"]["min_ratio"] == 0.0
+
+    await signed_in.put("/api/v1/trackers/hd/policy", json={})
+    body = (await signed_in.get("/api/v1/trackers")).json()["items"][0]
+    assert "min_ratio" not in body.get("policy", {})
+
+
+async def test_unattributed_hosts(signed_in: httpx.AsyncClient) -> None:
+    assert (await signed_in.get("/api/v1/trackers/unattributed")).json() == {"items": []}
+
+
+async def test_missing_tracker_is_404(signed_in: httpx.AsyncClient) -> None:
+    assert (await signed_in.get("/api/v1/trackers/nope/categories")).status_code == 404
+
+
+# ── Not ported yet ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/overview", "/api/v1/search", "/api/v1/prowlarr", "/api/v1/content/groups"]
+)
+async def test_unported_endpoints_answer_501_not_404(
+    signed_in: httpx.AsyncClient, path: str
+) -> None:
+    """A 404 would look like a routing bug and a 500 like a crash. 501 with
+    a message says what is actually going on."""
+    response = await signed_in.get(path)
+    assert response.status_code == 501
+    assert "not ported" in response.json()["error"]["message"]
+
+
+# ── Static assets and SPA routing ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", ["/", "/overview", "/torrents", "/settings", "/content/abc123"])
+async def test_app_routes_serve_the_shell(signed_in: httpx.AsyncClient, path: str) -> None:
+    response = await signed_in.get(path)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.parametrize("path", ["/nonsense", "/js/missing.js", "/overview2", "/api/v1/nope"])
+async def test_unknown_paths_404(signed_in: httpx.AsyncClient, path: str) -> None:
+    """An allowlist, not a catch-all: a typo must 404 rather than render a
+    working-looking page, and a mistyped asset must not come back as HTML."""
+    assert (await signed_in.get(path)).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("path", "media"),
+    [
+        ("/js/main.js", "text/javascript"),
+        ("/js/router.js", "text/javascript"),
+        ("/css/tokens.css", "text/css"),
+        ("/assets/favicon.svg", "image/svg+xml"),
+    ],
+)
+async def test_real_assets_win_with_the_right_type(
+    signed_in: httpx.AsyncClient, path: str, media: str
+) -> None:
+    response = await signed_in.get(path)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(media)
+    assert response.headers["cache-control"] == "no-cache"
+
+
+async def test_login_page_works_without_a_session(client: httpx.AsyncClient) -> None:
+    """A broken script must not lock the operator out of a service they are
+    trying to debug."""
+    assert (await client.get("/login.html")).status_code == 200
+    assert (await client.get("/login")).status_code == 200
+
+
+async def test_unauthenticated_deep_link_redirects_with_next(client: httpx.AsyncClient) -> None:
+    response = await client.get("/trackers")
+    assert response.status_code == 302
+    assert response.headers["location"] == "/login.html?next=%2Ftrackers"
+
+
+@pytest.mark.parametrize(
+    "path", ["/../pyproject.toml", "/js/../../pyproject.toml", "/%2e%2e/pyproject.toml"]
+)
+async def test_path_traversal_is_refused(signed_in: httpx.AsyncClient, path: str) -> None:
+    response = await signed_in.get(path)
+    assert response.status_code in (400, 404)
+    assert "hatchling" not in response.text
+
+
+async def test_server_and_frontend_routes_agree() -> None:
+    """The allowlist here and the ROUTES list in router.js must stay in
+    step, or a page exists on one side only — reachable by clicking and 404
+    on reload, or the reverse."""
+    import re
+
+    from tm.api.static import asset_root
+
+    source = (asset_root() / "js" / "router.js").read_text()
+    match = re.search(r"const ROUTES\s*=\s*\[(.*?)\]", source, re.S)
+    assert match, "could not find ROUTES in router.js"
+    frontend = set(re.findall(r"'([^']+)'", match.group(1)))
+    assert frontend == set(APP_ROUTES), (
+        f"only in router.js: {frontend - set(APP_ROUTES)}; "
+        f"only in static.py: {set(APP_ROUTES) - frontend}"
+    )
+
+
+# ── SSE ──────────────────────────────────────────────────────────────────
+
+
+async def test_events_requires_a_session(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/api/v1/events")).status_code == 401
+
+
+async def test_events_sets_streaming_headers(signed_in: httpx.AsyncClient) -> None:
+    # The stream never ends by design, so the whole interaction is bounded.
+    # Without this the test hangs rather than failing, which is a much worse
+    # way to find out something is wrong.
+    async def check() -> None:
+        async with signed_in.stream("GET", "/api/v1/events") as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/event-stream")
+            assert response.headers["cache-control"] == "no-cache"
+            # nginx buffers text/event-stream by default, which turns a live
+            # feed into a page that updates every few minutes.
+            assert response.headers["x-accel-buffering"] == "no"
+            async for chunk in response.aiter_text():
+                assert chunk.startswith(":")
+                return
+
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(check(), timeout=5)

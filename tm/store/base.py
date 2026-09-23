@@ -63,6 +63,18 @@ def now() -> int:
     return int(time.time())
 
 
+def placeholders(count: int) -> str:
+    """Render *count* SQL placeholders, e.g. ``?,?,?``.
+
+    Every variable-length IN clause goes through here rather than being
+    built by string concatenation at the call site, which is what keeps the
+    query surface injection-free.
+    """
+    if count < 1:
+        raise StoreError("placeholders: need at least one")
+    return ",".join("?" * count)
+
+
 def split_tags(value: str) -> list[str]:
     """Turn qBittorrent's comma-separated tag string into a list."""
     if not value.strip():
@@ -107,7 +119,7 @@ class SchemaStatus:
 # ── The store ────────────────────────────────────────────────────────────
 
 
-class Store:
+class StoreBase:
     """The database handle, its connection pool, and the monotonic revision
     counter that SSE clients use to detect a missed window."""
 
@@ -145,7 +157,7 @@ class Store:
         pool_size: int = 8,
         box: Box | None = None,
         migrate: bool = True,
-    ) -> Store:
+    ) -> Any:
         """Open (creating if needed) the database and apply pending migrations.
 
         Pass ``migrate=False`` for ``tm migrate --status`` and read-only
@@ -208,7 +220,7 @@ class Store:
             await last.close()
         self._all.clear()
 
-    async def __aenter__(self) -> Store:
+    async def __aenter__(self) -> Any:
         return self
 
     async def __aexit__(self, *exc: object) -> None:

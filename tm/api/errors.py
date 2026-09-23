@@ -1,0 +1,100 @@
+"""The error envelope, and the mapping from domain errors onto it.
+
+Every failure leaves the API in the same shape::
+
+    {"error": {"code": "...", "message": "...", "details": {...}}}
+
+The code is stable and machine-readable; the message is for a human. The
+request id is always in the details, so a screenshot of an error is enough
+to find the log line.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from tm import auth
+from tm.qbit import BannedError, UnauthorisedError
+from tm.store import DuplicateError, NotFoundError, StoreError
+
+__all__ = ["NotImplementedYetError", "ValidationError", "error_response", "install_handlers"]
+
+
+class ValidationError(Exception):
+    """A request the caller could fix."""
+
+
+class NotImplementedYetError(Exception):
+    """A route whose backing module is not ported yet.
+
+    This exists so a half-finished rewrite answers honestly instead of
+    404ing, which would look like a routing bug, or 500ing, which would
+    look like a crash.
+    """
+
+
+def error_response(
+    status: int, code: str, message: str, request: Request, details: dict[str, Any] | None = None
+) -> JSONResponse:
+    body = dict(details or {})
+    request_id = getattr(request.state, "request_id", "")
+    if request_id:
+        body["request_id"] = request_id
+    return JSONResponse(
+        status_code=status,
+        content={"error": {"code": code, "message": message, "details": body}},
+    )
+
+
+#: Domain error → (status, code). Ordered most specific first; the lookup
+#: walks the exception's MRO, so a subclass inherits its parent's mapping.
+_MAPPING: list[tuple[type[Exception], int, str]] = [
+    (NotFoundError, 404, "not_found"),
+    (DuplicateError, 409, "duplicate"),
+    (ValidationError, 422, "validation"),
+    (auth.WeakPasswordError, 422, "validation"),
+    (auth.RateLimitedError, 429, "rate_limited"),
+    (auth.CSRFError, 403, "csrf"),
+    (auth.NoSessionError, 401, "unauthenticated"),
+    (auth.BadPasswordError, 401, "unauthenticated"),
+    (auth.NoUserError, 401, "unauthenticated"),
+    (UnauthorisedError, 502, "instance_unauthorised"),
+    (BannedError, 502, "instance_unauthorised"),
+    (NotImplementedYetError, 501, "not_implemented"),
+    (StoreError, 500, "internal"),
+]
+
+
+def install_handlers(app: Any) -> None:
+    """Register one handler per mapped error, plus a catch-all."""
+    from tm import logging as tm_logging
+
+    log = tm_logging.get("api")
+
+    def make(status: int, code: str):
+        async def handler(request: Request, exc: Exception) -> JSONResponse:
+            if status >= 500:
+                log.error(
+                    "request failed",
+                    error=str(exc),
+                    request_id=getattr(request.state, "request_id", ""),
+                )
+            return error_response(status, code, str(exc), request)
+
+        return handler
+
+    for exc_type, status, code in _MAPPING:
+        app.add_exception_handler(exc_type, make(status, code))
+
+    async def catch_all(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", "")
+        log.error("unhandled error", error=str(exc), request_id=request_id)
+        # The message deliberately says nothing about the failure: an
+        # unexpected error is exactly the case where the detail is most
+        # likely to leak a path, a query or a credential.
+        return error_response(500, "internal", f"internal error (request {request_id})", request)
+
+    app.add_exception_handler(Exception, catch_all)
