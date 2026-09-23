@@ -1,6 +1,15 @@
-# Build artifacts
-/tm
+# Build artifacts and the virtualenv
+/.venv/
+/build/
 /dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+
+# Tool caches
+/.pytest_cache/
+/.ruff_cache/
+/.mypy_cache/
 
 # Runtime state: the database, its WAL sidecars, and the generated
 # encryption key. Losing the key means re-entering credentials, so it is

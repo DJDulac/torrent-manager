@@ -1,56 +1,53 @@
-# Every target here is a thin wrapper over a plain `go` command. The
-# Makefile is a convenience, never a requirement: the project builds and
-# tests with the Go toolchain alone.
+# Every target here is a thin wrapper over a plain `python` command. The
+# Makefile is a convenience, never a requirement: the project installs and
+# tests with a Python toolchain alone.
 
-BINARY  ?= tm
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo none)
-DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+VENV   ?= .venv
+PY     := $(VENV)/bin/python
+PIP    := $(VENV)/bin/pip
+STAMP  := $(VENV)/.install-stamp
 
-LDFLAGS := -s -w \
-	-X main.version=$(VERSION) \
-	-X main.commit=$(COMMIT) \
-	-X main.date=$(DATE)
-
-.PHONY: help build run test race vet fmt check jscheck clean dist
+.PHONY: help venv install run test lint fmt typecheck jscheck check clean
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
 
-build: ## Build the binary
-	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/tm
+$(PY):
+	python3 -m venv $(VENV)
 
-run: ## Run the server locally
-	go run ./cmd/tm serve
+# Re-installs whenever the dependency declaration changes, so a pull that
+# adds a package does not leave a stale environment behind.
+$(STAMP): $(PY) pyproject.toml
+	$(PIP) install --quiet --upgrade pip
+	$(PIP) install --quiet --editable '.[dev]'
+	@touch $(STAMP)
 
-test: ## Run the tests
-	go test ./...
+venv: $(STAMP) ## Create the virtualenv and install dependencies
 
-race: ## Run the tests under the race detector
-	go test -race -count=1 ./...
+install: $(STAMP) ## Alias for venv
 
-vet: ## Run go vet
-	go vet ./...
+run: $(STAMP) ## Run the server locally
+	$(VENV)/bin/tm serve
 
-fmt: ## Format everything
-	gofmt -l -w .
+test: $(STAMP) ## Run the tests
+	$(VENV)/bin/pytest -q
 
-jscheck: ## Parse the frontend module graph (needs no JS toolchain)
-	cd tools/jscheck && go run . ../../web/js/main.js
+lint: $(STAMP) ## Lint
+	$(VENV)/bin/ruff check tm tests
 
-check: fmt vet race jscheck ## Everything CI would run
+fmt: $(STAMP) ## Format everything
+	$(VENV)/bin/ruff format tm tests
+	$(VENV)/bin/ruff check --fix tm tests
+
+typecheck: $(STAMP) ## Type-check
+	$(VENV)/bin/mypy
+
+jscheck: $(STAMP) ## Parse the frontend module graph (needs no JS toolchain)
+	$(PY) -m tools.jscheck tm/web/js/main.js
+
+check: lint typecheck test jscheck ## Everything CI would run
 
 clean: ## Remove build artifacts
-	rm -f $(BINARY)
-	rm -rf dist
-
-dist: ## Cross-compile release binaries
-	@mkdir -p dist
-	@for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do \
-		os=$${target%/*}; arch=$${target#*/}; \
-		ext=""; [ "$$os" = "windows" ] && ext=".exe"; \
-		echo "building dist/$(BINARY)-$$os-$$arch$$ext"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
-			go build -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-$$os-$$arch$$ext ./cmd/tm || exit 1; \
-	done
+	rm -rf $(VENV) build dist *.egg-info .pytest_cache .ruff_cache .mypy_cache
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "torrent-manager"
+version = "0.1.0"
+description = "One view and one control plane over torrents spread across several qBittorrent instances and trackers"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+# Pinned to major versions rather than exact ones: this is an application,
+# but it is installed from source by its single operator, and a floor plus
+# a major ceiling is what keeps `pip install .` reproducible enough without
+# a lockfile to maintain by hand.
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "httpx>=0.27,<1",
+    "typer>=0.12,<1",
+    "structlog>=24.1",
+    "aiosqlite>=0.20",
+    "prometheus-client>=0.20",
+    "pyyaml>=6.0",
+    "sse-starlette>=2.1",
+    "pynacl>=1.5",
+    "argon2-cffi>=23.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "anyio>=4.4",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    # The frontend syntax/import-graph check. Replaces the Go+esbuild
+    # tools/jscheck and, like it, needs no Node.js.
+    "tree-sitter>=0.22",
+    "tree-sitter-javascript>=0.21",
+    "types-PyYAML",
+]
+
+[project.scripts]
+tm = "tm.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tm"]
+
+# The frontend and the schema ship inside the package, the way go:embed put
+# them inside the binary: `tm serve` must work from an installed wheel with
+# no repository checkout next to it.
+[tool.hatch.build.targets.wheel.force-include]
+"tm/web" = "tm/web"
+"tm/migrations" = "tm/migrations"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "ASYNC"]
+ignore = [
+    "E501",   # line length is the formatter's job
+    "B008",   # FastAPI's Depends() in defaults is the documented idiom
+    "RUF001", # the docs and comments use typographic dashes deliberately
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tm"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["tm"]
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["nacl.*", "tree_sitter_javascript.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+filterwarnings = ["error", "ignore::DeprecationWarning"]
