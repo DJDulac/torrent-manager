@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -16,7 +17,7 @@ from starlette.routing import Route
 
 from tm import logging as tm_logging
 from tm import metrics
-from tm.api import routes
+from tm.api import features, routes
 from tm.api.deps import Deps
 from tm.api.errors import install_handlers
 from tm.api.static import static_handler
@@ -71,19 +72,42 @@ def _route_of(request: Request) -> str:
     return str(path) if path else "other"
 
 
-def create_app(deps: Deps, *, own_resources: bool = False) -> FastAPI:
+def create_app(
+    deps: Deps,
+    *,
+    own_resources: bool = False,
+    workers: Sequence[tuple[str, Callable[[], Coroutine[Any, Any, None]]]] = (),
+) -> FastAPI:
     """Build the application around an already-wired set of dependencies.
 
     With ``own_resources``, the application closes the store, the client
     pool and the hub on shutdown. `tm serve` sets it; tests do not, because
     their fixtures own those objects.
+
+    ``workers`` are background loops started with the app and cancelled
+    with it. They live in the lifespan rather than beside `serve()` for the
+    same reason the teardown does: a SIGTERM cancels the task running the
+    server, and anything hanging off that task never gets to finish.
     """
+    log = tm_logging.get("serve")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
-        if own_resources:
-            await deps.aclose()
+        tasks: list[asyncio.Task[None]] = [
+            asyncio.create_task(fn(), name=name) for name, fn in workers
+        ]
+        for name, _fn in workers:
+            log.info("worker started", worker=name)
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+            if own_resources:
+                await deps.aclose()
 
     app = FastAPI(
         title="Torrent Manager",
@@ -100,6 +124,8 @@ def create_app(deps: Deps, *, own_resources: bool = False) -> FastAPI:
     app.include_router(routes.public)
     app.include_router(routes.read)
     app.include_router(routes.write)
+    app.include_router(features.read)
+    app.include_router(features.write)
 
     if deps.config.metrics.enabled and not deps.config.metrics.listen:
 

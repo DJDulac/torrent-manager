@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 
@@ -297,6 +297,16 @@ class StoreBase:
         """
         self._revision += 1
         return self._revision
+
+    if TYPE_CHECKING:
+        # Declared here so one mixin can call another's method without the
+        # type checker losing sight of the composed class. Every
+        # implementation lives in its own mixin; none of these bodies exist
+        # at runtime.
+        async def prune_orphan_content(self) -> int: ...
+        async def prune_orphan_drafts(self) -> int: ...
+        async def list_instances(self) -> list[Any]: ...
+        async def _attach_cross_seed(self, items: list[Any]) -> None: ...
 
     # ── Migrations ───────────────────────────────────────────────────────
 

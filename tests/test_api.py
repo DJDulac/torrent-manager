@@ -15,12 +15,16 @@ import httpx
 import pytest
 
 from tm import auth as tm_auth
+from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.api.static import APP_ROUTES
 from tm.config import Config
+from tm.content import Scanner
+from tm.indexer import Service as IndexerService
 from tm.qbit import Pool
 from tm.sse import Hub
 from tm.store import Store
+from tm.upload import Service as UploadService
 
 PASSWORD = "hunter2hunter2"
 
@@ -32,14 +36,23 @@ async def app(store: Store):
     cfg.metrics.enabled = False
     manager = tm_auth.Manager(store, cfg.security)
     await manager.set_password("admin", PASSWORD)
+    hub = Hub(start_revision=store.revision)
+    clients = Pool()
+    # Wired the way `tm serve` wires them, so a route that depends on a
+    # service is exercised through the service rather than through the
+    # "not available" guard.
     deps = Deps(
         store=store,
         auth=manager,
-        hub=Hub(start_revision=store.revision),
-        clients=Pool(),
+        hub=hub,
+        clients=clients,
         config=cfg,
         version="test",
         started=datetime.now(),
+        actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
+        indexer=IndexerService(store),
+        content=Scanner(store, hub, clients, cfg.content, 5.0),
+        upload=UploadService(store, clients, 5.0, "test"),
     )
     application = create_app(deps)
     application.state.test_deps = deps
@@ -345,20 +358,28 @@ async def test_missing_tracker_is_404(signed_in: httpx.AsyncClient) -> None:
     assert (await signed_in.get("/api/v1/trackers/nope/categories")).status_code == 404
 
 
-# ── Not ported yet ───────────────────────────────────────────────────────
+# ── Prowlarr-dependent routes ────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "path", ["/api/v1/overview", "/api/v1/search", "/api/v1/prowlarr", "/api/v1/content/groups"]
-)
-async def test_unported_endpoints_answer_501_not_404(
-    signed_in: httpx.AsyncClient, path: str
+async def test_prowlarr_unconfigured_is_a_state_not_an_error(
+    signed_in: httpx.AsyncClient,
 ) -> None:
-    """A 404 would look like a routing bug and a 500 like a crash. 501 with
-    a message says what is actually going on."""
-    response = await signed_in.get(path)
-    assert response.status_code == 501
-    assert "not ported" in response.json()["error"]["message"]
+    """Prowlarr is optional: "not set up" is something the settings page
+    renders, not an error it reports."""
+    response = await signed_in.get("/api/v1/prowlarr")
+    assert response.status_code == 200
+    assert response.json() == {"configured": False}
+
+
+async def test_search_without_prowlarr_is_503(signed_in: httpx.AsyncClient) -> None:
+    """A hidden search view, not an error page."""
+    response = await signed_in.get("/api/v1/search?q=anything")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "prowlarr_not_configured"
+
+
+async def test_sync_without_prowlarr_is_503(signed_in: httpx.AsyncClient) -> None:
+    assert (await signed_in.post("/api/v1/prowlarr/sync")).status_code == 503
 
 
 # ── Static assets and SPA routing ────────────────────────────────────────

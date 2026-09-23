@@ -11,14 +11,18 @@ import typer
 import uvicorn
 
 from tm import __version__, build_revision, metrics, secret
+from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.auth import Manager
 from tm.cli import EXIT_ERROR, State, app
 from tm.config import Config
+from tm.content import Scanner
+from tm.indexer import Service as IndexerService
 from tm.logging import get
 from tm.qbit import Pool
 from tm.sse import Hub
 from tm.store import Store
+from tm.upload import Service as UploadService
 
 
 async def _open_store(cfg: Config) -> tuple[Store, str]:
@@ -81,6 +85,7 @@ def serve(
         # before a restart is told to resync rather than trusted.
         hub = Hub(start_revision=store.revision)
         clients = Pool()
+        scanner = Scanner(store, hub, clients, cfg.content, cfg.poll.timeout.total_seconds())
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -90,11 +95,17 @@ def serve(
             version=__version__,
             commit=build_revision(),
             started=datetime.now(),
+            actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
+            indexer=IndexerService(store),
+            content=scanner,
+            upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
         )
         if no_poll:
             log.warning("polling disabled; serving cached data only")
 
-        application = create_app(deps, own_resources=True)
+        application = create_app(
+            deps, own_resources=True, workers=[] if no_poll else [("content-scan", scanner.run)]
+        )
         host, _, port = cfg.server.listen.rpartition(":")
         server = uvicorn.Server(
             uvicorn.Config(

@@ -293,7 +293,9 @@ class Category(APIModel):
 class Sample(APIModel):
     """One point of a torrent's history."""
 
-    bucket: int = Field(default=0, alias="t")
+    # Serialises as "t" because the chart code reads that; the Python
+    # name stays `bucket` so call sites say what they mean.
+    bucket: int = Field(default=0, serialization_alias="t")
     uploaded: int = 0
     downloaded: int = 0
     ratio: float = 0.0

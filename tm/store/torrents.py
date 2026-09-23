@@ -307,6 +307,19 @@ class TorrentQueries(StoreBase):
             (ref.instance, ref.hash, body, now()),
         )
 
+    async def find_by_size(self, size: int) -> list[Torrent]:
+        """Torrents of exactly this size.
+
+        The first half of the cross-seed candidate heuristic: an exact size
+        match narrows tens of thousands of rows to a handful, and the caller
+        then compares normalised names. It is a prompt for the operator,
+        never an automatic action.
+        """
+        if size <= 0:
+            return []
+        rows = await self.fetch_all(TORRENT_SELECT + " WHERE t.size = ?", (size,))
+        return [scan_torrent(row) for row in rows]
+
     async def distinct_values(self, column: str) -> list[str]:
         """Distinct categories or save paths, for the filter bar's pickers."""
         if column not in ("category", "save_path", "state"):

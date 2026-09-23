@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from tm import auth as tm_auth
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
-from tm.api.errors import NotImplementedYetError, ValidationError
+from tm.api.errors import ValidationError
 from tm.api.params import parse_filter
 from tm.models import Instance, Policy, TorrentRef, Tracker
 from tm.qbit import Config as QbitConfig
@@ -398,47 +398,3 @@ async def events(request: Request, deps: DepsDep) -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
-
-
-# ── Not ported yet ───────────────────────────────────────────────────────
-
-#: Endpoints whose backing module has not been ported. Registered so the
-#: frontend gets a clear 501 rather than a 404 that looks like a bug.
-_PENDING = {
-    "/overview": "the overview aggregate",
-    "/search": "the Prowlarr indexer service",
-    "/prowlarr": "the Prowlarr client",
-    "/audit": "the audit store",
-    "/content/groups": "the content scanner",
-    "/content/scan": "the content scanner",
-}
-
-
-def _pending(path: str, what: str) -> None:
-    async def handler() -> None:
-        raise NotImplementedYetError(f"{path} needs {what}, which is not ported to Python yet")
-
-    read.add_api_route(path, handler, methods=["GET"])
-
-
-for _path, _what in _PENDING.items():
-    _pending(_path, _what)
-
-
-@write.post("/torrents/actions")
-async def torrent_actions() -> None:
-    raise NotImplementedYetError(
-        "write actions need the action dispatcher, which is not ported to Python yet"
-    )
-
-
-@write.post("/torrents/preflight")
-async def torrent_preflight() -> None:
-    raise NotImplementedYetError(
-        "preflight needs the action dispatcher, which is not ported to Python yet"
-    )
-
-
-@read.get("/torrents/{instance}/{torrent_hash}/history")
-async def torrent_history(instance: int, torrent_hash: str) -> None:
-    raise NotImplementedYetError("history needs the samples store, which is not ported yet")

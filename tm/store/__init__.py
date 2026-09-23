@@ -8,6 +8,7 @@ connection pool, the transaction helper and the revision counter are shared.
 
 from __future__ import annotations
 
+from tm.store.audit import AuditQueries, AuditSummary
 from tm.store.auth import AuthQueries, Session, User
 from tm.store.base import (
     DuplicateError,
@@ -22,6 +23,14 @@ from tm.store.base import (
     placeholders,
     split_tags,
 )
+from tm.store.content import (
+    ContentGroupDetail,
+    ContentQueries,
+    GroupFilter,
+    GroupPage,
+    ScanCandidate,
+    ScanProgress,
+)
 from tm.store.filter import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -31,28 +40,51 @@ from tm.store.filter import (
     decode_cursor,
     encode_cursor,
 )
+from tm.store.history import SAMPLE_BUCKET, HistoryQueries, RollupPoint, Stats
 from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, registrable_domain
 from tm.store.instances import InstanceQueries
+from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
 from tm.store.torrents import TorrentPage, TorrentQueries
 from tm.store.trackers import RiskUpdate, TrackerQueries, UnattributedHost
+from tm.store.upload import UploadQueries
 
 
-class Store(TorrentQueries, InstanceQueries, TrackerQueries, AuthQueries):
+class Store(
+    TorrentQueries,
+    InstanceQueries,
+    TrackerQueries,
+    AuthQueries,
+    HistoryQueries,
+    AuditQueries,
+    ContentQueries,
+    UploadQueries,
+    ProwlarrQueries,
+):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
 
 __all__ = [
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
+    "SAMPLE_BUCKET",
     "SORT_COLUMNS",
+    "AuditSummary",
+    "ContentGroupDetail",
     "Cursor",
     "DuplicateError",
     "Filter",
+    "GroupFilter",
+    "GroupPage",
     "Migration",
     "NotFoundError",
+    "ProwlarrConfig",
     "RiskUpdate",
+    "RollupPoint",
+    "ScanCandidate",
+    "ScanProgress",
     "SchemaStatus",
     "Session",
+    "Stats",
     "Store",
     "StoreBase",
     "StoreError",

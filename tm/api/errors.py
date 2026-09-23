@@ -16,7 +16,10 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from tm import auth
+from tm import action as tm_action
+from tm import auth, prowlarr
+from tm import indexer as tm_indexer
+from tm import upload as tm_upload
 from tm.qbit import BannedError, UnauthorisedError
 from tm.store import DuplicateError, NotFoundError, StoreError
 
@@ -53,6 +56,15 @@ def error_response(
 #: walks the exception's MRO, so a subclass inherits its parent's mapping.
 _MAPPING: list[tuple[type[Exception], int, str]] = [
     (NotFoundError, 404, "not_found"),
+    (tm_action.ConfirmationRequired, 422, "confirmation_required"),
+    (tm_action.PathNotAllowed, 422, "path_not_allowed"),
+    (tm_action.ValidationFailed, 422, "validation"),
+    (tm_action.UnknownAction, 422, "validation"),
+    (tm_upload.UploadValidation, 422, "validation"),
+    (tm_upload.TemplateInvalid, 422, "validation"),
+    (tm_indexer.NotConfiguredError, 503, "prowlarr_not_configured"),
+    (prowlarr.UnauthorisedError, 502, "prowlarr_unauthorised"),
+    (prowlarr.ProwlarrError, 502, "prowlarr_error"),
     (DuplicateError, 409, "duplicate"),
     (ValidationError, 422, "validation"),
     (auth.WeakPasswordError, 422, "validation"),

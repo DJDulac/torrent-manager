@@ -11,6 +11,8 @@ import asyncio
 from collections.abc import Iterable
 from contextlib import suppress
 
+import httpx
+
 from tm.qbit.client import Client, Config
 
 __all__ = ["Pool"]
@@ -19,9 +21,13 @@ __all__ = ["Pool"]
 class Pool:
     """Caches clients by instance id."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._clients: dict[int, tuple[Config, Client]] = {}
         self._lock = asyncio.Lock()
+        # Tests inject a transport that emulates qBittorrent, so the whole
+        # write path can be exercised without a socket. Nothing else passes
+        # this.
+        self._transport = transport
 
     async def get(self, instance_id: int, cfg: Config) -> Client:
         """Return the client for an instance, building or rebuilding as needed."""
@@ -29,7 +35,7 @@ class Pool:
             existing = self._clients.get(instance_id)
             if existing is not None and existing[0] == cfg:
                 return existing[1]
-            client = Client(cfg)
+            client = Client(cfg, transport=self._transport)
             if existing is not None:
                 # The old client owns a connection pool and a cookie jar;
                 # dropping the reference without closing it leaks both.
