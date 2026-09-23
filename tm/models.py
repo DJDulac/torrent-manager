@@ -1,0 +1,490 @@
+"""The plain data structures shared between layers.
+
+This module imports nothing else from the project, on purpose: everything
+may depend on it, and it may depend on nothing.
+
+The JSON field names are load-bearing. The frontend is carried over from
+the Go build unchanged, so every name and every omission here has to match
+what it already reads. That is why :class:`APIModel` reimplements Go's
+``omitempty`` rather than reaching for ``exclude_none``: Go omits *zero*
+values, not just nulls, and a field that used to vanish must still vanish.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic.json_schema import JsonDict
+
+# ── Enumerations ─────────────────────────────────────────────────────────
+
+InstanceState = Literal["unknown", "ok", "unreachable", "unauthorised"]
+
+INSTANCE_UNKNOWN: InstanceState = "unknown"
+INSTANCE_OK: InstanceState = "ok"
+INSTANCE_UNREACHABLE: InstanceState = "unreachable"
+INSTANCE_UNAUTHORISED: InstanceState = "unauthorised"
+
+RiskState = Literal["none", "watch", "at_risk", "breached"]
+
+RISK_NONE: RiskState = "none"
+RISK_WATCH: RiskState = "watch"
+RISK_AT_RISK: RiskState = "at_risk"
+RISK_BREACHED: RiskState = "breached"
+
+ContentStatus = Literal["ok", "retry", "unsupported"]
+
+#: The identity was computed.
+CONTENT_OK: ContentStatus = "ok"
+#: A transient failure; try again later.
+CONTENT_RETRY: ContentStatus = "retry"
+#: Nothing retryable — a torrent with no file list, or no piece hashes to
+#: digest. Retrying cannot change it.
+CONTENT_UNSUPPORTED: ContentStatus = "unsupported"
+
+
+# ── Serialisation ────────────────────────────────────────────────────────
+
+
+def _is_empty(value: Any) -> bool:
+    """Whether Go's ``omitempty`` would have dropped this value.
+
+    Go omits the zero value of the type: nil, false, 0, "" and empty
+    slices and maps. It does *not* omit an empty struct, which is why this
+    deliberately does not recurse into models.
+    """
+    if value is None or value is False:
+        return True
+    if isinstance(value, str | list | dict | tuple | set | bytes):
+        return len(value) == 0
+    if isinstance(value, int | float):
+        return value == 0
+    return False
+
+
+_OMIT: JsonDict = {"omitempty": True}
+
+
+def omit_empty(default: Any = None, *, factory: Any = None) -> Any:
+    """Declare a field the way Go's ``,omitempty`` declared one.
+
+    The default is explicit at every use because Pydantic treats a bare
+    ``Field()`` as *required*, which is the opposite of what a zero-valued
+    Go field meant.
+    """
+    if factory is not None:
+        return Field(default_factory=factory, json_schema_extra=_OMIT)
+    return Field(default=default, json_schema_extra=_OMIT)
+
+
+class APIModel(BaseModel):
+    """Base for anything that crosses the HTTP boundary.
+
+    ``extra="forbid"`` is the Pydantic spelling of the Go decoder's
+    ``DisallowUnknownFields``: a request body with a misspelled key is a
+    client bug, and reporting it beats silently ignoring it.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    @model_serializer(mode="wrap")
+    def _omitempty(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        fields = type(self).model_fields
+        for name, field in fields.items():
+            extra = field.json_schema_extra
+            if not isinstance(extra, dict) or not extra.get("omitempty"):
+                continue
+            key = field.alias or name
+            if key in data and _is_empty(data[key]):
+                del data[key]
+        return data
+
+
+# ── Instances ────────────────────────────────────────────────────────────
+
+
+class Instance(APIModel):
+    """One qBittorrent server."""
+
+    id: int = 0
+    name: str = ""
+    base_url: str = ""
+    username: str = ""
+    # Never serialised: it is replayed to qBittorrent, not shown.
+    password: str = Field(default="", exclude=True)
+    enabled: bool = True
+    # Seconds. Excluded because the API exposes the effective interval, not
+    # the raw override.
+    poll_interval: int = Field(default=0, exclude=True)
+    allowed_paths: list[str] = Field(default_factory=list)
+    tls_skip_verify: bool = False
+
+    # Runtime status, owned by the poller.
+    state: InstanceState = INSTANCE_UNKNOWN
+    last_error: str = omit_empty("")
+    last_ok_at: int = omit_empty(0)
+    api_version: str = omit_empty("")
+    app_version: str = omit_empty("")
+
+    # Aggregates, filled by list queries.
+    torrents: int = 0
+    size_bytes: int = 0
+    up_speed: int = 0
+    dl_speed: int = 0
+
+    # A secret that failed to decrypt leaves the instance usable in the UI
+    # but unpollable; see docs/configuration.md.
+    undecryptable: bool = omit_empty(False)
+
+    def poll_every(self, default: int) -> int:
+        """The effective poll interval in seconds, falling back to *default*."""
+        return self.poll_interval if self.poll_interval > 0 else default
+
+
+# ── Torrents ─────────────────────────────────────────────────────────────
+
+
+class TorrentRef(APIModel):
+    """Identifies a torrent.
+
+    The pair is the identity: the same infohash on two instances is a
+    cross-seed, not a duplicate.
+    """
+
+    instance: int
+    hash: str
+
+    def __hash__(self) -> int:
+        return hash((self.instance, self.hash))
+
+
+class TrackerRef(APIModel):
+    """The tracker summary embedded in a torrent row."""
+
+    slug: str = ""
+    name: str = ""
+    message: str = omit_empty("")
+
+
+class Torrent(APIModel):
+    """A torrent as it exists on one instance."""
+
+    instance: int = 0
+    instance_name: str = ""
+    hash: str = ""
+    hash_v2: str = omit_empty("")
+    name: str = ""
+    size: int = 0
+    progress: float = 0.0
+    state: str = ""
+    state_group: str = ""
+    dl_speed: int = 0
+    up_speed: int = 0
+    downloaded: int = 0
+    uploaded: int = 0
+    ratio: float = 0.0
+    eta: int = omit_empty(0)
+    added_on: int = 0
+    completion_on: int = omit_empty(0)
+    seeding_time: int = 0
+    category: str = ""
+    tags: list[str] = Field(default_factory=list)
+    save_path: str = ""
+    tracker: TrackerRef | None = omit_empty(None)
+    risk: RiskState = RISK_NONE
+    risk_reason: str = omit_empty("")
+    unregistered: bool = False
+    cross_seed_count: int = 0
+    # Groups torrents that carry the same content. Empty until the content
+    # scan has looked at this torrent.
+    content_key: str = omit_empty("")
+    stale: bool = False
+    note: str = omit_empty("")
+
+    @property
+    def ref(self) -> TorrentRef:
+        return TorrentRef(instance=self.instance, hash=self.hash)
+
+
+class TorrentTracker(APIModel):
+    """One announce entry of a torrent."""
+
+    # Passkey-stripped before it leaves the process.
+    url: str = ""
+    host: str = ""
+    status: int = 0
+    message: str = omit_empty("")
+
+
+# ── Trackers and policy ──────────────────────────────────────────────────
+
+
+class Policy(APIModel):
+    """A tracker's locally-declared obligations.
+
+    Every field is optional; ``None`` means "no obligation tracked", which
+    is different from zero.
+    """
+
+    min_seed_time: int | None = omit_empty(None)  # seconds
+    min_ratio: float | None = omit_empty(None)
+    hnr_window: int | None = omit_empty(None)  # seconds
+    target_ratio: float | None = omit_empty(None)
+    max_active: int | None = omit_empty(None)
+    require_both: bool = False
+    notes: str = omit_empty("")
+
+    @property
+    def tracked(self) -> bool:
+        """Whether the policy declares any obligation at all."""
+        return self.min_seed_time is not None or self.min_ratio is not None
+
+
+class Tracker(APIModel):
+    """A site, identified by its announce hosts. Distinct from an announce URL."""
+
+    id: int = Field(default=0, exclude=True)
+    slug: str = ""
+    name: str = ""
+    site_url: str = omit_empty("")
+    prowlarr_id: int = omit_empty(0)
+    prowlarr_synced: bool = False
+    hosts: list[str] = omit_empty(factory=list)
+    policy: Policy | None = omit_empty(None)
+
+    # Aggregates.
+    torrents: int = 0
+    size_bytes: int = 0
+    uploaded: int = 0
+    at_risk: int = 0
+    breached: int = 0
+
+
+class Category(APIModel):
+    """One entry of a tracker's taxonomy, from Prowlarr."""
+
+    id: int = 0
+    newznab: int = omit_empty(0)
+    name: str = ""
+    parent: int = omit_empty(0)
+
+
+# ── History and audit ────────────────────────────────────────────────────
+
+
+class Sample(APIModel):
+    """One point of a torrent's history."""
+
+    bucket: int = Field(default=0, alias="t")
+    uploaded: int = 0
+    downloaded: int = 0
+    ratio: float = 0.0
+    up_speed: int = 0
+
+
+class AuditEntry(APIModel):
+    """One write action, as recorded for the audit log."""
+
+    id: int = 0
+    at: int = 0
+    actor: str = ""
+    action: str = ""
+    instance: int = omit_empty(0)
+    targets: list[TorrentRef] = Field(default_factory=list)
+    params: str = omit_empty("")
+    outcome: str = ""
+    detail: str = omit_empty("")
+    duration_ms: int = 0
+
+
+class Delta(APIModel):
+    """What the poller produces and the SSE hub forwards.
+
+    Changed entries carry only the fields that moved, plus the key.
+    """
+
+    changed: list[dict[str, Any]] = omit_empty(factory=list)
+    removed: list[TorrentRef] = omit_empty(factory=list)
+
+    @property
+    def empty(self) -> bool:
+        """Whether the delta would tell a client nothing."""
+        return not self.changed and not self.removed
+
+
+# ── Content identity ─────────────────────────────────────────────────────
+
+
+class Content(APIModel):
+    """One torrent's content identity, keyed by infohash because that is
+    what it is a property of."""
+
+    infohash: str = ""
+    status: ContentStatus = CONTENT_OK
+    algo: int = 0
+    layout_key: str = omit_empty("")
+    loose_key: str = omit_empty("")
+    piece_digest: str = omit_empty("")
+    piece_length: int = omit_empty(0)
+    file_count: int = 0
+    content_size: int = 0
+    private: bool = False
+    base_name: str = omit_empty("")
+    attempts: int = omit_empty(0)
+    last_error: str = omit_empty("")
+    scanned_at: int = omit_empty(0)
+
+
+class ContentGroup(APIModel):
+    """A set of torrents that carry the same content."""
+
+    key: str = ""
+    sample_name: str = ""
+    content_size: int = 0
+    file_count: int = 0
+
+    # members counts (instance, infohash) pairs; hashes counts distinct
+    # infohashes. They differ when the same torrent sits on two instances.
+    members: int = 0
+    hashes: int = 0
+
+    # How many distinct piece digests the group holds. One means every
+    # member is proven byte-identical. More than one means at least one
+    # member could not be *proven* identical — usually a different piece
+    # length — which is not the same as being different.
+    variants: int = 0
+    verified: bool = False
+
+    # Counts members whose announce list has not been fetched yet. While it
+    # is non-zero the tracker sets below are incomplete, and callers must
+    # not present "missing from" as an answer.
+    unattributed: int = 0
+
+    on: list[TrackerRef] = Field(default_factory=list)
+    missing_from: list[TrackerRef] = Field(default_factory=list)
+
+    @property
+    def attribution_pending(self) -> bool:
+        """Whether the tracker sets are still incomplete, in which case
+        "missing from" would be confidently wrong."""
+        return self.unattributed > 0
+
+
+class ContentMember(Torrent):
+    """One torrent inside a group."""
+
+    piece_digest: str = omit_empty("")
+    # Indexes the distinct piece digests within the group, so the UI can
+    # say which members agree with which.
+    variant: int = 0
+    # Shares a piece digest with at least one other member, which proves
+    # their content is byte-identical.
+    verified: bool = False
+
+
+class ScanState(APIModel):
+    """The content scan's persisted progress."""
+
+    paused: bool = False
+    sweep: int = 0
+    sweep_started: int = omit_empty(0)
+    last_run_at: int = omit_empty(0)
+    scanned_total: int = 0
+    cursor: str = Field(default="", exclude=True)
+
+
+# ── Preparing an upload ──────────────────────────────────────────────────
+
+
+class UploadTemplate(APIModel):
+    """One tracker's upload rules.
+
+    It is data, not code: each tracker's requirements differ, and encoding
+    them as a form an operator fills in once means a new tracker never
+    needs a release. Nothing here logs into anything — the tool prepares an
+    upload and hands it over.
+    """
+
+    tracker: str = Field(default="", alias="tracker")
+    enabled: bool = True
+
+    title_format: str = ""
+    description: str = ""
+
+    source_flag: str = ""
+    set_private: bool = True
+
+    # Carries a passkey, so it is encrypted at rest and never serialised.
+    # announce_set says whether one is stored.
+    announce_url: str = Field(default="", exclude=True)
+    announce_set: bool = False
+    undecryptable: bool = omit_empty(False)
+
+    min_description: int = 0
+    default_category: int = omit_empty(0)
+    upload_url: str = omit_empty("")
+    rules: str = omit_empty("")
+    updated_at: int = omit_empty(0)
+
+
+class ContentDraft(APIModel):
+    """What was typed about a release last time.
+
+    Keyed by content, not by tracker: mediainfo and screenshots describe
+    the release itself, so the second upload of the same release elsewhere
+    should not ask for them again.
+    """
+
+    layout_key: str = ""
+    title: str = ""
+    mediainfo: str = ""
+    nfo: str = ""
+    screenshots: str = ""
+    notes: str = ""
+    updated_at: int = omit_empty(0)
+
+    @property
+    def empty(self) -> bool:
+        """Whether the draft holds nothing worth remembering."""
+        return not (self.title or self.mediainfo or self.nfo or self.screenshots or self.notes)
+
+
+# ── State classification ─────────────────────────────────────────────────
+
+_STATE_GROUPS: dict[str, str] = {
+    state: group
+    for group, states in {
+        "downloading": (
+            "downloading",
+            "metaDL",
+            "forcedDL",
+            "allocating",
+            "queuedDL",
+            "stalledDL",
+            "forcedMetaDL",
+        ),
+        "seeding": ("uploading", "forcedUP", "stalledUP", "queuedUP"),
+        "paused": ("pausedDL", "pausedUP", "stoppedDL", "stoppedUP"),
+        "checking": ("checkingDL", "checkingUP", "checkingResumeData", "moving"),
+        "errored": ("error", "missingFiles", "unknown"),
+    }.items()
+    for state in states
+}
+
+
+def state_group(state: str) -> str:
+    """Map a qBittorrent state string to the coarse bucket used for
+    filtering and metrics. The raw state is always kept alongside it.
+
+    An unrecognised state groups as ``errored`` rather than being dropped:
+    a state this build has never heard of is exactly the thing an operator
+    should be shown, not hidden.
+    """
+    return _STATE_GROUPS.get(state, "errored")
+
+
+def active(state: str) -> bool:
+    """Whether a state means the torrent is doing something a tracker sees."""
+    return state_group(state) in ("downloading", "seeding")
