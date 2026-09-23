@@ -72,20 +72,34 @@ with `tm upload template set`:
 | Source flag | `info.source`; changes the infohash, deliberately |
 | Announce URL | Written into the prepared torrent; encrypted, never returned |
 | Set private | Marks the torrent private |
-| Title template | Go template; blank uses the release name |
-| Description template | Go template producing BBCode; blank uses the built-in default |
+| Title template | Jinja2 template; blank uses the release name |
+| Description template | Jinja2 template producing BBCode; blank uses the built-in default |
 | Minimum description | Warns when the rendered description is shorter |
 | Upload form URL | A link straight to the tracker's form |
 | Rules | Free text, shown at preparation time so it is in front of you |
 
-Templates are Go `text/template`. Available fields: `.Name` `.Title` `.SizeHuman`
-`.Size` `.FileCount` `.Files` (each with `.Name` and `.SizeHuman`) `.MoreFiles`
-`.MediaInfo` `.NFO` `.Screenshots` `.Notes` `.Category` `.Tracker.Name` `.From`
-`.Private` `.PieceLength`. Functions: `bytes` `upper` `lower` `join` `trim`.
+Templates are [Jinja2](https://jinja.palletsprojects.com/), rendered in a **sandboxed**
+environment: a template is data in the database, so it renders what it is handed and
+cannot reach anything else.
+
+Available variables: `name` `title` `size` `size_human` `file_count` `files` (each with
+`.name` and `.size_human`) `more_files` `mediainfo` `nfo` `screenshots` `notes`
+`category` `tracker.name` `source` `private` `piece_length`. Filters: `bytes` `upper`
+`lower` `trim`.
+
+```jinja
+[b]{{ name }}[/b] — {{ size_human }}
+{% for f in files %}[*]{{ f.name }} — {{ f.size_human }}
+{% endfor %}
+```
 
 A template that will not render is rejected when you save it, not at upload time.
 
-**The file list is capped at 200 entries**, largest first, with `.MoreFiles` carrying the
+> **Changed from the Go build.** Templates were `text/template` (`{{ .Name }}`) and are
+> now Jinja2 (`{{ name }}`). A stored Go-syntax template is detected and refused with the
+> specific change to make, rather than rendering `.Name` into a tracker's title field.
+
+**The file list is capped at 200 entries**, largest first, with `more_files` carrying the
 remainder. A ten-thousand-file pack would otherwise produce a description no tracker
 accepts and nobody reads.
 

@@ -4,125 +4,138 @@
 
 | Tool | Version | Why |
 | --- | --- | --- |
-| Go | 1.23+ | Generics, `slices`/`maps`, `log/slog` interop with zerolog |
-| SQLite | — | Via `modernc.org/sqlite`; no system library, no cgo |
-| `golangci-lint` | latest | Lint gate in CI |
-| `gofumpt` | latest | Stricter `gofmt`; the formatter of record |
+| Python | 3.12+ | `match`, PEP 695 generics, `asyncio.TaskGroup` |
+| SQLite | 3.35+ with FTS5 | Via the standard library's `sqlite3`; see the warning below |
+| `ruff` | latest | Lint and format gate; the formatter of record |
+| `mypy` | latest | Type gate, run over `tm/` |
 
 Explicitly **not** required: Node.js, npm, any bundler. If a contribution needs one, the
 answer is no — see [frontend.md](frontend.md).
+
+> **FTS5 is a deployment property now.** The Go build linked a pure-Go SQLite with FTS5
+> compiled in, so search could not fail to exist. Python's `sqlite3` links the *system*
+> libsqlite3, so a distribution that ships it without FTS5 gives you a service where
+> torrent search silently returns nothing. `tm doctor` checks for it explicitly, and a
+> store test asserts it is present, so the failure is loud rather than mysterious.
 
 ## Dependencies
 
 Kept small, and each one justified:
 
-| Module | Purpose |
+| Package | Purpose |
 | --- | --- |
-| `github.com/rs/zerolog` | Structured logging |
-| `github.com/urfave/cli/v3` | Command surface |
-| `modernc.org/sqlite` | Pure-Go SQLite driver — keeps `CGO_ENABLED=0` builds working |
-| `golang.org/x/crypto` | argon2id, XChaCha20-Poly1305 |
-| `golang.org/x/net/publicsuffix` | eTLD+1 for announce-host attribution |
-| `github.com/prometheus/client_golang` | Metrics |
-| `gopkg.in/yaml.v3` | Config parsing |
+| `fastapi` + `uvicorn` | HTTP server and routing |
+| `pydantic` | Request/response models and validation |
+| `httpx` | Async client for qBittorrent and Prowlarr |
+| `typer` | Command surface |
+| `structlog` | Structured logging |
+| `aiosqlite` | Async wrapper over the stdlib `sqlite3` |
+| `pynacl` | XChaCha20-Poly1305 for stored credentials |
+| `argon2-cffi` | argon2id for the login password |
+| `publicsuffixlist` | eTLD+1 for announce-host attribution |
+| `jinja2` | Upload description templates, rendered sandboxed |
+| `prometheus-client` | Metrics |
+| `sse-starlette`, `pyyaml` | Event stream, config parsing |
 
-Standard library for everything else: `net/http` and its 1.22+ routing patterns (no
-router dependency), `database/sql`, `html/template` for the two static pages, `embed`.
+Standard library for everything else: `sqlite3`, `hashlib`, `hmac`, `secrets`,
+`ipaddress`, `importlib.resources` for package data.
 
-New dependencies need a line in the PR explaining what it replaces and why the standard
+New dependencies need a line in the PR explaining what they replace and why the standard
 library is not enough.
 
 ## Layout
 
 ```
-cmd/tm/           main package, CLI wiring only
-internal/…        everything else; see architecture.md § Package layout
-web/              frontend sources, embedded
-migrations/       numbered SQL, embedded
-tools/jscheck/    frontend parse check; a separate module, see below
-docs/             this documentation
+tm/                 the application package
+tm/cli/             command surface; one module per command group
+tm/api/             HTTP routes, middleware, error envelope, static handler
+tm/store/           the only SQL in the project; one module per subject area
+tm/qbit/            qBittorrent client, connection pool, incremental view
+tm/poller/          the polling, risk and maintenance workers
+tm/content/         content identity keys and the scan
+tm/upload/          prepared uploads: templates and assembly
+tm/torrentfile/     bencode decode/encode and .torrent rewriting
+tm/web/             frontend sources, shipped as package data
+tm/migrations/      numbered SQL, shipped as package data
+tools/jscheck.py    frontend parse check
+docs/               this documentation
+tests/              the test suite
 ```
 
-`tools/jscheck` has its own `go.mod` on purpose: it depends on esbuild, and the
-application's dependency list stays small and auditable without it. That is also why it
-is invoked through `make jscheck` rather than `go run ./tools/...`, which cannot cross a
-module boundary.
-
-`internal/` throughout: this is an application, not a library, and nothing here is a
-stable public API.
+`Store` is composed from one mixin per subject area rather than being one very long
+class, which keeps each file about the size of the file it replaced. Cross-mixin calls
+are declared once on `StoreBase` under `TYPE_CHECKING`, so the type checker sees the
+composed class without a scattering of `type: ignore`.
 
 ## Common tasks
 
 ```console
-$ go run ./cmd/tm serve --config ./config.yaml    # run locally
-$ go build -o tm ./cmd/tm                         # build
-$ go test ./...                                   # test
-$ go test -race -count=1 ./...                    # what CI runs
-$ gofmt -l -w . && go vet ./...                   # format and vet
-$ make jscheck                                    # parse the frontend
-$ go run ./cmd/tm demo seed                       # fake data to look at
+$ make venv                     # create .venv and install with dev extras
+$ make run                      # tm serve
+$ make test                     # pytest
+$ make lint                     # ruff check
+$ make typecheck                # mypy
+$ make fmt                      # ruff format + fix
+$ make jscheck                  # parse the frontend module graph
+$ make check                    # everything CI runs
 ```
 
-A `Makefile` wraps these, but every one of them is a plain `go` command on purpose — the
-Makefile is a convenience, never a requirement.
+Each target is a plain `python`, `pytest`, `ruff` or `mypy` command — the `Makefile` is a
+convenience, never a requirement.
 
 ## Testing
 
-**Unit tests** cover pure logic with no I/O: policy evaluation, announce-host
-attribution, delta application, filter-to-SQL translation, formatting. These are the
-tests that should be fast and numerous.
+**Unit tests** cover pure logic with no I/O: policy evaluation, content-identity keys,
+announce-host attribution, the incremental view's delta merge, bencode, template
+rendering, formatting. These should be fast and numerous.
 
 **Store tests** run against a real SQLite database in a temp file (not `:memory:` — WAL
 behaviour and the busy timeout are part of what is being tested). Each test gets a fresh
 database with migrations applied, so migrations are exercised on every run.
 
-**Client tests** run against `httptest.Server` replaying recorded fixtures from
-`testdata/`. Fixtures are real responses from qBittorrent and Prowlarr with passkeys,
-hostnames and API keys scrubbed. This is where version differences get pinned: there are
-fixtures for both the pre-5.0 `pause`/`resume` and the 5.0+ `stop`/`start` endpoint sets,
-and the client's version probe is tested against both.
+**Client tests** run against an `httpx.MockTransport` that emulates a real instance, so
+the suite needs no sockets. This is where version differences get pinned: the fake
+answers both the pre-5.0 `pause`/`resume` and the 5.0+ `stop`/`start` endpoint sets, and
+the client's version probe is tested against both.
 
-**Integration tests** (`-tags integration`) run against a real qBittorrent in Docker.
-Not part of the default `go test ./...`, run in CI on a schedule and before releases.
+**API tests** drive the real ASGI app through `httpx.ASGITransport`, asserting on
+response *shape* rather than Python objects — the frontend only ever sees JSON, so that
+is what the contract is.
 
-**What to test carefully**, because these are where the real bugs live:
+**What to test carefully**, because this is where the real bugs live:
 
-- Delta application — a `sync/maindata` partial update that removes a field, a
-  `full_update` arriving mid-stream, a `rid` reset.
-- Action fan-out partial failure — one instance down, the others fine, and the 207 that
-  results.
-- Policy edge cases — the ratio-or-time alternative, a torrent added before a policy
-  existed, clock skew between instance and server.
-- Path validation — `allowed_paths` against `../` traversal and symlink-ish prefixes.
-- Concurrent writers — `serve` polling while `tm torrent delete` runs.
+- The delta merge — a partial update that omits a field, a `full_update` arriving
+  mid-stream, an `rid` reset, an unchanged resend.
+- Action fan-out partial failure — one instance down, the others fine, and both halves
+  reported.
+- Policy edge cases — the ratio-or-time alternative, `min_ratio: 0` meaning "zero is
+  enough" rather than "not tracked", a torrent added before a policy existed.
+- Path validation — `allowed_paths` against `../` traversal, and `/data2` not passing a
+  `/data` prefix.
+- Concurrent writers — `serve` polling while `tm torrent action` runs.
 
-**Frontend checks** are `make jscheck`, which parses and
-resolves the module graph through esbuild's Go API. It needs no JavaScript runtime, so it
-works anywhere the project builds. The table renderer itself is verified by hand against
-a seeded database; `tm demo seed` populates one.
-
-Logic worth unit-testing (filter ↔ URL round-tripping, delta application, formatting) is
-factored into small modules that would run under `node --test` if a contributor happens
-to have Node — but nothing in the project may require it.
+**Frontend checks** are `make jscheck`, which walks the module graph from `main.js` and
+parses every file with tree-sitter. It reports syntax errors, imports that resolve to
+nothing, bare specifiers that would 404 in a browser, and modules nothing reaches. It
+needs no JavaScript runtime, so it works anywhere the project installs.
 
 ## Style
 
-- Errors wrap with `fmt.Errorf("polling %s: %w", name, err)` and are handled or returned,
-  never logged-and-returned (that double-reports).
-- Contexts everywhere, with a deadline on every outbound call.
-- Exported identifiers in `internal/` still get doc comments; the package is private, the
-  reader is not.
-- Accept interfaces, return structs. The store's interface is defined by its consumers,
-  not by the store.
-- No `init()` except for metric registration, no package-level mutable state, no global
-  logger.
+- Exceptions carry context (`f"polling {name}: {err}"`) and are handled or raised, never
+  logged-and-raised — that double-reports.
+- Every outbound call has a timeout.
+- Public names get docstrings; the package is internal, the reader is not.
+- No module-level mutable state and no global logger; `structlog.get_logger()` is bound
+  per component.
+- A comment says *why*, not what. If the code needs explaining, the explanation belongs
+  in the comment rather than in a commit message nobody will find.
 
 ## Commits and releases
 
 Conventional commits (`feat:`, `fix:`, `doc:`, `refactor:`, `test:`, `chore:`), as the
 existing history already does. Tags are `vMAJOR.MINOR.PATCH`.
 
-Releases build static binaries for `linux/amd64`, `linux/arm64`, `darwin/arm64` and
-`windows/amd64` with `CGO_ENABLED=0`, embedding version, commit and date via `-ldflags
--X`. A release is one file per platform; the frontend, migrations and docs index are
-inside it.
+A release is `pip install .`, which installs the `tm` console script with the frontend
+and migrations inside the wheel as package data. Unlike the Go build there is no
+single-file binary; if you want one, PyInstaller over `tm/__main__.py` works and is the
+obvious addition.

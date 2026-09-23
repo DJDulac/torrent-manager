@@ -15,7 +15,7 @@ from tm import __version__, build_revision, metrics, secret
 from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.auth import Manager
-from tm.cli import EXIT_ERROR, State, app
+from tm.cli import EXIT_FAILURE, State, app
 from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import NotConfiguredError
@@ -175,4 +175,4 @@ def serve(
         pass
     except Exception as err:
         log.error("server failed", error=str(err))
-        raise typer.Exit(EXIT_ERROR) from err
+        raise typer.Exit(EXIT_FAILURE) from err

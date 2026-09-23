@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from tm.cli import EXIT_USAGE, app
+from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, app
 from tm.cli.common import as_json, open_store, run, state_of
 from tm.cli.output import format_bytes, render, short_hash, truncate
 from tm.content import Scanner
@@ -248,6 +248,9 @@ def prepare(
             typer.echo("\n--- warnings ---", err=True)
             for warning in result.warnings:
                 typer.echo(f"  - {warning}", err=True)
+            # Exit 2, so a scripted preparation notices. They never block:
+            # the operator knows their tracker better than this does.
+            raise typer.Exit(EXIT_WARNINGS)
 
     run(body)
 
@@ -275,7 +278,7 @@ def write_torrent(
         directory = Path(out)
         if not directory.is_dir():
             typer.echo(f"tm: {out} is not a directory", err=True)
-            raise typer.Exit(EXIT_USAGE)
+            raise typer.Exit(EXIT_CONFIG)
         path = directory / filename
         path.write_bytes(data)
         typer.echo(f"wrote {path} ({len(data)} bytes)")

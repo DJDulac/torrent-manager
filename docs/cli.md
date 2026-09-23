@@ -1,6 +1,6 @@
 # CLI
 
-`tm` is one binary built on [urfave/cli](https://github.com/urfave/cli). `tm serve` runs
+`tm` is one console script built on [Typer](https://typer.tiangolo.com/). `tm serve` runs
 the service; everything else exists so that operating it — and scripting it — does not
 require the browser.
 
@@ -220,7 +220,7 @@ which looks like a charting bug and is not one.
 
 ### `tm version`
 
-Version, commit, build date, Go version, and the schema version the binary expects.
+Version, commit, Python version, and the schema version this build expects.
 
 ## Output
 
@@ -238,8 +238,8 @@ with `--log-level debug` still set.
 | --- | --- |
 | `0` | Success |
 | `1` | General failure |
-| `2` | Warnings only (`doctor`), or partial success on a multi-instance action |
-| `3` | Configuration or validation error |
+| `2` | Warnings only — `doctor` found nothing broken, `upload prepare` has caveats, or a multi-instance action partly succeeded |
+| `3` | Configuration or validation error, including "no such instance/tracker/torrent" |
 | `4` | Authentication failure against an instance or Prowlarr |
 | `5` | Instance unreachable |
 | `130` | Interrupted |

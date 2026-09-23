@@ -5,13 +5,13 @@
 One process. One SQLite file. No broker, no external cache, no sidecar.
 
 ```
-                     ┌─────────────────────────── tm (single binary) ──────────────────────────┐
+                     ┌──────────────────────── tm (one process, one loop) ─────────────────────┐
                      │                                                                         │
-  browser ──HTTP/1.1─┼─▶ http server ─┬─▶ api handlers ──▶ store (SQLite) ◀─┬── poller pool     │
-      ▲              │                │                       ▲             │   (1 goroutine   │
+  browser ──HTTP/1.1─┼─▶ uvicorn ─────┬─▶ api routers ──▶ store (SQLite) ◀─┬── poller pool     │
+      ▲              │                │                       ▲             │   (1 task        │
       │              │                ├─▶ sse hub ────────────┘             │    per instance) │
       └──SSE─────────┼────────────────┘                                     │        │         │
-                     │                └─▶ static assets (go:embed)          │        │         │
+                     │                └─▶ static assets (package data)      │        │         │
                      │                                                      │        ▼         │
                      │   action dispatcher ──────────────────────────────────┴──▶ qbit client   │
                      │            │                                                            │
@@ -38,25 +38,31 @@ interval of latency, which the UI hides with an optimistic pending marker.
 ## Package layout
 
 ```
-cmd/tm/                 main(); wires urfave/cli commands
-internal/config/        YAML bootstrap file, env overrides, validation
-internal/store/         SQLite access, migrations, queries; the only package with SQL
-internal/model/         plain structs shared across layers (no behaviour, no imports)
-internal/qbit/          qBittorrent Web API v2 client (auth, sync, actions)
-internal/prowlarr/      Prowlarr v1 API client (indexers, capabilities, search, grab)
-internal/poller/        per-instance poll loop, delta application, backoff
-internal/policy/        tracker policy evaluation → risk states
-internal/action/        write dispatcher: validation, fan-out, audit
-internal/api/           HTTP handlers, routing, request/response types
-internal/sse/           broadcast hub, client registry, delta framing
-internal/auth/          argon2id hashing, session cookies, middleware
-internal/secret/        encryption of stored credentials
-internal/metrics/       Prometheus collectors
-internal/web/           go:embed of the static frontend
-web/                    the frontend itself (html, css, js) — see frontend.md
+tm/cli/                 the command surface; one module per command group
+tm/config.py            YAML bootstrap file, env overrides, validation
+tm/store/               SQLite access, migrations, queries; the only SQL in the project
+tm/models.py            Pydantic models shared across layers (no behaviour, no imports)
+tm/qbit/                qBittorrent Web API v2 client, pool, incremental view
+tm/prowlarr.py          Prowlarr v1 API client (indexers, capabilities, search, grab)
+tm/indexer.py           Prowlarr joined to the mirror: sync, search, annotation
+tm/poller/              per-instance poll loop, risk evaluation, maintenance
+tm/policy.py            tracker policy evaluation → risk states
+tm/action.py            write dispatcher: validation, fan-out, audit
+tm/api/                 HTTP routers, middleware, error envelope, static handler
+tm/sse.py               broadcast hub, client registry, delta framing
+tm/auth.py              argon2id hashing, session cookies, CSRF
+tm/secret.py            encryption of stored credentials
+tm/content/             content-identity keys and the background scan
+tm/upload/              prepared uploads: templates and assembly
+tm/torrentfile/         bencode decode/encode, .torrent rewriting
+tm/metrics.py           Prometheus collectors
+tm/web/                 the frontend itself (html, css, js) — see frontend.md
+tm/migrations/          numbered .sql files, shipped as package data
 docs/                   this documentation
-migrations/             numbered .sql files, embedded
 ```
+
+`Store` is composed from one mixin per subject area; `tm.store.Store` is the class that
+inherits them all. Nothing outside `tm/store/` contains SQL.
 
 Rules that keep this from rotting:
 
@@ -69,7 +75,7 @@ Rules that keep this from rotting:
 
 ## The poll loop
 
-One goroutine per instance, all supervised by the poller pool. Each iteration:
+One asyncio task per instance, all supervised by the poller pool. Each iteration:
 
 1. Ensure a session. qBittorrent's `/api/v2/auth/login` returns an `SID` cookie; the
    client reuses it and re-authenticates on a `403`.
@@ -123,7 +129,7 @@ Two more real-world shapes the client has to accept:
    allowed path prefixes from config.
 3. **Group.** Pairs are grouped by instance so each instance receives one batched call
    (qBittorrent accepts pipe-separated hash lists) instead of one call per torrent.
-4. **Dispatch.** Groups run concurrently, one goroutine per instance, bounded context
+4. **Dispatch.** Groups run concurrently, one task per instance, bounded by a
    timeout.
 5. **Audit.** Every group writes an `audit_log` row: action, hashes, instance, outcome,
    instance response, duration.

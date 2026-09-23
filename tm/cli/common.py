@@ -11,8 +11,19 @@ from typing import Any
 import typer
 
 from tm import secret
-from tm.cli import EXIT_ERROR, EXIT_NOT_FOUND, EXIT_USAGE, State
+from tm.action import ValidationFailed
+from tm.cli import (
+    EXIT_AUTH,
+    EXIT_CONFIG,
+    EXIT_FAILURE,
+    EXIT_INTERRUPTED,
+    EXIT_UNREACHABLE,
+    State,
+)
 from tm.config import Config
+from tm.indexer import NotConfiguredError
+from tm.prowlarr import UnauthorisedError as ProwlarrUnauthorised
+from tm.qbit import BannedError, QbitError, UnauthorisedError
 from tm.store import DuplicateError, NotFoundError, Store, StoreError
 
 __all__ = ["open_store", "run", "state_of"]
@@ -53,20 +64,30 @@ def run[T](body: Callable[[], Coroutine[Any, Any, T]]) -> T:
     """
     try:
         return asyncio.run(body())
+    except (typer.Exit, typer.Abort):
+        # typer.Exit subclasses RuntimeError, so the broad handler below
+        # would swallow a deliberate exit code and report it as a generic
+        # failure — collapsing every documented code onto 1.
+        raise
     except KeyboardInterrupt:
-        raise typer.Exit(EXIT_ERROR) from None
-    except NotFoundError as err:
+        raise typer.Exit(EXIT_INTERRUPTED) from None
+    except (UnauthorisedError, BannedError, ProwlarrUnauthorised) as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_NOT_FOUND) from err
-    except DuplicateError as err:
+        raise typer.Exit(EXIT_AUTH) from err
+    except QbitError as err:
+        # Anything else from an instance is a reachability problem, which is
+        # a different thing for a script to retry than a bad password.
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_USAGE) from err
+        raise typer.Exit(EXIT_UNREACHABLE) from err
+    except (NotFoundError, DuplicateError, ValidationFailed, NotConfiguredError) as err:
+        typer.echo(f"tm: {err}", err=True)
+        raise typer.Exit(EXIT_CONFIG) from err
     except (StoreError, secret.SecretError) as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_ERROR) from err
+        raise typer.Exit(EXIT_FAILURE) from err
     except Exception as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_ERROR) from err
+        raise typer.Exit(EXIT_FAILURE) from err
 
 
 def confirm(state: State, prompt: str) -> None:
@@ -75,7 +96,7 @@ def confirm(state: State, prompt: str) -> None:
         return
     if not typer.confirm(prompt):
         typer.echo("aborted", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        raise typer.Exit(EXIT_CONFIG)
 
 
 def as_json(value: Any) -> Any:

@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from tm.cli import EXIT_ERROR, State, app
+from tm.cli import EXIT_FAILURE, State, app
 from tm.store import Store
 
 
@@ -39,4 +39,4 @@ def migrate(
         asyncio.run(run())
     except Exception as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_ERROR) from err
+        raise typer.Exit(EXIT_FAILURE) from err

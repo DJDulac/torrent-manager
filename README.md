@@ -1,6 +1,6 @@
 # Torrent Manager
 
-A single-binary Go service that gives one view — and one control plane — over torrents
+A Python service that gives one view — and one control plane — over torrents
 spread across several qBittorrent instances and several trackers.
 
 Instead of keeping five qBittorrent Web UIs open in five tabs, Torrent Manager polls
@@ -14,9 +14,16 @@ table over a dependency-free web UI. Writes are fanned back out to the right ins
 documents below describe what is built. See the [roadmap](docs/roadmap.md) for what is
 deliberately left out.
 
+Originally written in Go and ported to Python. The database format is unchanged — an
+existing `tm.db` and its `tm.db.key` keep working, with no credential re-entry and no
+migration. Two things did change deliberately: upload description templates are now
+Jinja2 rather than Go `text/template` (see [upload.md](docs/upload.md)), and FTS5 is a
+deployment property rather than a compile-time guarantee (see
+[development.md](docs/development.md)).
+
 ```console
-$ go build -o tm ./cmd/tm
-$ go test ./...
+$ make venv     # create .venv and install
+$ make check    # lint, types, tests, frontend parse
 ```
 
 ## Documentation
@@ -34,27 +41,28 @@ $ go test ./...
 | [Content identity](docs/content.md) | Grouping the same content, the piece-hash proof, the scan |
 | [Preparing an upload](docs/upload.md) | Per-tracker templates, the rewritten .torrent, what it will not do |
 | [CLI](docs/cli.md) | `tm` subcommands, flags, exit codes |
-| [Observability](docs/observability.md) | zerolog conventions, Prometheus metrics, health |
+| [Observability](docs/observability.md) | Logging conventions, Prometheus metrics, health |
 | [Development](docs/development.md) | Layout, toolchain, testing, release |
 | [Roadmap](docs/roadmap.md) | Milestones and explicitly deferred work |
 
 ## At a glance
 
-- **Backend:** Go, [urfave/cli](https://github.com/urfave/cli) for the command surface,
-  [zerolog](https://github.com/rs/zerolog) for structured logs, SQLite for cache + history.
+- **Backend:** Python with [FastAPI](https://fastapi.tiangolo.com/) and asyncio,
+  [Typer](https://typer.tiangolo.com/) for the command surface,
+  [structlog](https://www.structlog.org/) for structured logs, SQLite for cache + history.
 - **Frontend:** static HTML and hand-written ES modules. No Node.js, no bundler, no
-  build step — assets are embedded in the binary with `go:embed`.
+  build step — assets ship inside the wheel as package data.
 - **Live data:** server-sent events push deltas as the poller observes them.
 - **Auth:** one built-in account, argon2id password hash, cookie session.
-- **Deployment:** one binary plus one SQLite file, behind TLS.
+- **Deployment:** one virtualenv plus one SQLite file, behind TLS.
 
 ## Quick start
 
 ```console
-$ go build -o tm ./cmd/tm
-$ ./tm config init > config.yaml    # a commented starter config
-$ ./tm user set-password            # set the single login password
-$ ./tm serve                        # listen on 127.0.0.1:8080, start pollers
+$ pip install .                     # installs the `tm` console script
+$ tm config init > config.yaml      # a commented starter config
+$ tm user set-password              # set the single login password
+$ tm serve                          # listen on 127.0.0.1:8080, start pollers
 ```
 
 Then open the UI and add your qBittorrent instances and your Prowlarr server from the

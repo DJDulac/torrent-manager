@@ -18,12 +18,19 @@ from tm.config import Config, ConfigError
 from tm.config import load as load_config
 from tm.logging import configure as configure_logging
 
-# Exit codes, unchanged from the Go build and documented in docs/cli.md.
+# Exit codes, as documented in docs/cli.md. A script keying on these is the
+# reason they are a contract rather than an implementation detail.
 EXIT_OK = 0
-EXIT_ERROR = 1
-EXIT_USAGE = 2
-EXIT_NOT_FOUND = 3
-EXIT_PARTIAL = 4
+EXIT_FAILURE = 1
+#: Warnings only (`doctor`), or partial success on a multi-instance action.
+EXIT_WARNINGS = 2
+#: Configuration or validation error, including "no such thing".
+EXIT_CONFIG = 3
+#: Authentication rejected by an instance or by Prowlarr.
+EXIT_AUTH = 4
+#: An instance could not be reached.
+EXIT_UNREACHABLE = 5
+EXIT_INTERRUPTED = 130
 
 
 @dataclass
@@ -81,13 +88,13 @@ def root(
     """Resolve configuration and logging once, for every subcommand."""
     if output not in ("table", "json", "csv"):
         typer.echo(f"tm: --output must be table, json or csv (got {output!r})", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        raise typer.Exit(EXIT_CONFIG)
 
     try:
         cfg = load_config(config)
     except ConfigError as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_USAGE) from err
+        raise typer.Exit(EXIT_CONFIG) from err
 
     if db:
         cfg.database.path = db
@@ -122,6 +129,7 @@ def _register_subcommands() -> None:
     """
     from tm.cli import (  # noqa: F401
         content,
+        demo,
         doctor,
         instance,
         migrate,
@@ -139,11 +147,13 @@ def main() -> None:
 
 
 __all__ = [
-    "EXIT_ERROR",
-    "EXIT_NOT_FOUND",
+    "EXIT_AUTH",
+    "EXIT_CONFIG",
+    "EXIT_FAILURE",
+    "EXIT_INTERRUPTED",
     "EXIT_OK",
-    "EXIT_PARTIAL",
-    "EXIT_USAGE",
+    "EXIT_UNREACHABLE",
+    "EXIT_WARNINGS",
     "State",
     "app",
     "main",

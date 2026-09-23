@@ -12,7 +12,7 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from tm.cli import EXIT_NOT_FOUND, EXIT_USAGE, _register_subcommands, app
+from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, _register_subcommands, app
 from tm.cli.output import format_bytes, format_duration, render, short_hash, truncate
 
 _register_subcommands()
@@ -53,12 +53,12 @@ def test_help_lists_every_command_group() -> None:
 
 def test_a_bad_output_format_is_a_usage_error(workspace) -> None:
     result = tm(workspace, "-o", "xml", "stats")
-    assert result.exit_code == EXIT_USAGE
+    assert result.exit_code == EXIT_CONFIG
 
 
 def test_a_missing_config_is_a_usage_error(tmp_path) -> None:
     result = runner.invoke(app, ["--config", str(tmp_path / "absent.yaml"), "stats"])
-    assert result.exit_code == EXIT_USAGE
+    assert result.exit_code == EXIT_CONFIG
 
 
 # ── migrate ──────────────────────────────────────────────────────────────
@@ -101,12 +101,12 @@ def test_a_duplicate_instance_name_is_a_usage_error(workspace) -> None:
     tm(workspace, "migrate")
     tm(workspace, "instance", "add", "--name", "dupe", "--url", "http://a.test")
     result = tm(workspace, "instance", "add", "--name", "dupe", "--url", "http://b.test")
-    assert result.exit_code == EXIT_USAGE
+    assert result.exit_code == EXIT_CONFIG
 
 
 def test_editing_an_unknown_instance_is_not_found(workspace) -> None:
     tm(workspace, "migrate")
-    assert tm(workspace, "instance", "edit", "nope", "--name", "x").exit_code == EXIT_NOT_FOUND
+    assert tm(workspace, "instance", "edit", "nope", "--name", "x").exit_code == EXIT_CONFIG
 
 
 def test_an_instance_password_is_never_printed(workspace) -> None:
@@ -134,7 +134,7 @@ def test_tracker_and_policy(workspace) -> None:
 
 def test_an_unknown_tracker_is_not_found(workspace) -> None:
     tm(workspace, "migrate")
-    assert tm(workspace, "tracker", "show", "nope").exit_code == EXIT_NOT_FOUND
+    assert tm(workspace, "tracker", "show", "nope").exit_code == EXIT_CONFIG
 
 
 def test_hosts_can_be_bound_and_unbound(workspace) -> None:
@@ -158,13 +158,13 @@ def test_torrent_list_on_an_empty_mirror(workspace) -> None:
 def test_a_malformed_ref_is_a_usage_error(workspace) -> None:
     """Every row prints `instance/hash`, so that is what is accepted."""
     tm(workspace, "migrate")
-    assert tm(workspace, "torrent", "show", "not-a-ref").exit_code == EXIT_USAGE
-    assert tm(workspace, "torrent", "show", "abc/def").exit_code == EXIT_USAGE
+    assert tm(workspace, "torrent", "show", "not-a-ref").exit_code == EXIT_CONFIG
+    assert tm(workspace, "torrent", "show", "abc/def").exit_code == EXIT_CONFIG
 
 
 def test_an_unknown_torrent_is_not_found(workspace) -> None:
     tm(workspace, "migrate")
-    assert tm(workspace, "torrent", "show", "1/deadbeef").exit_code == EXIT_NOT_FOUND
+    assert tm(workspace, "torrent", "show", "1/deadbeef").exit_code == EXIT_CONFIG
 
 
 # ── content ──────────────────────────────────────────────────────────────
@@ -189,7 +189,7 @@ def test_content_groups_on_an_empty_database(workspace) -> None:
 
 def test_prowlarr_status_without_configuration_is_not_found(workspace) -> None:
     tm(workspace, "migrate")
-    assert tm(workspace, "prowlarr", "status").exit_code == EXIT_NOT_FOUND
+    assert tm(workspace, "prowlarr", "status").exit_code == EXIT_CONFIG
 
 
 def test_prowlarr_sync_without_configuration_fails_clearly(workspace) -> None:
@@ -242,7 +242,6 @@ def test_rotation_keeps_credentials_readable(workspace) -> None:
     tm(workspace, "migrate")
     tm(workspace, "instance", "add", "--name", "box", "--url", "http://b.test", "-p", "s3cret")
     assert tm(workspace, "-y", "secret", "rotate").exit_code == 0
-    assert "2 instance" not in tm(workspace, "doctor").stdout  # only one instance
     assert "credentials  1 instance(s) readable" in tm(workspace, "doctor").stdout
     assert (workspace.parent / "tm.db.key.old").exists()
 
@@ -253,9 +252,37 @@ def test_rotation_keeps_credentials_readable(workspace) -> None:
 def test_doctor_reports_fts5_and_wal(workspace) -> None:
     tm(workspace, "migrate")
     result = tm(workspace, "doctor")
-    assert result.exit_code == 0
+    # Exit 2 because no account is configured yet — a warning, not a fault.
+    assert result.exit_code == EXIT_WARNINGS
     assert "fts5  available" in result.stdout
     assert "journal  wal" in result.stdout
+
+
+def test_doctor_exits_zero_when_everything_is_fine(workspace) -> None:
+    tm(workspace, "migrate")
+    runner.invoke(
+        app, ["--config", str(workspace), "user", "set-password"], input="hunter2hunter2\n"
+    )
+    result = tm(workspace, "doctor")
+    assert result.exit_code == 0
+    assert "no problems found" in result.stdout
+
+
+def test_doctor_separates_warnings_from_faults(workspace) -> None:
+    """Exit 2 means "nothing is broken, but look at this"; a monitoring
+    script needs to tell that from a real failure."""
+    result = tm(workspace, "doctor")  # unmigrated: pending schema
+    assert result.exit_code == EXIT_WARNINGS
+    assert "warning(s)" in result.stderr
+
+
+def test_a_deliberate_exit_code_is_not_swallowed(workspace) -> None:
+    """typer.Exit subclasses RuntimeError, so a broad handler around the
+    command body will report a deliberate code as a generic failure and
+    collapse every documented exit code onto 1."""
+    result = tm(workspace, "doctor")
+    assert result.exit_code == EXIT_WARNINGS
+    assert "tm: 2" not in result.stderr
 
 
 def test_doctor_warns_about_a_missing_account(workspace) -> None:

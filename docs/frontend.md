@@ -1,12 +1,12 @@
 # Frontend
 
-No Node.js. No bundler. No transpiler. No `package.json`. The files in `web/` are served
-to the browser byte-for-byte as they are committed, embedded in the binary with
-`go:embed`.
+No Node.js. No bundler. No transpiler. No `package.json`. The files in `tm/web/` are
+served to the browser byte-for-byte as they are committed, shipped inside the wheel as
+package data.
 
 This is a hard constraint, not a preference to be traded away later: a contributor with
-only a Go toolchain must be able to edit the UI, and the released artifact must stay a
-single file. Everything below follows from it.
+only the project's own toolchain must be able to edit the UI, and an installed copy must
+need nothing beside it. Everything below follows from it.
 
 ## What that costs, and why it's affordable
 
@@ -29,11 +29,13 @@ that needs no JavaScript toolchain at all:
 $ make jscheck
 ```
 
-`jscheck` drives [esbuild](https://esbuild.github.io/), which is itself written in Go,
-to parse the whole module graph and resolve every import. It catches syntax errors and
-imports that name something a module does not export — the two mistakes that are
-otherwise invisible until the browser silently stops rendering. It does not type-check,
-and it is not a build step: the committed files are still what ships.
+`jscheck` walks the module graph from `main.js` and parses every file with
+[tree-sitter](https://tree-sitter.github.io/), which is a real parser available as a
+Python wheel — so this needs no JavaScript runtime either. It reports syntax errors,
+imports that resolve to nothing, bare specifiers that would 404 without an import map,
+and modules nothing reaches. Those are the mistakes that are otherwise invisible until
+the browser silently stops rendering. It does not type-check, and it is not a build
+step: the committed files are still what ships.
 
 **Target:** current Firefox, Chrome and Safari. No transpilation for older engines, no
 polyfills, no IE-era fallbacks.
@@ -100,7 +102,7 @@ declared in CSS so the geometry needs no measurement pass. This is what makes a 
 result set scroll at all without a framework.
 
 Two details of that make the difference between a table that lines up and one that does
-not, and both are asserted by tests in `web/layout_test.go`:
+not, and both are asserted by tests in `tests/test_frontend.py`:
 
 - **Columns are one grid track list**, `--table-cols` in `tokens.css`, applied to the
   header row and to every body row. A separate width list per row is how a header drifts
@@ -214,7 +216,7 @@ ctrl-click and "copy link address" all behave, and the status bar shows where a 
 goes. Their `href` is set at startup because only the router knows the base.
 
 **The server serves the shell from an allowlist, not a catch-all.** `appRoutes` in
-`internal/api/api.go` lists the pages; anything else is a 404. A catch-all would make a
+`tm/api/static.py` lists the pages; anything else is a 404. A catch-all would make a
 typo render a working-looking page and return a mistyped asset as HTML with a 200, which
 is a confusing way to find out a deploy is broken. A test keeps that list and
 `router.js`'s in step.
@@ -252,7 +254,7 @@ results only mean anything against the surface the chart actually renders on:
 | Worst adjacent normal-vision ΔE (≥ 15) | 19.6 | 19.3 |
 | Contrast vs surface (≥ 3:1) | 3 slots below | all pass |
 
-That run produced two obligations, and both are enforced by tests in `web/viz_test.go`:
+That run produced two obligations, and both are enforced by tests in `tests/test_frontend.py`:
 
 - **Relief for the sub-3:1 light slots.** Aqua (2.82:1), yellow (2.17:1) and magenta
   (2.69:1) sit under 3:1 on white. Every distribution bar therefore ships visible direct

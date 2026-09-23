@@ -7,7 +7,7 @@ from typing import Annotated
 import typer
 
 from tm.action import ACTIONS, Dispatcher, Params, Request
-from tm.cli import EXIT_PARTIAL, EXIT_USAGE, app
+from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_bytes, render, short_hash, truncate
 from tm.models import TorrentRef
@@ -24,12 +24,12 @@ def _parse_ref(value: str) -> TorrentRef:
     instance, _, torrent_hash = value.partition("/")
     if not torrent_hash:
         typer.echo(f"tm: {value!r} is not instance/hash", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        raise typer.Exit(EXIT_CONFIG)
     try:
         return TorrentRef(instance=int(instance), hash=torrent_hash)
     except ValueError as err:
         typer.echo(f"tm: {instance!r} is not an instance id", err=True)
-        raise typer.Exit(EXIT_USAGE) from err
+        raise typer.Exit(EXIT_CONFIG) from err
 
 
 @torrent_app.command("list")
@@ -182,7 +182,7 @@ def do_action(
             for failed in result.failed:
                 typer.echo(f"failed  {failed.name}: {failed.error}", err=True)
         if result.partial:
-            raise typer.Exit(EXIT_PARTIAL)
+            raise typer.Exit(EXIT_WARNINGS)
         if result.failed:
             raise typer.Exit(1)
 

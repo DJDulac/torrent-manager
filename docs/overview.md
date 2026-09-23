@@ -57,7 +57,7 @@ finish, and each is a separate, mature tool already.
   explicitly identified in [the data model](data-model.md).
 - **Degrade per instance, not globally.** One unreachable instance must not break the
   page. Its rows go stale-flagged; everything else keeps working.
-- **No build step in the frontend.** A contributor with only a Go toolchain must be able
+- **No build step in the frontend.** A contributor with only the project's own toolchain must be able
   to change the UI. This constrains the frontend, and that constraint is accepted.
 - **Every write is attributable.** Destructive actions are logged with who, what, which
   instance, and the instance's response.

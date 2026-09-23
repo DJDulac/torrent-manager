@@ -1,7 +1,8 @@
 # Data model
 
-SQLite, WAL mode, one file (default `./tm.db`). Driver: `modernc.org/sqlite` — pure Go,
-so `CGO_ENABLED=0` cross-compilation keeps working.
+SQLite, WAL mode, one file (default `./tm.db`), reached through the standard library's
+`sqlite3` wrapped by `aiosqlite`. That links the *system* libsqlite3, so FTS5 has to be
+present for search to work; `tm doctor` checks.
 
 Two categories of data live here, and the distinction matters:
 
@@ -281,8 +282,8 @@ CREATE TABLE content_scan (
 CREATE TABLE tracker_uploads (
   tracker_id       INTEGER PRIMARY KEY REFERENCES trackers(id) ON DELETE CASCADE,
   enabled          INTEGER NOT NULL DEFAULT 1,
-  title_format     TEXT    NOT NULL DEFAULT '',  -- Go template; blank = built-in
-  description      TEXT    NOT NULL DEFAULT '',  -- Go template producing BBCode
+  title_format     TEXT    NOT NULL DEFAULT '',  -- Jinja2 template; blank = built-in
+  description      TEXT    NOT NULL DEFAULT '',  -- Jinja2 template producing BBCode
   source_flag      TEXT    NOT NULL DEFAULT '',  -- info.source; changes the infohash
   set_private      INTEGER NOT NULL DEFAULT 1,
   announce_enc     BLOB,                         -- encrypted: it carries a passkey
@@ -357,14 +358,14 @@ and filtering 100k rows by tracker must not require a per-row URL parse.
 | `torrent_content` | while any instance holds the hash | nightly `DELETE` of orphans |
 | `content_drafts` | while the content is still grouped | nightly `DELETE` of orphans |
 
-A single maintenance goroutine runs the prune pass plus `PRAGMA incremental_vacuum` and
+A single maintenance task runs the prune pass plus `PRAGMA incremental_vacuum` and
 `PRAGMA optimize` once a day, at a configurable hour. All windows are configurable; the
 defaults are chosen so a 10k-torrent, 5-instance deployment stays comfortably under a
 few hundred megabytes.
 
 ## Migrations
 
-Numbered, forward-only SQL files in `migrations/`, embedded with `go:embed`:
+Numbered, forward-only SQL files in `tm/migrations/`, shipped as package data:
 
 ```
 migrations/0001_init.sql

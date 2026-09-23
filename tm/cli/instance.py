@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from tm.cli import EXIT_ERROR, app
+from tm.cli import EXIT_FAILURE, app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.models import Instance
@@ -152,7 +152,7 @@ def test_instance(
                     f"tm: {instance.name}: stored password cannot be decrypted; re-enter it",
                     err=True,
                 )
-                raise typer.Exit(EXIT_ERROR)
+                raise typer.Exit(EXIT_FAILURE)
             pool = Pool()
             try:
                 client = await pool.get(

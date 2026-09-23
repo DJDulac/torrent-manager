@@ -6,7 +6,7 @@ be answerable without attaching a debugger.
 
 ## Logging
 
-[zerolog](https://github.com/rs/zerolog), structured, JSON to stderr in production and
+[structlog](https://www.structlog.org/), structured, JSON to stderr in production and
 human-readable console output on a TTY (`log.format: auto`).
 
 ### Conventions

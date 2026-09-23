@@ -11,7 +11,7 @@ import typer
 import yaml
 
 from tm import __version__, secret
-from tm.cli import EXIT_ERROR, app
+from tm.cli import EXIT_FAILURE, EXIT_WARNINGS, app
 from tm.cli.common import confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes
 from tm.config import Config, locate
@@ -87,7 +87,7 @@ def show_secret(ctx: typer.Context) -> None:
         )
     except secret.SecretError as err:
         typer.echo(f"tm: {err}", err=True)
-        raise typer.Exit(EXIT_ERROR) from err
+        raise typer.Exit(EXIT_FAILURE) from err
     typer.echo(f"key source: {source}")
 
 
@@ -128,12 +128,14 @@ def doctor(ctx: typer.Context) -> None:
     state = state_of(ctx)
     cfg = state.cfg
     problems: list[str] = []
+    warnings: list[str] = []
 
     def ok(label: str, detail: str = "") -> None:
         typer.echo(f"  ok    {label}{('  ' + detail) if detail else ''}")
 
     def warn(label: str, detail: str) -> None:
         typer.echo(f"  warn  {label}  {detail}")
+        warnings.append(label)
 
     def bad(label: str, detail: str) -> None:
         typer.echo(f"  FAIL  {label}  {detail}")
@@ -171,9 +173,15 @@ def doctor(ctx: typer.Context) -> None:
 
                 ok("database", f"{cfg.database.path}  {format_bytes(await store.database_size())}")
 
-                await _check_account(store, ok, warn)
-                await _check_credentials(store, ok, bad)
-                await _check_prowlarr(store, ok, warn)
+                # The checks below read tables the migrations create, so on
+                # an unmigrated database they would fail with "no such
+                # table" — which says nothing about the actual problem.
+                if status.pending:
+                    warn("checks", "skipped until the schema is up to date")
+                else:
+                    await _check_account(store, ok, warn)
+                    await _check_credentials(store, ok, bad)
+                    await _check_prowlarr(store, ok, warn)
         except Exception as err:
             bad("database", str(err))
 
@@ -190,7 +198,12 @@ def doctor(ctx: typer.Context) -> None:
         typer.echo("")
         if problems:
             typer.echo(f"{len(problems)} problem(s): {', '.join(problems)}", err=True)
-            raise typer.Exit(EXIT_ERROR)
+            raise typer.Exit(EXIT_FAILURE)
+        if warnings:
+            # Exit 2 means "nothing is broken, but look at this", which is
+            # what lets a monitoring script treat the two differently.
+            typer.echo(f"{len(warnings)} warning(s): {', '.join(warnings)}", err=True)
+            raise typer.Exit(EXIT_WARNINGS)
         typer.echo("no problems found")
 
     run(body)
