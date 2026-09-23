@@ -3,6 +3,7 @@ content groups, prepared uploads, history and the overview."""
 
 from __future__ import annotations
 
+import platform
 import time
 from typing import Annotated, Any
 
@@ -15,7 +16,7 @@ from tm import upload as tm_upload
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.routes import Body, items
-from tm.models import ContentDraft, TorrentRef, UploadTemplate
+from tm.models import INSTANCE_OK, ContentDraft, TorrentRef, UploadTemplate
 from tm.store import GroupFilter, NotFoundError, ProwlarrConfig
 
 __all__ = ["read", "write"]
@@ -103,33 +104,108 @@ async def torrent_history(
 
 # ── Overview ─────────────────────────────────────────────────────────────
 
+#: The ranges the dashboard offers, mirrored in overview.js's RANGES.
+RANGES = {"24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400}
+
 
 @read.get("/overview")
 async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
-    """The homepage aggregate: totals, per-tracker and per-instance
-    breakdowns, recent activity and the scan's progress."""
-    window = int(request.query_params.get("window") or 30 * 86400)
-    since = int(time.time()) - window
+    """The dashboard in one request: process facts, totals, polling health,
+    and the throughput series for the selected range.
 
-    stats = await deps.store.stats()
-    trackers = await deps.store.list_trackers()
+    The instance and tracker lists are deliberately *not* repeated here —
+    the UI already holds them for its filter controls.
+    """
+    now = int(time.time())
+    range_key = request.query_params.get("range") or "24h"
+    window = RANGES.get(range_key)
+    if window is None:
+        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
+    since = now - window
+
+    totals = await deps.store.stats()
+    schema = await deps.store.schema_status()
     instances = await deps.store.list_instances()
-    scan = await deps.store.scan_progress()
-    audit = await deps.store.audit_summary(since)
+    trackers = await deps.store.list_trackers()
+    activity = await deps.store.audit_summary(since)
     series = await deps.store.hourly_totals("instance", since)
 
+    poll = {
+        "interval_seconds": int(deps.config.poll.interval.total_seconds()),
+        "tracker_refresh_seconds": int(deps.config.poll.tracker_refresh.total_seconds()),
+        "instances_configured": len(instances),
+        "instances_enabled": 0,
+        "instances_ok": 0,
+        # How long ago the least recently polled enabled instance last
+        # succeeded. It is the one number that says "polling has quietly
+        # stopped" without reading a table. -1 means "never polled at all",
+        # which is the stalest possible answer.
+        "stalest_success_age_seconds": 0,
+    }
+    for instance in instances:
+        if not instance.enabled:
+            continue
+        poll["instances_enabled"] += 1
+        if instance.state == INSTANCE_OK:
+            poll["instances_ok"] += 1
+        if instance.last_ok_at == 0:
+            poll["stalest_success_age_seconds"] = -1
+            continue
+        age = now - instance.last_ok_at
+        if poll["stalest_success_age_seconds"] >= 0 and age > poll["stalest_success_age_seconds"]:
+            poll["stalest_success_age_seconds"] = age
+
+    prowlarr: dict[str, Any] = {
+        "configured": False,
+        "enabled": False,
+        "indexers": sum(1 for k in trackers if k.prowlarr_synced),
+        "last_sync_at": 0,
+        "last_error": "",
+    }
+    try:
+        cfg = await deps.store.get_prowlarr()
+    except NotFoundError:
+        pass  # optional throughout
+    else:
+        prowlarr.update(
+            configured=True,
+            enabled=cfg.enabled,
+            last_sync_at=cfg.last_sync_at,
+            last_error=cfg.last_error,
+        )
+
     return {
-        "stats": stats.as_json(),
-        "trackers": [t.model_dump() for t in trackers],
-        "instances": [i.model_dump() for i in instances],
-        "content": scan.as_json(),
-        "activity": audit.as_json(),
+        "app": {
+            "version": deps.version,
+            "commit": deps.commit,
+            "python_version": platform.python_version(),
+            # The dashboard's runtime row is labelled from the Go build; it
+            # reads go_version, so that key carries the Python version
+            # rather than the frontend being changed to match.
+            "go_version": f"Python {platform.python_version()}",
+            "started_at": int(deps.started.timestamp()),
+            "uptime_seconds": max(0, now - int(deps.started.timestamp())),
+            "schema_version": schema.applied,
+            "schema_available": schema.available,
+            "db_size_bytes": await deps.store.database_size(),
+            "revision": deps.store.revision,
+            "sessions": await deps.store.count_sessions(),
+            "sse_clients": deps.hub.client_count,
+        },
+        "totals": totals.as_json(),
+        "poll": poll,
+        "prowlarr": prowlarr,
+        "retention": {
+            "samples_hours": int(deps.config.database.retain_samples.total_seconds() // 3600),
+            "rollups_hours": int(deps.config.database.retain_rollups.total_seconds() // 3600),
+            "audit_hours": int(deps.config.database.retain_audit.total_seconds() // 3600),
+            "maintenance_hour": deps.config.database.maintenance_hour,
+        },
+        "activity": activity.as_json(),
+        # Cumulative per hour, instance-wide. The client differences
+        # consecutive points to get per-hour throughput.
         "series": [p.as_json() for p in series],
-        "unattributed": [
-            {"host": h.host, "torrents": h.torrents}
-            for h in (await deps.store.unattributed_hosts())[:10]
-        ],
-        "generated_at": int(time.time()),
+        "range": range_key,
     }
 
 

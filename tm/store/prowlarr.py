@@ -26,7 +26,14 @@ class ProwlarrConfig:
     undecryptable: bool = False
 
     def as_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"base_url": self.base_url, "enabled": self.enabled}
+        # `configured` is what the settings page branches on. A row that
+        # exists at all means Prowlarr is set up; without this key the page
+        # reads undefined and reports a working server as unconfigured.
+        out: dict[str, Any] = {
+            "configured": True,
+            "base_url": self.base_url,
+            "enabled": self.enabled,
+        }
         if self.last_sync_at:
             out["last_sync_at"] = self.last_sync_at
         if self.last_error:
