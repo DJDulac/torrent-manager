@@ -424,6 +424,54 @@ async def test_real_assets_win_with_the_right_type(
     assert response.headers["cache-control"] == "no-cache"
 
 
+@pytest.mark.parametrize(
+    ("path", "target"),
+    [
+        ("/content/abc123/js/main.js", "/js/main.js"),
+        ("/library/video/js/main.js", "/js/main.js"),
+        ("/library/video/movies/css/base.css", "/css/base.css"),
+        ("/library/work/12/assets/favicon.svg", "/assets/favicon.svg"),
+    ],
+)
+async def test_assets_beneath_a_deep_page_redirect_to_the_root(
+    signed_in: httpx.AsyncClient, path: str, target: str
+) -> None:
+    """index.html loads its script and styles by relative URL. Opened at
+    /library/video/movies, the browser asks for /library/video/js/main.js.
+    Answering with the app shell left the page blank; answering with the
+    file in place made main.js believe the app lived at /library/video/,
+    because the router and API client read their base off import.meta.url.
+    A redirect puts the module at its real address."""
+    response = await signed_in.get(path)
+    assert response.status_code == 302
+    assert response.headers["location"] == target
+
+
+async def test_the_asset_redirect_keeps_the_base_path(app, signed_in: httpx.AsyncClient) -> None:
+    """Behind a reverse proxy serving tm under /tm, the canonical script is
+    /tm/js/main.js; a redirect to /js/main.js would leave the proxy."""
+    app.state.test_deps.config.server.base_path = "/tm/"
+    response = await signed_in.get("/library/video/movies/js/main.js")
+    assert response.headers["location"] == "/tm/js/main.js"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/library/video/js/../../../pyproject.toml",
+        "/library/js/../../pyproject.toml",
+        "/nosuchpage/js/main.js",
+    ],
+)
+async def test_assets_beneath_a_page_stay_contained(
+    signed_in: httpx.AsyncClient, path: str
+) -> None:
+    response = await signed_in.get(path)
+    assert "text/javascript" not in response.headers.get("content-type", "")
+    assert b"[project]" not in response.content
+    assert "pyproject" not in response.headers.get("location", "")
+
+
 async def test_login_page_works_without_a_session(client: httpx.AsyncClient) -> None:
     """A broken script must not lock the operator out of a service they are
     trying to debug."""

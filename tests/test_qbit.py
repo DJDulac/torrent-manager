@@ -388,9 +388,7 @@ async def test_ensure_category_tolerates_losing_a_race(client, fake: FakeQbit) -
     assert len(fake.calls_to("/createCategory")) == 1, "the race was actually run"
 
 
-async def test_ensure_category_reports_a_create_that_really_failed(
-    client, fake: FakeQbit
-) -> None:
+async def test_ensure_category_reports_a_create_that_really_failed(client, fake: FakeQbit) -> None:
     """A 409 for an invalid name leaves no category behind; that must not be
     mistaken for having lost a race."""
     with pytest.raises(QbitError):

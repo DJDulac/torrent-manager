@@ -94,6 +94,13 @@ button.ghost { background: transparent; border-color: transparent; color: var(--
 button.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
 button.small { padding: 3px 8px; font-size: var(--fs-sm); }
 
+/* The hidden attribute means hidden. Any rule that sets display — a
+   `.filterbar { display: flex }` — otherwise outranks the browser's own
+   [hidden] style, and the element shows anyway: the torrent filter bar sat
+   on every page that way. The per-element [hidden] rules elsewhere predate
+   this one and are now redundant, but harmless. */
+[hidden] { display: none !important; }
+
 .visually-hidden {
   position: absolute;
   width: 1px; height: 1px;

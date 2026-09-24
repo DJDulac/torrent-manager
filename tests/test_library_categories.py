@@ -37,12 +37,23 @@ async def add_work(store: Store, sub_id: int, key: str, *, releases: int = 1) ->
 async def test_the_seed_is_categories_txt(store: Store) -> None:
     tree = await store.category_tree()
     assert [t.name for t in tree] == [
-        "Applications", "Audios", "Ebooks", "Formations", "Video Games", "Video", "XXX",
+        "Applications",
+        "Audios",
+        "Ebooks",
+        "Formations",
+        "Video Games",
+        "Video",
+        "XXX",
     ]
     assert sum(len(t.children) for t in tree) == 36
     video = next(t for t in tree if t.slug == "video")
     assert [c.name for c in video.children] == [
-        "Documentaries", "TV Shows", "Movies", "Series", "Shows & Concerts", "Sports",
+        "Documentaries",
+        "TV Shows",
+        "Movies",
+        "Series",
+        "Shows & Concerts",
+        "Sports",
         "Videos-Clips",
     ]
 
@@ -62,7 +73,7 @@ async def test_the_video_kinds(store: Store) -> None:
 
 
 async def test_a_slug_is_unique_among_siblings_only(store: Store) -> None:
-    """"movies" exists under both Video and XXX."""
+    """ "movies" exists under both Video and XXX."""
     assert (await store.resolve_category("video/movies")).id != (
         await store.resolve_category("xxx/movies")
     ).id
@@ -214,9 +225,12 @@ async def test_deleting_to_unsorted_keeps_every_release(store: Store) -> None:
     await add_work(store, movies.id, "furiosa 2024", releases=3)
     await store.delete_category(movies.id, move_to=UNSORTED)
     assert await store.fetch_value("SELECT COUNT(*) FROM works") == 0
-    assert await store.fetch_value(
-        "SELECT COUNT(*) FROM releases WHERE work_id IS NULL AND placed_by = ''"
-    ) == 3
+    assert (
+        await store.fetch_value(
+            "SELECT COUNT(*) FROM releases WHERE work_id IS NULL AND placed_by = ''"
+        )
+        == 3
+    )
 
 
 async def test_deleting_into_another_subcategory_merges_same_titles(store: Store) -> None:
@@ -231,9 +245,7 @@ async def test_deleting_into_another_subcategory_merges_same_titles(store: Store
     after = await store.get_category(movies.id)
     assert after.works == 2
     assert after.releases == 4
-    assert await store.fetch_value(
-        "SELECT COUNT(*) FROM releases WHERE work_id = ?", (kept,)
-    ) == 3
+    assert await store.fetch_value("SELECT COUNT(*) FROM releases WHERE work_id = ?", (kept,)) == 3
 
 
 async def test_deleting_into_a_subcategory_of_another_kind_is_refused(store: Store) -> None:

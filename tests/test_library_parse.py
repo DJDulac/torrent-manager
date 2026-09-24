@@ -147,3 +147,20 @@ def test_clean_name_keeps_a_dot_that_ends_a_word() -> None:
 
 def test_title_key_matches_the_content_group_normaliser() -> None:
     assert title_key("Some.Release-GRP") == title_key("some release grp") == "some release grp"
+
+
+def test_a_parenthesised_uploader_tag_is_not_the_title() -> None:
+    parsed = parse("(BDX) Sunstone T01 à T07 (Stjepan Sejic) [Digitale 1920] (CBZ) FR", "book")
+    assert parsed.title == "Sunstone"
+
+
+def test_a_volume_range_that_repeats_its_marker() -> None:
+    parsed = parse("(BDX) Sunstone T01 à T07 (Stjepan Sejic) [Digitale 1920] (CBZ) FR", "book")
+    assert (parsed.episode_from, parsed.episode_to) == (1, 7)
+
+
+def test_a_parenthesis_inside_the_title_stays() -> None:
+    """Only a short tag in front is an uploader's; later parentheses are
+    the title's."""
+    parsed = parse("Le Peuple des Brumes (Integrale) T01", "book")
+    assert parsed.title == "Le Peuple des Brumes (Integrale)"

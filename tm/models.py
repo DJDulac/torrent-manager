@@ -491,6 +491,26 @@ class HeldCopy(APIModel):
     tracker: str = ""
 
 
+class TrackerCounts(APIModel):
+    """WITH / IGNORED / WITHOUT for one row, over the trackers that count:
+    those you hold torrents on or have a policy for, plus any an import
+    recorded presence on. Each tracker is in exactly one of the three."""
+
+    present: int = 0
+    ignored: int = 0
+    missing: int = 0
+
+
+class ReleasePresence(APIModel):
+    """Presence on a tracker known from an import rather than a held
+    torrent: a snapshot, dated."""
+
+    tracker: str = ""
+    url: str = omit_empty("")
+    source: str = ""
+    seen_at: int = 0
+
+
 class LibraryRelease(APIModel):
     """One specific upload, and where it has been filed."""
 
@@ -512,6 +532,81 @@ class LibraryRelease(APIModel):
     # A held torrent whose qBittorrent category is not one of its
     # subcategory's names, while that subcategory has a primary to apply.
     qbit_mismatch: bool = False
+    # Filled in by the work view only.
+    presence: list[ReleasePresence] = Field(default_factory=list)
+    texts: list[str] = Field(default_factory=list)
+    trackers: TrackerCounts | None = None
+
+
+class WorkRow(APIModel):
+    """One row of a library list: a title and what it adds up to."""
+
+    id: int = 0
+    title: str = ""
+    year: int = 0
+    kind: str = ""
+    subcategory: int = 0
+    subcategory_name: str = ""
+    path: str = ""
+    releases: int = 0
+    # Of the primary release — held first, then the largest — except for a
+    # series, where it is the total over its releases.
+    size: int = 0
+    file_count: int = 0
+    held: bool = False
+    # Series and books: how many seasons, and how many distinct positions
+    # (episodes, volumes) the releases cover.
+    seasons: int = 0
+    episodes: int = 0
+    trackers: TrackerCounts = Field(default_factory=TrackerCounts)
+    locked: bool = False
+
+
+class TrackerState(APIModel):
+    """Where one tracker stands for a work, and why."""
+
+    slug: str = ""
+    name: str = ""
+    # present | ignored | missing
+    state: str = ""
+    # present: held | imported. ignored: category | parent | work.
+    via: str = ""
+    url: str = omit_empty("")
+    seen_at: int = omit_empty(0)
+    # Whether a per-work override is set, and which way.
+    override: bool | None = None
+
+
+class PositionEntry(APIModel):
+    """One episode, episode range, season pack or volume, and the
+    releases covering it."""
+
+    label: str = ""
+    episode_from: int | None = None
+    episode_to: int | None = None
+    releases: list[int] = Field(default_factory=list)
+    trackers: TrackerCounts = Field(default_factory=TrackerCounts)
+
+
+class PositionGroup(APIModel):
+    """A season (or, for a book, its volumes) and what it holds."""
+
+    label: str = ""
+    season: int | None = None
+    season_to: int | None = None
+    entries: list[PositionEntry] = Field(default_factory=list)
+    trackers: TrackerCounts = Field(default_factory=TrackerCounts)
+
+
+class WorkDetail(APIModel):
+    work: WorkRow = Field(default_factory=WorkRow)
+    overview: str = ""
+    tmdb_id: int = 0
+    tmdb_type: str = ""
+    tmdb_state: str = ""
+    trackers: list[TrackerState] = Field(default_factory=list)
+    releases: list[LibraryRelease] = Field(default_factory=list)
+    groups: list[PositionGroup] = Field(default_factory=list)
 
 
 # ── Preparing an upload ──────────────────────────────────────────────────

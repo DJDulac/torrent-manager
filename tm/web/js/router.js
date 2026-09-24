@@ -12,11 +12,12 @@
 // HTML — which matters, because these files are served byte-for-byte as
 // they are committed.
 
-const ROUTES = ['overview', 'torrents', 'trackers', 'content', 'search', 'settings'];
+const ROUTES = ['overview', 'torrents', 'library', 'trackers', 'content', 'search', 'settings'];
 const DEFAULT_ROUTE = 'overview';
 
-// Pages that address a single resource: /content/<group key>.
-const WITH_PARAM = new Set(['content']);
+// Pages that address something within them: /content/<group key>, and
+// /library/<category>/<subcategory>, /library/work/<id>, /library/unsorted.
+const WITH_PARAM = new Set(['content', 'library']);
 
 // import.meta.url is this file at <base>/js/router.js, so its grandparent
 // is the application root.
@@ -56,7 +57,11 @@ export function parse(location = window.location) {
 /** Build the URL for a page. */
 export function href(view, { param = '', query = null } = {}) {
   let path = ROUTES.includes(view) ? view : DEFAULT_ROUTE;
-  if (param && WITH_PARAM.has(path)) path += `/${encodeURIComponent(param)}`;
+  // Each segment is encoded on its own, so /library/video/movies stays a
+  // readable path rather than becoming /library/video%2Fmovies.
+  if (param && WITH_PARAM.has(path)) {
+    path += `/${String(param).split('/').map(encodeURIComponent).join('/')}`;
+  }
 
   const url = resolve(path);
   if (query) {

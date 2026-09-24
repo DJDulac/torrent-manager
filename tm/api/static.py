@@ -32,7 +32,9 @@ __all__ = ["APP_ROUTES", "asset_root", "is_app_route", "static_handler"]
 #: which is a confusing way to discover a broken deploy.
 #:
 #: A test keeps this list in step with the frontend's own router.
-APP_ROUTES = frozenset({"overview", "torrents", "trackers", "content", "search", "settings"})
+APP_ROUTES = frozenset(
+    {"overview", "torrents", "library", "trackers", "content", "search", "settings"}
+)
 
 
 def asset_root() -> Path:
@@ -63,6 +65,37 @@ def _resolve(root: Path, clean: str) -> Path | None:
     except ValueError:
         return None
     return candidate if candidate.is_file() else None
+
+
+#: The top-level asset directories. index.html refers to them by relative
+#: URL, so the base path stays out of the committed HTML.
+ASSET_DIRS = ("js/", "css/", "assets/")
+
+
+def _asset_under_page(clean: str) -> str | None:
+    """The canonical path of an asset requested from beneath a page.
+
+    index.html loads ``js/main.js`` and its stylesheets by relative URL, so
+    a page opened at /library/video/movies asks for
+    /library/video/js/main.js. That is an app route, so it used to get the
+    application shell as its script, and the page was blank — on a reload,
+    a bookmark, or a link from elsewhere, though never while navigating
+    inside the app. The same was true of /content/<key> since the Go build.
+
+    The answer is a redirect, not the file: the router and the API client
+    derive the application's base from ``import.meta.url``, and a module's
+    URL is where it was finally fetched from. Served in place, main.js
+    would believe the app lived at /library/video/ and every API call would
+    miss.
+    """
+    parts = clean.split("/")
+    if len(parts) < 3 or parts[0] not in APP_ROUTES:
+        return None
+    for start in range(1, len(parts) - 1):
+        tail = "/".join(parts[start:])
+        if tail.startswith(ASSET_DIRS):
+            return tail
+    return None
 
 
 def _serve(path: Path) -> FileResponse:
@@ -102,6 +135,10 @@ async def static_handler(request: Request) -> Response:
         found = _resolve(root, clean)
         if found is not None:
             return _serve(found)
+        tail = _asset_under_page(clean)
+        if tail is not None and _resolve(root, tail) is not None:
+            base = deps_of(request).config.server.base_path.rstrip("/")
+            return RedirectResponse(f"{base}/{tail}", status_code=302)
 
     if not is_app_route(clean):
         return Response(status_code=404, content="not found", media_type="text/plain")

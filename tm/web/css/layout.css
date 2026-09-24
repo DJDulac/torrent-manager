@@ -1,5 +1,8 @@
 .app {
   display: grid;
+  /* minmax(0, …): a grid column otherwise sizes to its widest item's
+     min-content, and one unbreakable row would widen all three. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--header-height) auto 1fr;
   height: 100vh;
   height: 100dvh;
@@ -128,7 +131,19 @@ dl.kv dd { margin: 0; word-break: break-word; }
 
 @media (max-width: 720px) {
   .summary { display: none; }
-  .topbar { gap: var(--sp-2); }
+  /* One row of brand, six views and four controls is ~800px: on a phone
+     it pushed every page sideways. The header grows to two rows instead,
+     and the views get the second one to themselves, scrolling within it
+     rather than taking the page with them. */
+  .app { grid-template-rows: auto auto 1fr; }
+  .topbar { gap: var(--sp-2); flex-wrap: wrap; padding-block: var(--sp-2); }
+  .topbar nav {
+    order: 1;
+    flex: 1 0 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .topbar nav a { flex: none; }
 }
 
 /* Nav entries are links so they behave like links, but they read as the

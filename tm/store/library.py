@@ -32,6 +32,10 @@ __all__ = ["UNSORTED", "LibraryQueries", "slugify"]
 #: Unsorted rather than into another subcategory.
 UNSORTED = "unsorted"
 
+#: Library URLs are /library/<category>/<subcategory>, and these two words
+#: are pages of their own there: /library/work/<id> and /library/unsorted.
+RESERVED_TOP_SLUGS = frozenset({"work", "unsorted"})
+
 
 def slugify(name: str) -> str:
     """A URL segment from a display name: ``Shows & Concerts`` →
@@ -176,6 +180,8 @@ class LibraryQueries(StoreBase):
                 raise InvalidError(f"unknown kind {kind!r}; expected one of {', '.join(KINDS)}")
         elif kind:
             raise InvalidError("a top-level category holds no content, so it has no kind")
+        elif slug in RESERVED_TOP_SLUGS:
+            raise InvalidError(f"{slug!r} is reserved for a library page; choose another slug")
 
         stamp = now()
         try:
@@ -275,6 +281,12 @@ class LibraryQueries(StoreBase):
                 raise InvalidError(f"{slug!r} has no characters usable in a URL")
         if position is not None:
             fields["position"] = position
+
+        final_slug = fields.get("slug", current.slug)
+        if not new_parent and final_slug in RESERVED_TOP_SLUGS:
+            raise InvalidError(
+                f"{final_slug!r} is reserved for a library page; choose another slug"
+            )
 
         assignments = ", ".join(f"{column} = ?" for column in fields)
         try:

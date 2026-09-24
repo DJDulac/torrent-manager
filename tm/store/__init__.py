@@ -24,6 +24,8 @@ from tm.store.base import (
     placeholders,
     split_tags,
 )
+from tm.store.browse import SORTS as WORK_SORTS
+from tm.store.browse import BrowseQueries, Universe, WorkFilter, WorkPage
 from tm.store.content import (
     ContentGroupDetail,
     ContentQueries,
@@ -78,6 +80,7 @@ class Store(
     ProwlarrQueries,
     LibraryQueries,
     ReleaseQueries,
+    BrowseQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -89,8 +92,10 @@ __all__ = [
     "SAMPLE_BUCKET",
     "SORT_COLUMNS",
     "UNSORTED",
+    "WORK_SORTS",
     "AssignReport",
     "AuditSummary",
+    "BrowseQueries",
     "CategoryUsage",
     "ContentGroupDetail",
     "Cursor",
@@ -118,9 +123,12 @@ __all__ = [
     "TagUsage",
     "TorrentPage",
     "UnattributedHost",
+    "Universe",
     "UnsortedFilter",
     "UnsortedPage",
     "User",
+    "WorkFilter",
+    "WorkPage",
     "WriteBack",
     "decode_cursor",
     "encode_cursor",

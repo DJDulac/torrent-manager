@@ -54,17 +54,22 @@ _EXTENSION = re.compile(
 )
 _BRACKETED = re.compile(r"\[[^\]]*\]|\{[^}]*\}")
 _YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_MARKER = r"(?:tome|t|vol(?:ume)?|v|n[°o]|#)"
 _VOLUME = re.compile(
-    r"\b(?:tome|t|vol(?:ume)?|v|n[°o]|#)\s*\.?\s*(\d{1,4})(?:\s*(?:à|a|-|to|&)\s*(\d{1,4}))?\b",
+    # "T12", "Tome 1 à 4", and "T01 à T07" — the second number may repeat
+    # the marker.
+    rf"\b{_MARKER}\s*\.?\s*(\d{{1,4}})(?:\s*(?:à|a|-|to|&)\s*(?:{_MARKER}\s*\.?\s*)?(\d{{1,4}}))?\b",
     re.IGNORECASE,
 )
+# An uploader's or team's tag in front of the name: "(BDX) Sunstone",
+# "[ALBUMX] Omphalos". Short, and first — a parenthesis further in is part
+# of the title ("Le Peuple des Brumes (Intégrale)").
+_LEADING_TAG = re.compile(r"^\s*[\[(][^\])]{1,12}[\])]\s*")
 
 
 def unaccent(text: str) -> str:
     """``Amélie`` → ``Amelie``: decompose, then drop the combining marks."""
-    return "".join(
-        c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)
-    )
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
 def title_key(text: str) -> str:
@@ -139,7 +144,7 @@ def _series(name: str, hint: str) -> Parsed:
 
 
 def _music(name: str, hint: str) -> Parsed:
-    text = clean_name(_BRACKETED.sub(" ", hint or name))
+    text = clean_name(_BRACKETED.sub(" ", _LEADING_TAG.sub("", hint or name)))
     year_match = _YEAR.search(text)
     year = int(year_match.group(1)) if year_match else 0
     # Drop a parenthesised year or format: "(2019)", "(FLAC 24bit)".
@@ -164,7 +169,7 @@ def _music(name: str, hint: str) -> Parsed:
 
 
 def _book(name: str, hint: str) -> Parsed:
-    text = clean_name(_BRACKETED.sub(" ", hint or name))
+    text = clean_name(_BRACKETED.sub(" ", _LEADING_TAG.sub("", hint or name)))
     parts = [p.strip() for p in text.split(" - ") if p.strip()]
     for index, part in enumerate(parts):
         match = _VOLUME.search(part)

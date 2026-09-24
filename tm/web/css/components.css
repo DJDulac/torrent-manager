@@ -109,7 +109,11 @@ table.grid th, table.grid td {
 table.grid th { color: var(--text-muted); font-weight: 600; white-space: nowrap; }
 table.grid td.num, table.grid th.num { text-align: right; }
 table.grid tbody tr:hover { background: var(--bg-hover); }
-.table-scroll { overflow-x: auto; }
+/* position: relative makes the scroller the containing block of anything
+   absolutely positioned inside it — .visually-hidden text in a cell, say.
+   Without it such text resolves against the viewport, escapes the clip,
+   and widens the whole page on a phone. */
+.table-scroll { overflow-x: auto; position: relative; }
 
 /* Sparkline */
 .sparkline { width: 100%; height: 56px; display: block; }
@@ -241,3 +245,55 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
   max-height: 50vh;
   overflow-y: auto;
 }
+
+/* ── Library ─────────────────────────────────────────────────────────── */
+
+.breadcrumb { font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: var(--sp-2); }
+.lib-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.lib-head h1 { margin: 0; font-size: var(--fs-xl); }
+.lib-overview { max-width: 70ch; color: var(--text-muted); }
+.lib-actions { justify-content: flex-start; gap: var(--sp-2); }
+
+/* The home page: one card per category, as many columns as fit. */
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: var(--sp-4);
+}
+.lib-category h2 { margin-top: 0; font-size: var(--fs-lg); }
+.lib-subs { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-1); }
+.lib-unsorted { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.lib-unsorted p { margin: 0; }
+.lib-subnav { margin-bottom: var(--sp-3); }
+.lib-subnav a { text-decoration: none; }
+.lib-file-bar { align-items: center; }
+
+/* 3/1/4: with it, ignored, without it. Colour is a second channel only;
+   the order and the tooltip carry the meaning. */
+.tcount { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-faint); }
+.tcount .present { color: var(--ok); }
+.tcount .ignored { color: var(--text-muted); }
+.tcount .missing { color: var(--warn); font-weight: 600; }
+.tcount .none { color: var(--text-faint); }
+
+.lib-season h3 { font-size: var(--fs-md); display: flex; gap: var(--sp-2); align-items: baseline; }
+.lib-season table { margin-bottom: var(--sp-3); }
+
+/* Descriptions and NFOs: NFOs are drawn with box characters in a fixed
+   width, so they keep their line breaks and scroll rather than wrap. */
+.lib-text {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  background: var(--bg-sunken);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+}
+
+.lib-pick { max-height: 40vh; overflow-y: auto; display: grid; gap: var(--sp-1); margin-top: var(--sp-2); }
+
+/* A size or a count split across two lines ("1.0 / GiB") reads as two
+   values; numeric cells stay on one. */
+.grid td.num { white-space: nowrap; }

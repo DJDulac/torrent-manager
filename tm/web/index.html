@@ -23,7 +23,7 @@
       <a data-view="overview" data-route href="overview" aria-current="page">Overview</a>
       <a data-view="torrents" data-route href="torrents">Torrents</a>
       <a data-view="trackers" data-route href="trackers">Trackers</a>
-      <a data-view="content" data-route href="content">Content</a>
+      <a data-view="library" data-route href="library">Library</a>
       <a data-view="search" data-route href="search">Search</a>
       <a data-view="settings" data-route href="settings">Settings</a>
     </nav>
@@ -167,6 +167,10 @@
     </section>
 
     <!-- Content: torrents grouped by the content they carry -->
+    <section class="view padded" id="view-library" hidden>
+      <div id="library-root"><p class="hint">Loading…</p></div>
+    </section>
+
     <section class="view padded" id="view-content" hidden>
       <div class="card" id="content-scan" data-state="running">
         <div class="scan-row">

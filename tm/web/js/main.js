@@ -15,12 +15,24 @@ import * as settings from './settings.js';
 import * as overview from './overview.js';
 import * as content from './content.js';
 import * as libraryAdmin from './library-admin.js';
+import * as library from './library.js';
 import * as fmt from './format.js';
 
 let table = null;
 let renderFilterBar = () => {};
 let instances = [];
 let trackers = [];
+// Every piece of module state is declared here, before init() runs. init()
+// routes synchronously — router.start() calls applyRoute before its first
+// await — and a `let` further down the module is still in its temporal dead
+// zone at that point. The first applyRoute of every page load used to throw
+// there, so a page opened directly by URL never ran its loader; only the
+// default Overview, visible without JavaScript, looked right.
+let currentView = null;
+let loadedQuery = null;
+// Whether this session opened the drawer, so closing it can step back
+// rather than leaving a history entry that would reopen it.
+let drawerPushed = false;
 
 init().catch((err) => {
   actions.reportError(err, 'Could not start');
@@ -73,8 +85,6 @@ async function init() {
 
 // ── Routing ───────────────────────────────────────────────────────────────
 
-let currentView = null;
-let loadedQuery = null;
 
 /** Put the application in the state the URL describes.
  *
@@ -100,6 +110,7 @@ async function applyRoute(route) {
     libraryAdmin.refresh();
   }
   if (route.view === 'content') content.load({ open: route.param });
+  if (route.view === 'library') library.load(route.param, route.query);
 
   // The drawer follows the query rather than the path: it overlays the
   // list it was opened from, and the list's filters have to survive it.
@@ -141,6 +152,8 @@ async function refreshReference() {
     overview.refresh(instances, trackers);
     content.setTrackers(trackers);
     libraryAdmin.setTrackers(trackers);
+    library.setTrackers(trackers);
+    library.setInstances(instances);
 
     populateOptions($('#f-instance'), instances, {
       value: (i) => i.id,
@@ -399,10 +412,6 @@ function jumpToTorrents(patch) {
     query: toQuery({ sort: store.filter.sort, ...patch }),
   });
 }
-
-// Whether this session opened the drawer, so closing it can step back
-// rather than leaving a history entry that would reopen it.
-let drawerPushed = false;
 
 function openDetail(key) {
   if (store.filter.open === key) return;

@@ -13,7 +13,7 @@ from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError
 from tm.api.routes import Body, items
 from tm.models import TorrentRef
-from tm.store import UnsortedFilter, WriteBack
+from tm.store import UnsortedFilter, WorkFilter, WriteBack
 
 __all__ = ["read", "write"]
 
@@ -315,3 +315,47 @@ async def sync(deps: DepsDep) -> dict[str, int]:
         "merged": report.merged,
         "placed": report.placed,
     }
+
+
+# ── Browsing ─────────────────────────────────────────────────────────────
+
+
+@read.get("/library/works")
+async def list_works(request: Request, deps: DepsDep) -> dict[str, Any]:
+    """Works, filtered by ``category`` — a subcategory's path, or a
+    top-level category's for all of its subcategories at once — and ``q``;
+    ordered by ``sort``."""
+    params = request.query_params
+    subcategories: list[int] = []
+    if params.get("category"):
+        target = await deps.store.resolve_category(params["category"])
+        subcategories = [c.id for c in target.children] if not target.parent else [target.id]
+        if not subcategories:
+            # A top-level category with no subcategories holds nothing; an
+            # empty filter would mean "everything" instead.
+            return {"items": [], "total": 0}
+    limit = params.get("limit") or ""
+    page = await deps.store.works_page(
+        WorkFilter(
+            subcategories=subcategories,
+            query=params.get("q") or "",
+            sort=params.get("sort") or "title",
+            limit=int(limit) if limit.isdigit() else 0,
+            cursor=params.get("cursor") or "",
+        )
+    )
+    out: dict[str, Any] = {"items": [w.model_dump() for w in page.items], "total": page.total}
+    if page.next_cursor:
+        out["next_cursor"] = page.next_cursor
+    return out
+
+
+@read.get("/library/works/{work_id}")
+async def get_work(work_id: int, deps: DepsDep) -> dict[str, Any]:
+    return (await deps.store.work_detail(work_id)).model_dump()
+
+
+@read.get("/library/releases/{release_id}/texts/{kind}")
+async def release_text(release_id: int, kind: str, deps: DepsDep) -> dict[str, str]:
+    """A description or NFO carried over from an import."""
+    return {"kind": kind, "body": await deps.store.release_text(release_id, kind)}

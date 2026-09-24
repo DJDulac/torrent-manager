@@ -79,7 +79,13 @@ def run[T](body: Callable[[], Coroutine[Any, Any, T]]) -> T:
         # a different thing for a script to retry than a bad password.
         typer.echo(f"tm: {err}", err=True)
         raise typer.Exit(EXIT_UNREACHABLE) from err
-    except (NotFoundError, DuplicateError, InvalidError, ValidationFailed, NotConfiguredError) as err:
+    except (
+        NotFoundError,
+        DuplicateError,
+        InvalidError,
+        ValidationFailed,
+        NotConfiguredError,
+    ) as err:
         typer.echo(f"tm: {err}", err=True)
         raise typer.Exit(EXIT_CONFIG) from err
     except (StoreError, secret.SecretError) as err:

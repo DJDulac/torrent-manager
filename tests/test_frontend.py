@@ -189,3 +189,16 @@ def test_the_login_page_needs_no_module_script() -> None:
     trying to debug."""
     html = read("login.html")
     assert 'type="module"' not in html, "login.html must work without ES modules"
+
+
+def test_main_declares_its_state_before_init_runs() -> None:
+    """init() routes synchronously, before its first await. A module-level
+    `let` below the init() call is still in its temporal dead zone then,
+    and the first route of every page load threw on it — silently, as an
+    unhandled rejection, leaving a directly opened page without its loader.
+    """
+    source = read("js", "main.js")
+    call = re.search(r"^init\(\)", source, re.M)
+    assert call, "the init() call was not found in main.js"
+    late = re.findall(r"^let (\w+)", source[call.end() :], re.M)
+    assert not late, f"declared after init() runs: {late}"
