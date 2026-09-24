@@ -154,6 +154,8 @@ class Item:
             out["categories"] = [c.model_dump() for c in self.categories]
         if self.infohash:
             out["infohash"] = self.infohash
+        # Omitted when empty, as in the Go build. The results table guards
+        # both — `info_url` in a ternary, `flags` behind `|| []`.
         if self.info_url:
             out["info_url"] = self.info_url
         if self.flags:

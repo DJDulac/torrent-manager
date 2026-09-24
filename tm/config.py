@@ -215,8 +215,12 @@ def apply_env(cfg: Config, environ: Mapping[str, str] | None = None) -> None:
 
 
 def _walk(model: BaseModel, prefix: str, environ: Mapping[str, str]) -> None:
-    for name in type(model).model_fields:
-        if name == "path":
+    for name, info in type(model).model_fields.items():
+        # `exclude` marks the fields that are not part of the file format,
+        # the way `yaml:"-"` does in the Go build: only `Config.path`,
+        # which records where the config came from. Skipping by name here
+        # would also silence TM_DATABASE_PATH and TM_METRICS_PATH.
+        if info.exclude:
             continue
         key = f"{prefix}_{name.upper()}"
         current = getattr(model, name)

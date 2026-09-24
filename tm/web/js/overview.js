@@ -375,7 +375,7 @@ function systemCard(data) {
 
   const rows = [
     ['Version', `${app.version} (${(app.commit || '').slice(0, 8) || 'unknown'})`],
-    ['Go', app.go_version],
+    ['Runtime', app.runtime],
     ['Started', `${fmt.datetime(app.started_at)} — up ${fmt.duration(app.uptime_seconds)}`],
     ['Schema', app.schema_version === app.schema_available
       ? `version ${app.schema_version}`

@@ -26,6 +26,7 @@ from tm.api import Deps, create_app
 from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import Service as IndexerService
+from tm.models import TorrentRef
 from tm.qbit import Pool
 from tm.sse import Hub
 from tm.store import Store
@@ -203,13 +204,176 @@ async def test_the_prowlarr_api_key_never_reaches_the_browser(
     assert "SECRETKEY" not in (await client.get("/api/v1/prowlarr")).text
 
 
-# ── The other views ──────────────────────────────────────────────────────
+# ── The header summary ───────────────────────────────────────────────────
 
 
-async def test_stats_provides_what_the_header_reads(client: httpx.AsyncClient, seeded) -> None:
+async def test_stats_nests_the_summary_where_the_header_reads_it(
+    client: httpx.AsyncClient, seeded
+) -> None:
+    """main.js calls renderSummary(res.stats), and renderSummary opens with
+    `if (!stats) return`. A flat response renders nothing and reports no
+    error at all, which is worse to find than a crash."""
     payload = (await client.get("/api/v1/stats")).json()
-    for key in ("torrents", "instances", "trackers"):
-        assert key in payload
+    assert "stats" in payload, "the summary must be nested under `stats`"
+
+    summary = payload["stats"]
+    for field in ("torrents", "size_bytes", "up_speed", "instances", "instances_up", "by_risk"):
+        assert field in summary, f"renderSummary reads stats.{field}"
+    assert "instances" in payload and "trackers" in payload, "the charts read both series"
+
+
+# ── The torrent drawer ───────────────────────────────────────────────────
+
+
+async def test_torrent_detail_is_flat_not_wrapped(client: httpx.AsyncClient, seeded) -> None:
+    """detail.js reads t.name, t.size and so on straight off the response."""
+    payload = (await client.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111")).json()
+    for field in ("name", "size", "state", "ratio", "instance", "hash", "tags", "save_path"):
+        assert field in payload, f"the drawer reads t.{field}"
+    assert "trackers" in payload
+
+
+async def test_a_cross_seeded_torrent_reports_also_on(client: httpx.AsyncClient, seeded) -> None:
+    """The drawer shows "on N instances" from this."""
+    payload = (await client.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111")).json()
+    assert len(payload["also_on"]) == 2
+
+
+async def test_the_announce_passkey_never_reaches_the_browser(
+    client: httpx.AsyncClient, store: Store, seeded
+) -> None:
+    """Leaking one in a screenshot is enough to get an account banned."""
+    from tm.models import TorrentTracker
+
+    ref = TorrentRef(instance=seeded["a"].id, hash="aaaa1111")
+    await store.set_torrent_trackers(
+        ref,
+        [
+            TorrentTracker(
+                url="https://tracker.hd.example/SUPERSECRETPASSKEY/announce",
+                host="tracker.hd.example",
+                status=2,
+            )
+        ],
+    )
+    response = await client.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111")
+    assert "SUPERSECRETPASSKEY" not in response.text
+    # Still recognisable as the tracker it announces to.
+    assert "tracker.hd.example" in response.text
+
+
+async def test_history_returns_samples_not_items(
+    client: httpx.AsyncClient, store: Store, seeded
+) -> None:
+    """The drawer falls back to `{samples: []}` on error, so that is the
+    shape it expects on success too."""
+    from tm.models import Torrent
+
+    await store.write_samples(seeded["a"].id, [Torrent(hash="aaaa1111", uploaded=100)])
+    payload = (
+        await client.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111/history?range=7d")
+    ).json()
+    assert "samples" in payload
+    assert payload["samples"][0]["t"] > 0
+
+
+# ── The add dialog ───────────────────────────────────────────────────────
+
+
+async def test_instance_preferences_is_composed_not_the_raw_payload(
+    client: httpx.AsyncClient, store: Store, monkeypatch
+) -> None:
+    """actions.js reads prefs.categories, which is not in qBittorrent's own
+    preferences payload — it is a separate call."""
+    from tests.fake_qbit import FakeQbit
+    from tm.models import Instance
+    from tm.qbit import Pool
+
+    fake = FakeQbit()
+    created = await store.create_instance(
+        Instance(name="box", base_url="http://qb.test:8080", username="u", password="p")
+    )
+    deps = client._transport.app.state.deps  # type: ignore[attr-defined]
+    deps.clients = Pool(transport=fake.transport())
+
+    payload = (await client.get(f"/api/v1/instances/{created.id}/preferences")).json()
+    for field in ("save_path", "categories", "tags", "allowed_paths"):
+        assert field in payload, f"the add dialog reads prefs.{field}"
+    assert isinstance(payload["categories"], dict)
+
+
+# ── The upload editor ────────────────────────────────────────────────────
+
+
+async def test_upload_rules_travel_with_their_defaults(client: httpx.AsyncClient, seeded) -> None:
+    """upload.js reads loaded.template and loaded.defaults; the editor shows
+    what a blank field will actually produce."""
+    payload = (await client.get("/api/v1/trackers/hd/upload")).json()
+    assert "template" in payload
+    assert "defaults" in payload
+    assert payload["defaults"]["title_format"]
+    assert payload["defaults"]["description"]
+
+
+async def test_the_upload_rules_shape_is_the_same_on_get_and_put(
+    client: httpx.AsyncClient, seeded
+) -> None:
+    """A path whose GET and PUT disagree on shape is a trap."""
+    put = await client.put("/api/v1/trackers/hd/upload", json={"source_flag": "HDX"})
+    assert set(put.json()) == set((await client.get("/api/v1/trackers/hd/upload")).json())
+
+
+# ── The tracker panel ────────────────────────────────────────────────────
+
+
+async def test_tracker_usage_carries_tags_per_category(
+    client: httpx.AsyncClient, store: Store, seeded
+) -> None:
+    """usageColumn reads u.tags.length and maps over it; a missing `tags`
+    throws while rendering the panel."""
+    from tm.models import TorrentTracker
+
+    await store.set_torrent_trackers(
+        TorrentRef(instance=seeded["a"].id, hash="aaaa1111"),
+        [TorrentTracker(url="https://tracker.hd.example/x", host="tracker.hd.example", status=2)],
+    )
+    rows = (await client.get("/api/v1/trackers/hd/usage")).json()["items"]
+    assert rows, "the tracker holds a torrent, so usage should not be empty"
+    for row in rows:
+        for field in ("category", "torrents", "size_bytes", "tags"):
+            assert field in row, f"usageColumn reads u.{field}"
+        assert isinstance(row["tags"], list)
+    assert any(t["tag"] == "keep" for r in rows for t in r["tags"])
+
+
+# ── Content groups ───────────────────────────────────────────────────────
+
+
+async def test_group_detail_serialises_attribution_pending(
+    client: httpx.AsyncClient, store: Store, seeded
+) -> None:
+    """renderPanel reads group.attribution_pending. A plain Python property
+    never reaches the JSON."""
+    from tm.models import CONTENT_OK, Content
+
+    for infohash in ("bbbb2222", "cccc3333"):
+        await store.save_content(
+            Content(infohash=infohash, status=CONTENT_OK, algo=1, layout_key="L1", loose_key="S")
+        )
+    payload = (await client.get("/api/v1/content/groups/L1")).json()
+    for field in (
+        "attribution_pending",
+        "unattributed",
+        "on",
+        "missing_from",
+        "torrents",
+        "related",
+    ):
+        assert field in payload, f"renderPanel reads group.{field}"
+    assert payload["attribution_pending"] is True
+
+
+# ── The other views ──────────────────────────────────────────────────────
 
 
 async def test_content_scan_provides_what_the_banner_reads(
@@ -232,3 +396,37 @@ async def test_content_groups_envelope(client: httpx.AsyncClient) -> None:
     payload = (await client.get("/api/v1/content/groups")).json()
     for key in ("items", "total", "next_cursor", "revision"):
         assert key in payload
+
+
+# ── The surface as a whole ───────────────────────────────────────────────
+
+
+def test_every_path_the_frontend_calls_is_registered() -> None:
+    """The shape bugs above were all found one page at a time. This catches
+    the blunter version — a path the UI calls that nothing serves — across
+    the whole surface at once, including the verb, because a GET on a
+    PUT-only path 404s just as thoroughly as a missing route.
+    """
+    from tm.api import features
+    from tm.api.routes import public, read, write
+
+    verbs = {"get": "GET", "post": "POST", "put": "PUT", "del": "DELETE", "patch": "PATCH"}
+
+    registered = {
+        (method, re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1"))
+        for router in (public, read, write, features.read, features.write)
+        for route in router.routes
+        for method in route.methods
+    }
+
+    called = {
+        (verbs[m.group(1)], "/" + re.sub(r"\$\{[^}]*\}", "{}", m.group(2)).strip("/"))
+        for module in sorted(WEB.glob("*.js"))
+        for m in re.finditer(
+            r"api\.(get|post|put|del|patch)\(\s*[`'\"]([^`'\"]+)", module.read_text()
+        )
+    }
+    assert called, "no API calls found in the frontend; the extraction regex has rotted"
+
+    missing = sorted(call for call in called if call not in registered)
+    assert not missing, f"the frontend calls paths nothing serves: {missing}"

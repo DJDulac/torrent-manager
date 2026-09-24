@@ -253,7 +253,9 @@ async def test_unknown_risk_is_rejected(signed_in: httpx.AsyncClient) -> None:
 
 async def test_get_one_torrent(signed_in: httpx.AsyncClient, seeded) -> None:
     body = (await signed_in.get(f"/api/v1/torrents/{seeded['a'].id}/aaaa1111")).json()
-    assert body["torrent"]["name"] == "Big.Movie.2024.1080p"
+    # The torrent's own fields sit at the top level; the drawer reads them
+    # straight off the response.
+    assert body["name"] == "Big.Movie.2024.1080p"
     assert isinstance(body["trackers"], list)
 
 
@@ -264,7 +266,7 @@ async def test_missing_torrent_is_404(signed_in: httpx.AsyncClient, seeded) -> N
 async def test_note_round_trip(signed_in: httpx.AsyncClient, seeded) -> None:
     path = f"/api/v1/torrents/{seeded['a'].id}/aaaa1111"
     assert (await signed_in.put(f"{path}/note", json={"body": "keep"})).status_code == 200
-    assert (await signed_in.get(path)).json()["torrent"]["note"] == "keep"
+    assert (await signed_in.get(path)).json()["note"] == "keep"
 
 
 async def test_note_on_a_missing_torrent_is_404(signed_in: httpx.AsyncClient, seeded) -> None:

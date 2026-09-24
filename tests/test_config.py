@@ -108,6 +108,23 @@ def test_env_reaches_nested_sections() -> None:
     assert cfg.server.tls.cert_file == "/etc/cert.pem"
 
 
+def test_the_database_path_is_overridable_by_environment() -> None:
+    """The one override a container image cannot do without: the image ships
+    a config, the volume decides where the database lives."""
+    cfg = Config()
+    config.apply_env(cfg, {"TM_DATABASE_PATH": "/data/tm.db", "TM_METRICS_PATH": "/m"})
+    assert cfg.database.path == "/data/tm.db"
+    assert cfg.metrics.path == "/m"
+
+
+def test_the_config_source_path_is_not_itself_overridable() -> None:
+    """`Config.path` records where the config was read from. Letting
+    TM_PATH rewrite it would have it disagree with reality."""
+    cfg = Config(path="/etc/tm.yaml")
+    config.apply_env(cfg, {"TM_PATH": "/somewhere/else.yaml"})
+    assert cfg.path == "/etc/tm.yaml"
+
+
 def test_unparseable_env_value_is_ignored_not_fatal() -> None:
     """An override is a convenience; a bad one must not stop a service that
     has a perfectly good config file."""

@@ -97,9 +97,14 @@ async def torrent_history(
 ) -> dict[str, Any]:
     ref = TorrentRef(instance=instance, hash=torrent_hash)
     await deps.store.get_torrent(ref)
-    window = int(request.query_params.get("window") or 7 * 86400)
+    # The drawer asks by range name and falls back to {samples: []}, so the
+    # key is `samples`, not the usual `items` envelope.
+    range_key = request.query_params.get("range") or "7d"
+    window = RANGES.get(range_key)
+    if window is None:
+        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
     samples = await deps.store.samples(ref, int(time.time()) - window)
-    return items([s.model_dump(by_alias=True) for s in samples])
+    return {"samples": [s.model_dump(by_alias=True) for s in samples]}
 
 
 # ── Overview ─────────────────────────────────────────────────────────────
@@ -178,11 +183,10 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
         "app": {
             "version": deps.version,
             "commit": deps.commit,
-            "python_version": platform.python_version(),
-            # The dashboard's runtime row is labelled from the Go build; it
-            # reads go_version, so that key carries the Python version
-            # rather than the frontend being changed to match.
-            "go_version": f"Python {platform.python_version()}",
+            # One field, named for what it is. The Go build called this
+            # `go_version` and the dashboard labelled the row "Go"; keeping
+            # that key would have printed "Go: Python 3.13.5".
+            "runtime": f"Python {platform.python_version()}",
             "started_at": int(deps.started.timestamp()),
             "uptime_seconds": max(0, now - int(deps.started.timestamp())),
             "schema_version": schema.applied,
@@ -424,8 +428,19 @@ async def prepared_torrent(key: str, request: Request, deps: DepsDep) -> Respons
 
 @read.get("/trackers/{slug}/upload")
 async def get_upload_template(slug: str, deps: DepsDep) -> dict[str, Any]:
+    """The tracker's rules, and the built-in defaults alongside them.
+
+    The editor shows what a blank field will actually produce, so it needs
+    both.
+    """
     await deps.store.get_tracker(slug)
-    return (await deps.store.upload_template(slug)).model_dump()
+    return {
+        "template": (await deps.store.upload_template(slug)).model_dump(),
+        "defaults": {
+            "title_format": tm_upload.DEFAULT_TITLE,
+            "description": tm_upload.DEFAULT_DESCRIPTION,
+        },
+    }
 
 
 class UploadTemplateBody(Body):
@@ -452,7 +467,13 @@ async def set_upload_template(slug: str, body: UploadTemplateBody, deps: DepsDep
         # time, when the operator is mid-submission.
         raise ValidationError(str(err)) from err
     await deps.store.set_upload_template(template)
-    return (await deps.store.upload_template(slug)).model_dump()
+    return {
+        "template": (await deps.store.upload_template(slug)).model_dump(),
+        "defaults": {
+            "title_format": tm_upload.DEFAULT_TITLE,
+            "description": tm_upload.DEFAULT_DESCRIPTION,
+        },
+    }
 
 
 @write.delete("/trackers/{slug}/upload/announce")

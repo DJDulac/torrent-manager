@@ -14,7 +14,14 @@ from __future__ import annotations
 
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    computed_field,
+    model_serializer,
+)
 from pydantic.json_schema import JsonDict
 
 # ── Enumerations ─────────────────────────────────────────────────────────
@@ -383,10 +390,15 @@ class ContentGroup(APIModel):
     on: list[TrackerRef] = Field(default_factory=list)
     missing_from: list[TrackerRef] = Field(default_factory=list)
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def attribution_pending(self) -> bool:
         """Whether the tracker sets are still incomplete, in which case
-        "missing from" would be confidently wrong."""
+        "missing from" would be confidently wrong.
+
+        A computed field, not a plain property: the group panel reads it off
+        the JSON, and a property alone never serialises.
+        """
         return self.unattributed > 0
 
 

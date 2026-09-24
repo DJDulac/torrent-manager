@@ -4,13 +4,27 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from typing import Any
 
 from tm.models import Category, Policy, Torrent, TorrentRef, TorrentTracker, Tracker
-from tm.store.base import NotFoundError, StoreBase, StoreError, now, placeholders
+from tm.store.base import (
+    NotFoundError,
+    StoreBase,
+    StoreError,
+    now,
+    placeholders,
+    split_tags,
+)
 from tm.store.hosts import is_unregistered, normalise_host, registrable_domain
 from tm.store.torrents import TORRENT_SELECT, scan_torrent
 
-__all__ = ["RiskUpdate", "TrackerQueries", "UnattributedHost"]
+__all__ = [
+    "CategoryUsage",
+    "RiskUpdate",
+    "TagUsage",
+    "TrackerQueries",
+    "UnattributedHost",
+]
 
 TRACKER_SELECT = """
     SELECT k.id, k.slug, k.name, k.site_url, k.prowlarr_id, k.prowlarr_synced,
@@ -29,6 +43,31 @@ class UnattributedHost:
 
     host: str
     torrents: int
+
+
+@dataclass(frozen=True, slots=True)
+class TagUsage:
+    tag: str
+    torrents: int
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryUsage:
+    """One qBittorrent category a tracker's torrents sit in, with the tags
+    in use within it."""
+
+    category: str
+    torrents: int
+    size_bytes: int
+    tags: list[TagUsage]
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "category": self.category,
+            "torrents": self.torrents,
+            "size_bytes": self.size_bytes,
+            "tags": [{"tag": t.tag, "torrents": t.torrents} for t in self.tags],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,6 +438,51 @@ class TrackerQueries(StoreBase):
         if changed:
             self.bump_revision()
         return changed
+
+    async def tracker_usage(self, tracker_id: int) -> list[CategoryUsage]:
+        """How a tracker's torrents are organised on the instances.
+
+        The counterpart to the tracker's Prowlarr taxonomy — what the
+        tracker offers versus what you actually hold. Grouped by
+        (category, tags) rather than per torrent, because qBittorrent
+        stores tags as one comma-separated string and those strings repeat
+        heavily; splitting happens over the collapsed groups.
+        """
+        rows = await self.fetch_all(
+            """SELECT category, tags, COUNT(*), COALESCE(SUM(size),0)
+               FROM torrents WHERE tracker_id = ?
+               GROUP BY category, tags""",
+            (tracker_id,),
+        )
+
+        totals: dict[str, list[Any]] = {}
+        order: list[str] = []
+        for category, tags, count, size in rows:
+            entry = totals.get(category)
+            if entry is None:
+                entry = [0, 0, {}]
+                totals[category] = entry
+                order.append(category)
+            entry[0] += count
+            entry[1] += size
+            for tag in split_tags(tags or ""):
+                entry[2][tag] = entry[2].get(tag, 0) + count
+
+        out = []
+        for category in order:
+            torrents, size, tag_counts = totals[category]
+            # Busiest tag first; ties alphabetically so the order is stable.
+            tags_sorted = sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            out.append(
+                CategoryUsage(
+                    category=category,
+                    torrents=torrents,
+                    size_bytes=size,
+                    tags=[TagUsage(tag=t, torrents=n) for t, n in tags_sorted],
+                )
+            )
+        out.sort(key=lambda u: (-u.torrents, u.category))
+        return out
 
     async def policy_candidates(self) -> tuple[list[Torrent], dict[str, Policy]]:
         """The torrents a risk pass needs to consider: everything attributed

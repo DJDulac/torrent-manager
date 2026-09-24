@@ -45,7 +45,13 @@ from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, 
 from tm.store.instances import InstanceQueries
 from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
 from tm.store.torrents import TorrentPage, TorrentQueries
-from tm.store.trackers import RiskUpdate, TrackerQueries, UnattributedHost
+from tm.store.trackers import (
+    CategoryUsage,
+    RiskUpdate,
+    TagUsage,
+    TrackerQueries,
+    UnattributedHost,
+)
 from tm.store.upload import UploadQueries
 
 
@@ -69,6 +75,7 @@ __all__ = [
     "SAMPLE_BUCKET",
     "SORT_COLUMNS",
     "AuditSummary",
+    "CategoryUsage",
     "ContentGroupDetail",
     "Cursor",
     "DuplicateError",
@@ -88,6 +95,7 @@ __all__ = [
     "Store",
     "StoreBase",
     "StoreError",
+    "TagUsage",
     "TorrentPage",
     "UnattributedHost",
     "User",

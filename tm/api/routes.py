@@ -22,7 +22,6 @@ from tm.api.params import parse_filter
 from tm.models import Instance, Policy, TorrentRef, Tracker
 from tm.qbit import Config as QbitConfig
 from tm.sse import parse_last_event_id
-from tm.store import Filter
 
 __all__ = ["public", "read", "write"]
 
@@ -162,11 +161,33 @@ async def list_torrents(request: Request, deps: DepsDep) -> dict[str, Any]:
     }
 
 
+def mask_announce(raw: str) -> str:
+    """Keep an announce URL recognisable while removing the passkey
+    embedded in its path or query.
+
+    Leaking one in a screenshot is enough to get an account banned, so only
+    the scheme and host leave this process.
+    """
+    scheme, sep, rest = raw.partition("://")
+    if not sep:
+        return "<redacted>"
+    host = rest.split("/", 1)[0]
+    return f"{scheme}://{host}/<passkey>/announce"
+
+
 @read.get("/torrents/{instance}/{torrent_hash}")
 async def get_torrent(instance: int, torrent_hash: str, deps: DepsDep) -> dict[str, Any]:
+    """The torrent's own fields at the top level, as the drawer reads them,
+    plus its announce list and the instances holding the same infohash."""
     torrent = await deps.store.get_torrent(TorrentRef(instance=instance, hash=torrent_hash))
     announces = await deps.store.torrent_trackers(torrent.ref)
-    return {"torrent": torrent.model_dump(), "trackers": [a.model_dump() for a in announces]}
+    also_on = await deps.store.cross_seed_instances(torrent.hash)
+
+    out = torrent.model_dump()
+    out["trackers"] = [{**a.model_dump(), "url": mask_announce(a.url)} for a in announces]
+    if also_on:
+        out["also_on"] = also_on
+    return out
 
 
 class NoteBody(Body):
@@ -270,8 +291,20 @@ async def test_instance(instance_id: int, deps: DepsDep) -> dict[str, Any]:
 
 @read.get("/instances/{instance_id}/preferences")
 async def instance_preferences(instance_id: int, deps: DepsDep) -> dict[str, Any]:
+    """The save paths, categories and tags the add dialog offers.
+
+    Composed from three qBittorrent calls; the raw preferences payload has
+    no categories in it.
+    """
+    instance = await deps.store.get_instance(instance_id)
     client = await _client_for(deps, instance_id)
-    return await client.preferences()
+    preferences = await client.preferences()
+    return {
+        "save_path": preferences.get("save_path", ""),
+        "categories": await client.categories(),
+        "tags": await client.tags(),
+        "allowed_paths": instance.allowed_paths,
+    }
 
 
 # ── Trackers ─────────────────────────────────────────────────────────────
@@ -351,15 +384,15 @@ async def tracker_categories(slug: str, deps: DepsDep) -> dict[str, Any]:
 
 @read.get("/trackers/{slug}/usage")
 async def tracker_usage(slug: str, deps: DepsDep) -> dict[str, Any]:
-    """What you actually hold on this tracker, by qBittorrent category."""
-    await deps.store.get_tracker(slug)
-    page = await deps.store.query_torrents(Filter(trackers=[slug], limit=1000))
-    by_category: dict[str, dict[str, int]] = {}
-    for torrent in page.items:
-        entry = by_category.setdefault(torrent.category or "(none)", {"torrents": 0, "size": 0})
-        entry["torrents"] += 1
-        entry["size"] += torrent.size
-    return items([{"category": name, **counts} for name, counts in sorted(by_category.items())])
+    """What you actually hold on this tracker, by qBittorrent category.
+
+    The aggregate lives in the store because it groups in SQL; paging a
+    thousand torrents back to count them here would be both slower and
+    wrong past the limit. The empty category keeps its empty name — the
+    panel supplies its own "(no category)" label.
+    """
+    tracker = await deps.store.get_tracker(slug)
+    return items([u.as_json() for u in await deps.store.tracker_usage(tracker.id)])
 
 
 class HostBody(Body):
@@ -380,21 +413,24 @@ async def add_host(slug: str, body: HostBody, deps: DepsDep) -> dict[str, bool]:
 
 
 @read.get("/stats")
-async def stats(deps: DepsDep) -> dict[str, Any]:
-    instances = await deps.store.list_instances()
-    page = await deps.store.query_torrents(Filter(limit=1))
+async def stats(request: Request, deps: DepsDep) -> dict[str, Any]:
+    """The header summary, plus the per-scope series the charts use.
+
+    The summary is nested under `stats` because that is what the header
+    reads; returning it flat renders nothing and reports no error.
+    """
+    from tm.api.features import RANGES
+
+    range_key = request.query_params.get("range") or "24h"
+    window = RANGES.get(range_key)
+    if window is None:
+        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
+    since = int(time.time()) - window
+
     return {
-        "torrents": page.total,
-        "instances": len(instances),
-        "instances_ok": sum(1 for i in instances if i.state == "ok"),
-        "size_bytes": sum(i.size_bytes for i in instances),
-        "up_speed": sum(i.up_speed for i in instances),
-        "dl_speed": sum(i.dl_speed for i in instances),
-        "trackers": len(await deps.store.list_trackers()),
-        "sessions": await deps.store.count_sessions(),
-        "revision": deps.store.revision,
-        "uptime_s": int(time.time() - deps.started.timestamp()),
-        "version": deps.version,
+        "stats": (await deps.store.stats()).as_json(),
+        "instances": [p.as_json() for p in await deps.store.rollups("instance", since)],
+        "trackers": [p.as_json() for p in await deps.store.rollups("tracker", since)],
     }
 
 
