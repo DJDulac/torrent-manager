@@ -230,13 +230,27 @@ async function renderWork(mine, id) {
     ? [[found.top.path, found.top.name], [w.path, w.subcategory_name], [null, w.title]]
     : [[null, w.title]];
 
+  const described = ['movie', 'series'].includes(w.kind);
+  const poster = described && detail.tmdb_state === 'matched'
+    ? el('img', {
+      class: 'lib-poster',
+      alt: '',
+      src: router.resolve(`api/v1/library/works/${w.id}/poster`).pathname,
+      onError: (e) => e.target.remove(),
+    })
+    : null;
+
   fill(root(),
     breadcrumb(...crumbs),
-    el('div', { class: 'lib-head' },
-      el('h1', {}, w.year ? `${w.title} (${w.year})` : w.title),
-      counts(w.trackers),
-      w.locked ? el('span', { class: 'badge muted', title: 'Edited by hand: never re-derived from release names' }, 'edited') : null),
-    detail.overview ? el('p', { class: 'lib-overview' }, detail.overview) : null,
+    el('div', { class: 'lib-hero' },
+      poster,
+      el('div', {},
+        el('div', { class: 'lib-head' },
+          el('h1', {}, w.year ? `${w.title} (${w.year})` : w.title),
+          counts(w.trackers),
+          w.locked ? el('span', { class: 'badge muted', title: 'Edited by hand: never re-derived from release names' }, 'edited') : null),
+        detail.overview ? el('p', { class: 'lib-overview' }, detail.overview) : null)),
+    described ? tmdbCard(w, detail) : null,
     el('div', { class: 'card-actions lib-actions' },
       el('button', { class: 'small', onClick: () => renameWork(w) }, 'Rename'),
       el('button', { class: 'small', onClick: () => moveWork(w) }, 'Move'),
@@ -353,6 +367,83 @@ async function showText(release, kind) {
     });
   } catch (err) {
     reportError(err, 'Could not load the text');
+  }
+}
+
+// ── TMDB ──────────────────────────────────────────────────────────────────
+
+function tmdbCard(w, detail) {
+  const kindPath = detail.tmdb_type === 'tv' ? 'tv' : 'movie';
+  const body = el('div', {});
+  const card = el('div', { class: 'card lib-tmdb' }, el('h2', {}, 'TMDB'), body);
+
+  if (detail.tmdb_state === 'matched') {
+    fill(body, el('p', {},
+      'Matched to ',
+      el('a', { href: `https://www.themoviedb.org/${kindPath}/${detail.tmdb_id}`, target: '_blank', rel: 'noreferrer noopener' },
+        `${kindPath} ${detail.tmdb_id}`),
+      '. ',
+      el('button', { class: 'small', onClick: () => resetTmdb(w) }, 'Wrong? Look it up again')));
+    return card;
+  }
+
+  const results = el('div', { class: 'lib-candidates' });
+  const query = el('input', { type: 'search', value: w.title, 'aria-label': 'Search TMDB' });
+  const year = el('input', { type: 'number', min: '0', step: '1', value: w.year || '', 'aria-label': 'Year', class: 'lib-year' });
+  const search = async () => {
+    try {
+      const res = await api.post(`library/works/${w.id}/tmdb/search`, { query: query.value, year: Number(year.value) || 0 });
+      showCandidates(w, results, res.items || []);
+    } catch (err) {
+      reportError(err, 'Could not search TMDB');
+    }
+  };
+  const form = el('form', { class: 'viz-filters', onSubmit: (e) => { e.preventDefault(); search(); } },
+    query, year, el('button', { class: 'small', type: 'submit' }, 'Search'));
+
+  const lead = {
+    ambiguous: 'The automatic lookup found possible matches but none it was sure of. Pick the right one, or search.',
+    none: 'The automatic lookup found nothing. Search under another title, perhaps the original one.',
+  }[detail.tmdb_state] || 'Not looked up yet. It happens in the background once a TMDB key is set in Settings; you can also search now.';
+  fill(body, el('p', { class: 'hint' }, lead), form, results);
+  if (detail.tmdb_state === 'ambiguous') {
+    api.get(`library/works/${w.id}/tmdb`)
+      .then((res) => showCandidates(w, results, res.items || []))
+      .catch((err) => reportError(err, 'Could not load the candidates'));
+  }
+  return card;
+}
+
+function showCandidates(w, box, candidates) {
+  if (!candidates.length) {
+    fill(box, el('p', { class: 'hint' }, 'Nothing found.'));
+    return;
+  }
+  fill(box, candidates.map((c) => el('div', { class: 'lib-candidate' },
+    el('div', {},
+      el('b', {}, c.year ? `${c.title} (${c.year})` : c.title),
+      el('span', { class: 'hint' }, ` · ${c.tmdb_type} ${c.tmdb_id}`),
+      c.overview ? el('p', { class: 'hint' }, c.overview.length > 240 ? `${c.overview.slice(0, 240)}…` : c.overview) : null),
+    el('button', { class: 'small primary', onClick: () => pickTmdb(w, c) }, 'This one'))));
+}
+
+async function pickTmdb(w, c) {
+  try {
+    await api.post(`library/works/${w.id}/tmdb`, { tmdb_id: c.tmdb_id, tmdb_type: c.tmdb_type });
+    toast('ok', `Matched to ${c.title}`);
+    await refreshWork(w.id);
+  } catch (err) {
+    reportError(err, 'Could not apply the match');
+  }
+}
+
+async function resetTmdb(w) {
+  try {
+    await api.del(`library/works/${w.id}/tmdb`);
+    toast('ok', 'It will be looked up again');
+    await refreshWork(w.id);
+  } catch (err) {
+    reportError(err, 'Could not reset the match');
   }
 }
 

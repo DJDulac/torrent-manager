@@ -51,12 +51,15 @@ from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
 from tm.store.releases import (
     PLACEMENTS,
     AssignReport,
+    CatalogueItem,
+    ImportCounts,
     ReleaseQueries,
     SyncReport,
     UnsortedFilter,
     UnsortedPage,
     WriteBack,
 )
+from tm.store.tmdb import TMDB_KINDS, TmdbCandidate, TmdbConfig, TmdbQueries, TmdbTarget
 from tm.store.torrents import TorrentPage, TorrentQueries
 from tm.store.trackers import (
     CategoryUsage,
@@ -81,6 +84,7 @@ class Store(
     LibraryQueries,
     ReleaseQueries,
     BrowseQueries,
+    TmdbQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -91,11 +95,13 @@ __all__ = [
     "PLACEMENTS",
     "SAMPLE_BUCKET",
     "SORT_COLUMNS",
+    "TMDB_KINDS",
     "UNSORTED",
     "WORK_SORTS",
     "AssignReport",
     "AuditSummary",
     "BrowseQueries",
+    "CatalogueItem",
     "CategoryUsage",
     "ContentGroupDetail",
     "Cursor",
@@ -103,6 +109,7 @@ __all__ = [
     "Filter",
     "GroupFilter",
     "GroupPage",
+    "ImportCounts",
     "InvalidError",
     "LibraryQueries",
     "Migration",
@@ -121,6 +128,10 @@ __all__ = [
     "StoreError",
     "SyncReport",
     "TagUsage",
+    "TmdbCandidate",
+    "TmdbConfig",
+    "TmdbQueries",
+    "TmdbTarget",
     "TorrentPage",
     "UnattributedHost",
     "Universe",

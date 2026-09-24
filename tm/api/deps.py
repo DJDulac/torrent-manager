@@ -40,6 +40,7 @@ class Deps:
     pollers: Any = None
     risk: Any = None
     library: Any = None
+    tmdb: Any = None
 
     async def aclose(self) -> None:
         """Release everything this owns, in dependency order.

@@ -5,6 +5,7 @@ A category is named by its path — ``video`` or ``video/movies`` — or by id.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -14,6 +15,7 @@ from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, app
 from tm.cli.common import confirm, open_store, run, state_of
 from tm.cli.output import format_bytes, render, truncate
 from tm.config import Config
+from tm.library import sharewood
 from tm.models import KINDS, TorrentRef
 from tm.qbit import Pool
 from tm.sse import Hub
@@ -480,5 +482,61 @@ def merge_works(
         async with open_store(state.cfg) as store:
             await store.merge_works(into, others)
         typer.echo(f"merged {len(others)} into work {into}")
+
+    run(body)
+
+
+# ── Importing ────────────────────────────────────────────────────────────
+
+
+@library_app.command("import-sharewood")
+def import_sharewood(
+    ctx: typer.Context,
+    path: Annotated[
+        Path, typer.Argument(help="the sync-sharewood checkout (holding webserver.sqlite3)")
+    ],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="show where every category goes; write nothing")
+    ] = False,
+    workers: Annotated[
+        int, typer.Option("--workers", help="processes for name parsing; 0 = one per core")
+    ] = 0,
+) -> None:
+    """Import the sync-sharewood catalogue: every release it tracked, with its
+    category, infohashes, tracker links, descriptions and NFOs.
+
+    Its database is opened read-only. Safe to run again: it fills gaps and
+    changes nothing it already knew.
+    """
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            report = await sharewood.run(
+                store,
+                path,
+                dry_run=dry_run,
+                progress=lambda line: typer.echo(line, err=True),
+                workers=workers or None,
+            )
+        if dry_run:
+            render(
+                state.output,
+                ["LEGACY CATEGORY", "SUBCATEGORY", "GOES TO", "ROWS"],
+                [[c, s, target, str(n)] for c, s, target, n in report.plan],
+                {"plan": report.plan, "create": report.subcategories_created},
+            )
+            if report.subcategories_created:
+                typer.echo("\nwould create: " + ", ".join(report.subcategories_created), err=True)
+            return
+        typer.echo(
+            f"{report.rows} rows: {report.created} new releases, {report.joined} joined a "
+            f"torrent you hold, {report.merged} merged, {report.skipped} skipped\n"
+            f"filed {report.filed} ({report.works_created} new titles); "
+            f"{report.texts} descriptions and NFOs, {report.torrents} .torrent files read; "
+            f"{report.tmdb_seeded} titles given the TMDB id the catalogue knew"
+        )
+        if report.subcategories_created:
+            typer.echo("created: " + ", ".join(report.subcategories_created))
 
     run(body)

@@ -297,3 +297,13 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 /* A size or a count split across two lines ("1.0 / GiB") reads as two
    values; numeric cells stay on one. */
 .grid td.num { white-space: nowrap; }
+
+/* A work's poster beside its title. */
+.lib-hero { display: flex; gap: var(--sp-4); align-items: flex-start; margin-bottom: var(--sp-3); }
+.lib-poster { width: 140px; max-width: 30%; border-radius: var(--radius); box-shadow: var(--shadow-1); flex: none; }
+.lib-candidates { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+.lib-candidate { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3);
+  padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--radius); }
+.lib-candidate p { margin: var(--sp-1) 0 0; }
+.lib-year { width: 7em; }
+.lib-lang { width: 8em; }

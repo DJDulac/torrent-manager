@@ -164,3 +164,18 @@ def test_a_parenthesis_inside_the_title_stays() -> None:
     the title's."""
     parsed = parse("Le Peuple des Brumes (Integrale) T01", "book")
     assert parsed.title == "Le Peuple des Brumes (Integrale)"
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "year"),
+    [
+        ("1670.S01.MULTi.DV.HDR.2160p.WEBRip.EAC3.5.1.x265-Amen", "1670", 0),
+        ("1883.S01.PROPER.MULTi.VFF.SDR.2160p.WEB.EAC3.2.0.H265-FW", "1883", 0),
+        ("1923.S01.PROPER.MULTi.VFF.1080p.WEB-DL.EAC3.5.1.H264-FW", "1923", 0),
+        ("1883 (2021) S01E03", "1883", 2021),
+    ],
+)
+def test_a_show_named_by_a_number(name: str, title: str, year: int) -> None:
+    """guessit finds no title in these, and reads "1923" as a year."""
+    parsed = parse(name, "series")
+    assert (parsed.title, parsed.year, parsed.season) == (title, year, 1)

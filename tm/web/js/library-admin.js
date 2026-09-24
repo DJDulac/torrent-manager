@@ -32,13 +32,15 @@ export function setTrackers(list) {
 
 export async function refresh() {
   try {
-    const [cats, qbit] = await Promise.all([
+    const [cats, qbit, tmdb] = await Promise.all([
       api.get('library/categories'),
       api.get('library/qbit-categories'),
+      api.get('library/tmdb'),
     ]);
     tree = cats.items || [];
     inUse = qbit.items || [];
     render();
+    renderTmdb(tmdb);
   } catch (err) {
     reportError(err, 'Could not load categories');
   }
@@ -356,4 +358,67 @@ async function deleteCategory(category) {
   } catch (err) {
     reportError(err, 'Could not delete category');
   }
+}
+
+// ── TMDB ──────────────────────────────────────────────────────────────────
+
+/** The key is write-only: the form never shows it, and saving an empty
+ *  field keeps the stored one. */
+function renderTmdb(cfg) {
+  const key = el('input', {
+    type: 'password', autocomplete: 'off', class: 'mono',
+    placeholder: cfg.api_key_set ? 'stored — leave empty to keep' : 'API key (v3) or read access token (v4)',
+  });
+  const language = el('input', { type: 'text', value: cfg.language || 'fr-FR', class: 'lib-lang' });
+  const enabled = el('input', { type: 'checkbox', checked: cfg.configured ? cfg.enabled : true });
+  const b = cfg.backlog || {};
+
+  const save = async (e) => {
+    e.preventDefault();
+    try {
+      await api.put('library/tmdb', { api_key: key.value.trim(), language: language.value.trim(), enabled: enabled.checked });
+      toast('ok', 'TMDB saved', 'Lookups start in the background.');
+      await refresh();
+    } catch (err) {
+      reportError(err, 'Could not save TMDB');
+    }
+  };
+  const remove = async () => {
+    try {
+      await api.del('library/tmdb');
+      toast('ok', 'TMDB key removed');
+      await refresh();
+    } catch (err) {
+      reportError(err, 'Could not remove the key');
+    }
+  };
+  const runNow = async () => {
+    try {
+      await api.post('library/tmdb/run', {});
+      toast('ok', 'Lookup pass started');
+    } catch (err) {
+      reportError(err, 'Could not start a lookup');
+    }
+  };
+
+  fill($('#tmdb-settings'),
+    el('p', { class: 'hint' },
+      'Movies and series are looked up on TMDB in the background, for a canonical title, an '
+      + 'overview and a poster. Only a confident match is applied; the rest wait for you on the '
+      + 'title\'s page. Posters are fetched through tm and cached beside the database, so the '
+      + 'browser never calls TMDB.'),
+    cfg.undecryptable
+      ? el('p', {}, el('span', { class: 'badge danger' }, 'the stored key cannot be decrypted'), ' — enter it again.')
+      : null,
+    el('p', {},
+      `${b.matched || 0} matched · ${b.ambiguous || 0} to pick · ${b.none || 0} not found · `
+      + `${b.pending || 0} not looked up yet`),
+    el('form', { class: 'field-row', onSubmit: save },
+      el('label', {}, 'Key', key),
+      el('label', {}, 'Language', language),
+      el('label', { class: 'checkbox' }, enabled, el('span', {}, 'Look titles up')),
+      el('div', { class: 'card-actions' },
+        el('button', { class: 'primary small', type: 'submit' }, 'Save'),
+        cfg.configured ? el('button', { class: 'small', type: 'button', onClick: runNow }, 'Look up now') : null,
+        cfg.configured ? el('button', { class: 'small danger', type: 'button', onClick: remove }, 'Remove key') : null)));
 }

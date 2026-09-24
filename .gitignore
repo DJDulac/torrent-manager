@@ -34,3 +34,6 @@ __pycache__/
 # for `tm library import-sharewood`. It holds a 270 MB database and an
 # .envrc with tracker credentials; it must never be committed.
 /sync-sharewood/
+
+# TMDB posters, cached beside the database (tm.db → tm-posters/).
+*-posters/

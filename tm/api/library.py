@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import Field
 
 from tm import action as tm_action
@@ -13,7 +14,7 @@ from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError
 from tm.api.routes import Body, items
 from tm.models import TorrentRef
-from tm.store import UnsortedFilter, WorkFilter, WriteBack
+from tm.store import NotFoundError, UnsortedFilter, WorkFilter, WriteBack
 
 __all__ = ["read", "write"]
 
@@ -359,3 +360,103 @@ async def get_work(work_id: int, deps: DepsDep) -> dict[str, Any]:
 async def release_text(release_id: int, kind: str, deps: DepsDep) -> dict[str, str]:
     """A description or NFO carried over from an import."""
     return {"kind": kind, "body": await deps.store.release_text(release_id, kind)}
+
+
+# ── TMDB ─────────────────────────────────────────────────────────────────
+
+
+def _lookup(deps: Deps) -> Any:
+    if deps.tmdb is None:
+        raise NotImplementedYetError("TMDB lookups are not available in this process")
+    return deps.tmdb
+
+
+@read.get("/library/tmdb")
+async def get_tmdb(deps: DepsDep) -> dict[str, Any]:
+    """Whether TMDB is set up — never the key — and how far the lookups are."""
+    try:
+        out = (await deps.store.get_tmdb()).as_json()
+    except NotFoundError:
+        out = {"configured": False}
+    out["backlog"] = await deps.store.tmdb_backlog()
+    return out
+
+
+class TmdbBody(Body):
+    # Empty keeps the stored key, so the settings form never holds it.
+    api_key: str = ""
+    language: str | None = None
+    enabled: bool | None = None
+
+
+@write.put("/library/tmdb")
+async def set_tmdb(body: TmdbBody, deps: DepsDep) -> dict[str, Any]:
+    cfg = await deps.store.set_tmdb(
+        api_key=body.api_key.strip(), language=body.language, enabled=body.enabled
+    )
+    if deps.tmdb is not None:
+        deps.tmdb.trigger()
+    return cfg.as_json()
+
+
+@write.delete("/library/tmdb")
+async def clear_tmdb(deps: DepsDep) -> dict[str, bool]:
+    await deps.store.clear_tmdb()
+    return {"ok": True}
+
+
+@write.post("/library/tmdb/run")
+async def run_tmdb(deps: DepsDep) -> dict[str, bool]:
+    """Start a lookup pass now rather than at the next tick."""
+    _lookup(deps).trigger()
+    return {"ok": True}
+
+
+@read.get("/library/works/{work_id}/tmdb")
+async def tmdb_candidates(work_id: int, deps: DepsDep) -> dict[str, Any]:
+    """Search results that were not a confident match, best first."""
+    return items([c.as_json() for c in await deps.store.tmdb_candidates(work_id)])
+
+
+class TmdbSearchBody(Body):
+    query: str
+    year: int = 0
+
+
+@write.post("/library/works/{work_id}/tmdb/search")
+async def tmdb_search(work_id: int, body: TmdbSearchBody, deps: DepsDep) -> dict[str, Any]:
+    """A search a person runs from the work view, for when the automatic
+    one found nothing or the wrong thing."""
+    detail = await deps.store.work_detail(work_id)
+    results = await _lookup(deps).search(detail.work.kind, body.query, body.year)
+    return items([c.as_json() for c in results])
+
+
+class TmdbPickBody(Body):
+    tmdb_id: int
+    tmdb_type: str
+
+
+@write.post("/library/works/{work_id}/tmdb")
+async def tmdb_pick(work_id: int, body: TmdbPickBody, deps: DepsDep) -> dict[str, bool]:
+    await _lookup(deps).pick(work_id, body.tmdb_type, body.tmdb_id)
+    return {"ok": True}
+
+
+@write.delete("/library/works/{work_id}/tmdb")
+async def tmdb_reset(work_id: int, deps: DepsDep) -> dict[str, bool]:
+    """Forget the match and look the work up again."""
+    await deps.store.reset_tmdb(work_id)
+    if deps.tmdb is not None:
+        deps.tmdb.trigger()
+    return {"ok": True}
+
+
+@read.get("/library/works/{work_id}/poster", response_model=None)
+async def poster(work_id: int, deps: DepsDep) -> FileResponse | Response:
+    """The poster, cached on disk the first time it is asked for. The
+    browser never talks to TMDB."""
+    path = await _lookup(deps).poster(work_id) if deps.tmdb is not None else None
+    if path is None:
+        return Response(status_code=404)
+    return FileResponse(path, headers={"Cache-Control": "max-age=604800"})

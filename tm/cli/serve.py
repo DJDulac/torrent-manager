@@ -6,6 +6,7 @@ import asyncio
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -20,6 +21,7 @@ from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
+from tm.library.lookup import TmdbLookup
 from tm.library.worker import LibrarySync
 from tm.logging import get
 from tm.poller import Maintenance, Poller, RiskRunner
@@ -125,6 +127,9 @@ def serve(
         risk = RiskRunner(store, hub)
         maintenance = Maintenance(store, cfg.database)
         library = LibrarySync(store)
+        # Posters are cached beside the database: tm.db → tm-posters/.
+        database = Path(cfg.database.path)
+        tmdb = TmdbLookup(store, database.parent / f"{database.stem}-posters")
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -139,6 +144,7 @@ def serve(
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
             library=library,
+            tmdb=tmdb,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
@@ -151,6 +157,9 @@ def serve(
                 ("risk", risk.run),
                 ("content-scan", scanner.run),
                 ("prowlarr-sync", _periodic_sync(deps.indexer, cfg)),
+                # Reaches out to TMDB, so it stops with the other outbound
+                # workers under --no-poll.
+                ("tmdb-lookup", tmdb.run),
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")

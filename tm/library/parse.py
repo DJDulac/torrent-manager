@@ -121,9 +121,25 @@ def _movie(name: str, hint: str) -> Parsed:
     return Parsed(title=title, key=key, year=year)
 
 
+_SEASON_MARK = re.compile(r"(?:^|[\s._-])S\d{1,2}(?:E\d{1,4}|[\s._-]|$)", re.IGNORECASE)
+
+
+def _before_season(text: str) -> str:
+    """The show's name as written before its first season marker — for
+    names guessit finds no title in, such as a show called "1883"."""
+    match = _SEASON_MARK.search(text)
+    return clean_name(text[: match.start()]) if match else ""
+
+
 def _series(name: str, hint: str) -> Parsed:
     guess = _guess(hint or name, "episode")
-    title = str(guess.get("title") or clean_name(hint or name))
+    title = str(guess.get("title") or "")
+    if not title:
+        title = _before_season(hint or name)
+        if title.isdigit() and guess.get("year") == int(title):
+            # "1923.S01…": the year guessit found is the show's name.
+            guess.pop("year", None)
+    title = title or clean_name(hint or name)
     # The position comes from the release name: a clean title hint names the
     # show, and seldom the episode.
     position = _guess(name, "episode") if hint else guess

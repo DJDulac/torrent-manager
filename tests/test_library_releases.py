@@ -429,3 +429,28 @@ async def test_no_primary_means_nothing_to_write(store: Store, seeded) -> None:
     await store.set_category_qbit(movies, "", ["films"])
     report = await store.assign_releases([await release_of(store, "bbbb2222")], movies)
     assert report.write_back == []
+
+
+async def test_finding_a_work_does_not_scan_the_subcategory(store: Store) -> None:
+    """find_work once combined its two lookups with OR, which SQLite cannot
+    index: every lookup scanned the subcategory, and the real import —
+    19,000 works in Movies — stalled for minutes. Timed rather than
+    plan-checked, because the plan is the database's business."""
+    import time
+
+    from tm.store.releases import find_work
+
+    movies = await sub(store, "video/movies")
+    async with store.transaction() as conn:
+        await conn.executemany(
+            "INSERT INTO works (subcategory_id, kind, work_key, title) VALUES (?, 'movie', ?, ?)",
+            [(movies, f"title {i}|2000", f"Title {i}") for i in range(20_000)],
+        )
+        await conn.execute(
+            "INSERT INTO work_aliases (work_id, work_key) SELECT id, work_key FROM works"
+        )
+        started = time.perf_counter()
+        for i in range(0, 20_000, 40):
+            assert await find_work(conn, movies, [f"title {i}|2000", "no such key"]) is not None
+        elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"500 lookups took {elapsed:.2f}s"

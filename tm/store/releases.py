@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 __all__ = [
     "PLACEMENTS",
     "AssignReport",
+    "CatalogueItem",
+    "ImportCounts",
     "ReleaseQueries",
     "SyncReport",
     "UnsortedFilter",
@@ -86,6 +88,37 @@ class AssignReport:
     skipped: int = 0
     works_created: int = 0
     write_back: list[WriteBack] = field(default_factory=list)
+    # The releases actually filed, in order.
+    filed: list[int] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class CatalogueItem:
+    """One release from an imported catalogue, as plain data: the store
+    knows nothing of where it came from."""
+
+    legacy_id: int
+    name: str
+    size: int = 0
+    title_hint: str = ""
+    synced_at: int = 0
+    # (infohash, where it came from): every upload the catalogue knew of.
+    hashes: list[tuple[str, str]] = field(default_factory=list)
+    # (tracker id, page url): where the catalogue saw it.
+    presence: list[tuple[int, str]] = field(default_factory=list)
+    texts: dict[str, str] = field(default_factory=dict)
+    # From a .torrent file, when the catalogue kept one.
+    layout_key: str = ""
+    file_count: int = 0
+
+
+@dataclass(slots=True)
+class ImportCounts:
+    created: int = 0
+    updated: int = 0
+    # Rows that joined a release tm already had — held, most usefully.
+    joined: int = 0
+    merged: int = 0
 
 
 @dataclass(slots=True)
@@ -128,17 +161,24 @@ def _decode_cursor(text: str) -> tuple[str, int]:
 
 async def find_work(conn: aiosqlite.Connection, sub_id: int, keys: Sequence[str]) -> int | None:
     """The work in a subcategory answering to any of ``keys``: its own key,
-    or one it has had before (see migration 0007)."""
+    or one it has had before (see migration 0007).
+
+    Two indexed lookups joined by UNION, not one query with OR: SQLite uses
+    no index across an OR, so that form scanned every work in the
+    subcategory for each lookup — quadratic, and a Movies subcategory of
+    19,000 works stalled an import for minutes. The CROSS JOIN fixes the
+    join order so the alias half starts from its key index.
+    """
     if not keys:
         return None
     marks = placeholders(len(keys))
     async with conn.execute(
-        f"""SELECT w.id FROM works w
-            WHERE w.subcategory_id = ?
-              AND (w.work_key IN ({marks}) OR EXISTS (
-                   SELECT 1 FROM work_aliases a WHERE a.work_id = w.id AND a.work_key IN ({marks})))
-            ORDER BY w.id LIMIT 1""",
-        (sub_id, *keys, *keys),
+        f"""SELECT id FROM works WHERE subcategory_id = ? AND work_key IN ({marks})
+            UNION
+            SELECT a.work_id FROM work_aliases a CROSS JOIN works w ON w.id = a.work_id
+            WHERE a.work_key IN ({marks}) AND w.subcategory_id = ?
+            ORDER BY 1 LIMIT 1""",
+        (sub_id, *keys, *keys, sub_id),
     ) as cursor:
         row = await cursor.fetchone()
     return int(row[0]) if row else None
@@ -357,6 +397,166 @@ class ReleaseQueries(StoreBase):
             placed += (await self.assign_releases(ids, sub, placed_by="qbit")).assigned
         return placed
 
+    # ── Importing a catalogue ────────────────────────────────────────────
+
+    async def tracker_for_host(self, host: str) -> int | None:
+        return await self.fetch_value(
+            "SELECT tracker_id FROM tracker_hosts WHERE host = ?", (host.lower(),)
+        )
+
+    async def import_catalogue(
+        self, items: Sequence[CatalogueItem], source: str
+    ) -> tuple[dict[int, int], ImportCounts]:
+        """Write a batch of catalogue rows, in one transaction. Returns each
+        row's release id, by legacy id.
+
+        A row finds its release by legacy id first, then by any of its
+        hashes — which is how a catalogue entry joins the release of a
+        torrent tm already holds. Rows found to span several releases fold
+        them into one, keeping the placement with the most authority.
+        Re-importing is idempotent: nothing is duplicated, and what the
+        release already has is kept over what the catalogue says.
+        """
+        counts = ImportCounts()
+        ids: dict[int, int] = {}
+        if not items:
+            return ids, counts
+        stamp = now()
+        async with self.transaction() as conn:
+            legacy = [i.legacy_id for i in items]
+            by_legacy: dict[int, int] = {}
+            for chunk in _chunks(legacy):
+                async with conn.execute(
+                    f"""SELECT legacy_id, id FROM releases
+                        WHERE legacy_id IN ({placeholders(len(chunk))})""",
+                    list(chunk),
+                ) as cursor:
+                    by_legacy.update({row[0]: row[1] for row in await cursor.fetchall()})
+            hashes = sorted({h for i in items for h, _ in i.hashes})
+            by_hash: dict[str, int] = {}
+            for start in range(0, len(hashes), CHUNK):
+                chunk_h = hashes[start : start + CHUNK]
+                async with conn.execute(
+                    f"""SELECT infohash, release_id FROM release_hashes
+                        WHERE infohash IN ({placeholders(len(chunk_h))})""",
+                    chunk_h,
+                ) as cursor:
+                    by_hash.update({row[0]: row[1] for row in await cursor.fetchall()})
+
+            for item in items:
+                found = {by_hash[h] for h, _ in item.hashes if h in by_hash}
+                if item.legacy_id in by_legacy:
+                    found.add(by_legacy[item.legacy_id])
+                if len(found) > 1:
+                    release_id = await self._fold(conn, sorted(found))
+                    counts.merged += len(found) - 1
+                    # The folded releases are gone; later rows in this batch
+                    # must find the survivor, not write against a deleted id.
+                    for infohash, owner in by_hash.items():
+                        if owner in found:
+                            by_hash[infohash] = release_id
+                    for legacy_id, owner in by_legacy.items():
+                        if owner in found:
+                            by_legacy[legacy_id] = release_id
+                elif found:
+                    release_id = found.pop()
+                else:
+                    release_id = 0
+
+                if release_id:
+                    counts.updated += 1
+                    if item.legacy_id not in by_legacy:
+                        counts.joined += 1
+                    # What the release already knows wins; the catalogue
+                    # fills gaps. legacy_id is UNIQUE, so another release
+                    # holding it would have been found and folded above.
+                    await conn.execute(
+                        """UPDATE releases SET
+                             legacy_id = COALESCE(legacy_id, ?),
+                             title_hint = CASE WHEN title_hint = '' THEN ? ELSE title_hint END,
+                             size = CASE WHEN size = 0 THEN ? ELSE size END,
+                             file_count = CASE WHEN file_count = 0 THEN ? ELSE file_count END,
+                             layout_key = CASE WHEN layout_key = '' THEN ? ELSE layout_key END,
+                             synced_at = MAX(synced_at, ?), updated_at = ?
+                           WHERE id = ?""",
+                        (
+                            item.legacy_id,
+                            item.title_hint,
+                            item.size,
+                            item.file_count,
+                            item.layout_key,
+                            item.synced_at,
+                            stamp,
+                            release_id,
+                        ),
+                    )
+                else:
+                    cursor = await conn.execute(
+                        """INSERT INTO releases (name, size, file_count, layout_key, origin,
+                                                 placed_by, legacy_id, title_hint, synced_at,
+                                                 created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)""",
+                        (
+                            item.name,
+                            item.size,
+                            item.file_count,
+                            item.layout_key,
+                            source,
+                            item.legacy_id,
+                            item.title_hint,
+                            item.synced_at,
+                            stamp,
+                            stamp,
+                        ),
+                    )
+                    release_id = int(cursor.lastrowid or 0)
+                    counts.created += 1
+                ids[item.legacy_id] = release_id
+                by_legacy[item.legacy_id] = release_id
+
+                for infohash, where in item.hashes:
+                    # A hash already on another release stays there: it
+                    # was folded above if this row found it.
+                    await conn.execute(
+                        """INSERT OR IGNORE INTO release_hashes (infohash, release_id, source)
+                           VALUES (?, ?, ?)""",
+                        (infohash, release_id, where),
+                    )
+                    by_hash.setdefault(infohash, release_id)
+                for tracker_id, url in item.presence:
+                    await conn.execute(
+                        """INSERT INTO release_presence (release_id, tracker_id, url, source, seen_at)
+                           VALUES (?, ?, ?, ?, ?)
+                           ON CONFLICT(release_id, tracker_id) DO UPDATE SET
+                             url = excluded.url, seen_at = MAX(seen_at, excluded.seen_at)""",
+                        (release_id, tracker_id, url, source, item.synced_at),
+                    )
+                for kind, body in item.texts.items():
+                    await conn.execute(
+                        """INSERT INTO release_texts (release_id, kind, body) VALUES (?, ?, ?)
+                           ON CONFLICT(release_id, kind) DO UPDATE SET body = excluded.body""",
+                        (release_id, kind, body),
+                    )
+        return ids, counts
+
+    async def _fold(self, conn: aiosqlite.Connection, release_ids: list[int]) -> int:
+        """Fold several releases into the one filed with most authority."""
+        async with conn.execute(
+            f"""SELECT id, layout_key, placed_by, work_id, legacy_id, title_hint FROM releases
+                WHERE id IN ({placeholders(len(release_ids))})""",
+            release_ids,
+        ) as cursor:
+            rows = list(await cursor.fetchall())
+        rows.sort(key=lambda r: (-PLACEMENTS.get(r[2], 0), r[0]))
+        survivor = rows[0]
+        emptied = []
+        for other in rows[1:]:
+            await self._absorb_release(conn, survivor, other)
+            if other[3] is not None and other[3] != survivor[3]:
+                emptied.append(other[3])
+        await prune_empty_works(conn, emptied)
+        return int(survivor[0])
+
     # ── Filing ───────────────────────────────────────────────────────────
 
     async def assign_releases(
@@ -408,17 +608,52 @@ class ReleaseQueries(StoreBase):
 
         rank = PLACEMENTS[placed_by]
         eligible = [r for r in rows if placed_by == "manual" or PLACEMENTS.get(r[3], 0) < rank]
-        report.skipped = len(rows) - len(eligible)
         # Parsing is CPU work; a few thousand names would stall every request.
         parsed: list[Parsed] = await asyncio.to_thread(
             parse_many, [(r[1], r[2]) for r in eligible], kind
         )
+        report = await self.file_parsed(
+            sub_id,
+            kind,
+            [(r[0], where) for r, where in zip(eligible, parsed, strict=True)],
+            placed_by=placed_by,
+        )
+        report.skipped += len(rows) - len(eligible)
+        report.write_back = await self.qbit_mismatches(release_ids=report.filed)
+        return report
 
+    async def file_parsed(
+        self, sub_id: int, kind: str, items: Sequence[tuple[int, Parsed]], *, placed_by: str
+    ) -> AssignReport:
+        """File releases whose names are already parsed — by the import,
+        which parses on every core rather than in one thread.
+
+        Precedence is checked again here, inside the transaction: a release
+        filed by hand while a long import was parsing keeps its filing.
+        """
+        report = AssignReport()
+        rank = PLACEMENTS[placed_by]
         stamp = now()
         async with self.transaction() as conn:
+            current: dict[int, tuple[str, int | None]] = {}
+            ids = [rid for rid, _ in items]
+            for chunk in _chunks(ids):
+                async with conn.execute(
+                    f"""SELECT id, placed_by, work_id FROM releases
+                        WHERE id IN ({placeholders(len(chunk))})""",
+                    list(chunk),
+                ) as cursor:
+                    current.update({row[0]: (row[1], row[2]) for row in await cursor.fetchall()})
+
             known: dict[str, int] = {}
             previous: set[int] = set()
-            for row, where in zip(eligible, parsed, strict=True):
+            for rid, where in items:
+                if rid not in current:
+                    continue
+                placed, old_work = current[rid]
+                if placed_by != "manual" and PLACEMENTS.get(placed, 0) >= rank:
+                    report.skipped += 1
+                    continue
                 work_id = known.get(where.key)
                 if work_id is None:
                     work_id = await find_work(conn, sub_id, [where.key])
@@ -436,8 +671,8 @@ class ReleaseQueries(StoreBase):
                     )
                     report.works_created += 1
                 known[where.key] = work_id
-                if row[4] is not None and row[4] != work_id:
-                    previous.add(row[4])
+                if old_work is not None and old_work != work_id:
+                    previous.add(old_work)
                 await conn.execute(
                     """UPDATE releases SET work_id = ?, placed_by = ?, season = ?, season_to = ?,
                                            episode_from = ?, episode_to = ?, updated_at = ?
@@ -450,12 +685,12 @@ class ReleaseQueries(StoreBase):
                         where.episode_from,
                         where.episode_to,
                         stamp,
-                        row[0],
+                        rid,
                     ),
                 )
+                report.filed.append(rid)
             await prune_empty_works(conn, sorted(previous))
-        report.assigned = len(eligible)
-        report.write_back = await self.qbit_mismatches(release_ids=[r[0] for r in eligible])
+        report.assigned = len(report.filed)
         return report
 
     async def unsort_releases(self, release_ids: Sequence[int]) -> int:
