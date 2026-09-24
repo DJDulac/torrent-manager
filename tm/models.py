@@ -425,6 +425,60 @@ class ScanState(APIModel):
     cursor: str = Field(default="", exclude=True)
 
 
+# ── The library ──────────────────────────────────────────────────────────
+
+#: How a subcategory recognises a title. See docs/library.md.
+KIND_MOVIE = "movie"
+KIND_SERIES = "series"
+KIND_MUSIC = "music"
+KIND_BOOK = "book"
+KIND_GENERIC = "generic"
+KINDS = (KIND_MOVIE, KIND_SERIES, KIND_MUSIC, KIND_BOOK, KIND_GENERIC)
+
+
+class QbitMapping(APIModel):
+    """One qBittorrent category name mapped onto a subcategory."""
+
+    name: str = ""
+    # The name tm writes when it sets a torrent's category. The others are
+    # aliases, recognised when reading.
+    primary: bool = False
+
+
+class LibraryCategory(APIModel):
+    """A category or subcategory, with what it holds.
+
+    Top-level categories are containers: ``parent`` is 0, ``kind`` is empty,
+    and ``qbit`` is always empty because only subcategories hold content.
+    """
+
+    id: int = 0
+    parent: int = 0
+    name: str = ""
+    slug: str = ""
+    # "video/movies": the URL segment pair and the CLI's way to name one.
+    path: str = ""
+    position: int = 0
+    kind: str = ""
+    works: int = 0
+    releases: int = 0
+    # Tracker slugs ignored here. On a subcategory this is its own list;
+    # the parent's apply on top of it.
+    ignores: list[str] = Field(default_factory=list)
+    qbit: list[QbitMapping] = Field(default_factory=list)
+    children: list[LibraryCategory] = Field(default_factory=list)
+
+
+class QbitCategoryUse(APIModel):
+    """A qBittorrent category name in use on the instances."""
+
+    name: str = ""
+    torrents: int = 0
+    # The subcategory it maps to; 0 and empty when it is not mapped yet.
+    subcategory: int = 0
+    path: str = ""
+
+
 # ── Preparing an upload ──────────────────────────────────────────────────
 
 

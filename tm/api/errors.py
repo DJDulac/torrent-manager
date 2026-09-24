@@ -22,7 +22,7 @@ from tm import auth, prowlarr
 from tm import indexer as tm_indexer
 from tm import upload as tm_upload
 from tm.qbit import BannedError, UnauthorisedError
-from tm.store import DuplicateError, NotFoundError, StoreError
+from tm.store import DuplicateError, InvalidError, NotFoundError, StoreError
 
 __all__ = ["NotImplementedYetError", "ValidationError", "error_response", "install_handlers"]
 
@@ -67,6 +67,7 @@ _MAPPING: list[tuple[type[Exception], int, str]] = [
     (prowlarr.UnauthorisedError, 502, "prowlarr_unauthorised"),
     (prowlarr.ProwlarrError, 502, "prowlarr_error"),
     (DuplicateError, 409, "duplicate"),
+    (InvalidError, 422, "validation"),
     (ValidationError, 422, "validation"),
     (auth.WeakPasswordError, 422, "validation"),
     (auth.RateLimitedError, 429, "rate_limited"),

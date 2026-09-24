@@ -12,6 +12,7 @@ from tm.store.audit import AuditQueries, AuditSummary
 from tm.store.auth import AuthQueries, Session, User
 from tm.store.base import (
     DuplicateError,
+    InvalidError,
     Migration,
     NotFoundError,
     SchemaStatus,
@@ -43,6 +44,7 @@ from tm.store.filter import (
 from tm.store.history import SAMPLE_BUCKET, HistoryQueries, RollupPoint, Stats
 from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, registrable_domain
 from tm.store.instances import InstanceQueries
+from tm.store.library import UNSORTED, LibraryQueries, slugify
 from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
 from tm.store.torrents import TorrentPage, TorrentQueries
 from tm.store.trackers import (
@@ -65,6 +67,7 @@ class Store(
     ContentQueries,
     UploadQueries,
     ProwlarrQueries,
+    LibraryQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -74,6 +77,7 @@ __all__ = [
     "MAX_LIMIT",
     "SAMPLE_BUCKET",
     "SORT_COLUMNS",
+    "UNSORTED",
     "AuditSummary",
     "CategoryUsage",
     "ContentGroupDetail",
@@ -82,6 +86,8 @@ __all__ = [
     "Filter",
     "GroupFilter",
     "GroupPage",
+    "InvalidError",
+    "LibraryQueries",
     "Migration",
     "NotFoundError",
     "ProwlarrConfig",
@@ -109,5 +115,6 @@ __all__ = [
     "now",
     "placeholders",
     "registrable_domain",
+    "slugify",
     "split_tags",
 ]

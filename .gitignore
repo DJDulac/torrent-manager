@@ -29,3 +29,8 @@ __pycache__/
 *.swp
 .idea/
 .vscode/
+
+# The legacy sync-sharewood checkout, kept beside the project as the source
+# for `tm library import-sharewood`. It holds a 270 MB database and an
+# .envrc with tracker credentials; it must never be committed.
+/sync-sharewood/

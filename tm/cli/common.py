@@ -24,7 +24,7 @@ from tm.config import Config
 from tm.indexer import NotConfiguredError
 from tm.prowlarr import UnauthorisedError as ProwlarrUnauthorised
 from tm.qbit import BannedError, QbitError, UnauthorisedError
-from tm.store import DuplicateError, NotFoundError, Store, StoreError
+from tm.store import DuplicateError, InvalidError, NotFoundError, Store, StoreError
 
 __all__ = ["open_store", "run", "state_of"]
 
@@ -79,7 +79,7 @@ def run[T](body: Callable[[], Coroutine[Any, Any, T]]) -> T:
         # a different thing for a script to retry than a bad password.
         typer.echo(f"tm: {err}", err=True)
         raise typer.Exit(EXIT_UNREACHABLE) from err
-    except (NotFoundError, DuplicateError, ValidationFailed, NotConfiguredError) as err:
+    except (NotFoundError, DuplicateError, InvalidError, ValidationFailed, NotConfiguredError) as err:
         typer.echo(f"tm: {err}", err=True)
         raise typer.Exit(EXIT_CONFIG) from err
     except (StoreError, secret.SecretError) as err:

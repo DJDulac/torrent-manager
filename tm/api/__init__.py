@@ -17,7 +17,7 @@ from starlette.routing import Route
 
 from tm import logging as tm_logging
 from tm import metrics
-from tm.api import features, routes
+from tm.api import features, library, routes
 from tm.api.deps import Deps
 from tm.api.errors import install_handlers
 from tm.api.static import static_handler
@@ -126,6 +126,8 @@ def create_app(
     app.include_router(routes.write)
     app.include_router(features.read)
     app.include_router(features.write)
+    app.include_router(library.read)
+    app.include_router(library.write)
 
     if deps.config.metrics.enabled and not deps.config.metrics.listen:
 

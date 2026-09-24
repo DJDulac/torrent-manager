@@ -14,6 +14,7 @@ import * as search from './search.js';
 import * as settings from './settings.js';
 import * as overview from './overview.js';
 import * as content from './content.js';
+import * as libraryAdmin from './library-admin.js';
 import * as fmt from './format.js';
 
 let table = null;
@@ -40,6 +41,7 @@ async function init() {
   detail.bind({ onClose: closeDetail });
   search.bind();
   settings.bind(() => refreshReference());
+  libraryAdmin.bind();
   overview.bind({ onFilter: (patch) => jumpToTorrents(patch) });
   content.bind({
     onShowInTable: (patch) => jumpToTorrents(patch),
@@ -93,7 +95,10 @@ async function applyRoute(route) {
   await ensureTorrents();
 
   if (route.view === 'overview') overview.load();
-  if (route.view === 'settings') refreshProwlarr();
+  if (route.view === 'settings') {
+    refreshProwlarr();
+    libraryAdmin.refresh();
+  }
   if (route.view === 'content') content.load({ open: route.param });
 
   // The drawer follows the query rather than the path: it overlays the
@@ -135,6 +140,7 @@ async function refreshReference() {
     settings.renderTrackers(trackers);
     overview.refresh(instances, trackers);
     content.setTrackers(trackers);
+    libraryAdmin.setTrackers(trackers);
 
     populateOptions($('#f-instance'), instances, {
       value: (i) => i.id,

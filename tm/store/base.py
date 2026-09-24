@@ -49,6 +49,15 @@ class StoreError(Exception):
     """Anything else the database refuses to do."""
 
 
+class InvalidError(Exception):
+    """A write the data model does not allow, and the caller could fix.
+
+    Raised before SQL is reached wherever the store can tell, so the caller
+    gets a sentence rather than a constraint name. The schema enforces the
+    same rules with triggers, for writes that do not come through here.
+    """
+
+
 def is_unique_violation(err: BaseException) -> bool:
     """Whether an error is a UNIQUE constraint failure.
 

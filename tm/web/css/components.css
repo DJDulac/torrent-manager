@@ -223,3 +223,21 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
   color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* ── Library categories (Settings) ───────────────────────────────────── */
+
+/* A top-level category is a heading for the rows beneath it, not a peer. */
+.grid tr.category-top td { background: var(--bg-sunken); }
+.grid td.indent { padding-left: var(--sp-5); }
+.grid td.actions { white-space: nowrap; text-align: right; }
+.reorder button { padding-inline: var(--sp-2); }
+.reorder button + button { margin-left: 2px; }
+
+/* A tracker checklist can run long; keep the dialog a dialog. */
+.checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--sp-1) var(--sp-3);
+  max-height: 50vh;
+  overflow-y: auto;
+}

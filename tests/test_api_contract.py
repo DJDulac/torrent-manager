@@ -13,55 +13,17 @@ restating them, so a new dereference is covered the moment it is written.
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from tm import auth as tm_auth
-from tm.action import Dispatcher
-from tm.api import Deps, create_app
-from tm.config import Config
-from tm.content import Scanner
-from tm.indexer import Service as IndexerService
 from tm.models import TorrentRef
 from tm.qbit import Pool
-from tm.sse import Hub
 from tm.store import Store
-from tm.upload import Service as UploadService
 
 WEB = Path(__file__).resolve().parent.parent / "tm" / "web" / "js"
-PASSWORD = "hunter2hunter2"
-
-
-@pytest.fixture
-async def client(store: Store):
-    cfg = Config()
-    cfg.security.cookie_secure = False
-    cfg.metrics.enabled = False
-    manager = tm_auth.Manager(store, cfg.security)
-    await manager.set_password("admin", PASSWORD)
-    hub, pool = Hub(start_revision=store.revision), Pool()
-    deps = Deps(
-        store=store,
-        auth=manager,
-        hub=hub,
-        clients=pool,
-        config=cfg,
-        version="test",
-        started=datetime.now(),
-        actions=Dispatcher(store, pool, hub, cfg.actions, cfg.poll),
-        indexer=IndexerService(store),
-        content=Scanner(store, hub, pool, cfg.content, 5.0),
-        upload=UploadService(store, pool, 5.0, "test"),
-    )
-    transport = httpx.ASGITransport(app=create_app(deps))
-    async with httpx.AsyncClient(transport=transport, base_url="http://tm.test") as c:
-        await c.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
-        c.headers["X-CSRF-Token"] = c.cookies[tm_auth.CSRF_COOKIE]
-        yield c
 
 
 def dereferences(module: str, root: str = "data") -> set[str]:
@@ -287,7 +249,6 @@ async def test_instance_preferences_is_composed_not_the_raw_payload(
     preferences payload — it is a separate call."""
     from tests.fake_qbit import FakeQbit
     from tm.models import Instance
-    from tm.qbit import Pool
 
     fake = FakeQbit()
     created = await store.create_instance(
@@ -414,14 +375,22 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
     the whole surface at once, including the verb, because a GET on a
     PUT-only path 404s just as thoroughly as a missing route.
     """
-    from tm.api import features
+    from tm.api import features, library
     from tm.api.routes import public, read, write
 
     verbs = {"get": "GET", "post": "POST", "put": "PUT", "del": "DELETE", "patch": "PATCH"}
 
     registered = {
         (method, re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1"))
-        for router in (public, read, write, features.read, features.write)
+        for router in (
+            public,
+            read,
+            write,
+            features.read,
+            features.write,
+            library.read,
+            library.write,
+        )
         for route in router.routes
         for method in route.methods
     }
@@ -467,15 +436,20 @@ async def test_a_login_missing_a_field_is_not_a_different_answer(
     """Answering 422 for a missing password and 401 for a wrong one tells
     an attacker which half they got right."""
     missing = await client.post("/api/v1/auth/login", json={"username": "admin"})
-    wrong = await client.post(
-        "/api/v1/auth/login", json={"username": "admin", "password": "nope"}
-    )
+    wrong = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "nope"})
     assert missing.status_code == wrong.status_code == 401
 
 
 @pytest.mark.parametrize(
     ("raw", "seconds"),
-    [("24h", 86400), ("7d", 604800), ("30d", 2592000), ("4w", 2419200), ("72h", 259200), ("", 86400)],
+    [
+        ("24h", 86400),
+        ("7d", 604800),
+        ("30d", 2592000),
+        ("4w", 2419200),
+        ("72h", 259200),
+        ("", 86400),
+    ],
 )
 def test_the_range_parser_takes_any_count_and_unit(raw: str, seconds: int) -> None:
     """The dashboard offers three ranges; the API accepts any of them, as
@@ -509,8 +483,7 @@ def test_every_path_login_html_calls_is_registered() -> None:
     from tm.api.routes import public
 
     registered = {
-        re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1")
-        for route in public.routes
+        re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1") for route in public.routes
     }
     html = (WEB.parent / "login.html").read_text()
     called = {"/" + m.group(1) for m in re.finditer(r"fetch\('api/v1/([^']+)'", html)}

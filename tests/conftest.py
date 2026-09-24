@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+import httpx
 import pytest
 
+from tm import auth as tm_auth
 from tm import secret
+from tm.action import Dispatcher
+from tm.api import Deps, create_app
+from tm.config import Config
+from tm.content import Scanner
+from tm.indexer import Service as IndexerService
 from tm.models import Instance, Torrent, Tracker
+from tm.qbit import Pool
+from tm.sse import Hub
 from tm.store import Store
+from tm.upload import Service as UploadService
+
+PASSWORD = "hunter2hunter2"
 
 
 @pytest.fixture
@@ -104,3 +118,36 @@ async def seeded(store: Store):
         ],
     )
     return {"a": a, "b": b, "hd": hd, "flac": flac}
+
+
+@pytest.fixture
+async def client(store: Store):
+    """A signed-in API client over the real app, with CSRF set up.
+
+    A module that defines its own ``client`` (test_api.py, which tests
+    signing in) overrides this one.
+    """
+    cfg = Config()
+    cfg.security.cookie_secure = False
+    cfg.metrics.enabled = False
+    manager = tm_auth.Manager(store, cfg.security)
+    await manager.set_password("admin", PASSWORD)
+    hub, pool = Hub(start_revision=store.revision), Pool()
+    deps = Deps(
+        store=store,
+        auth=manager,
+        hub=hub,
+        clients=pool,
+        config=cfg,
+        version="test",
+        started=datetime.now(),
+        actions=Dispatcher(store, pool, hub, cfg.actions, cfg.poll),
+        indexer=IndexerService(store),
+        content=Scanner(store, hub, pool, cfg.content, 5.0),
+        upload=UploadService(store, pool, 5.0, "test"),
+    )
+    transport = httpx.ASGITransport(app=create_app(deps))
+    async with httpx.AsyncClient(transport=transport, base_url="http://tm.test") as c:
+        await c.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        c.headers["X-CSRF-Token"] = c.cookies[tm_auth.CSRF_COOKIE]
+        yield c

@@ -132,6 +132,7 @@ def _register_subcommands() -> None:
         demo,
         doctor,
         instance,
+        library,
         migrate,
         serve,
         torrent,
