@@ -57,6 +57,8 @@ web/
   js/
     main.js               entry point: wiring, lifecycle, applying a route
     router.js             URLs, history, link interception
+    library.js            the library: categories, titles, one title, Unsorted
+    library-admin.js      Settings → Library categories, qBittorrent names, TMDB
     content.js            content groups: who holds a release, who is missing it
     upload.js             per-tracker upload rules, and preparing one upload
     overview.js           the homepage: tiles, distributions, throughput
@@ -183,8 +185,9 @@ browser handles the attachment itself.
 
 ## Routing
 
-Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>` — and Back
-and Forward work the way a reader expects.
+Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>`,
+`/library/video/movies`, `/library/work/<id>` — and Back and Forward work the way a reader
+expects.
 
 **The path is the page; the query is what you are looking at within it.** That split is
 the whole design:
@@ -210,6 +213,20 @@ configuration here and nothing has to be templated into the HTML — which matte
 these files are served byte-for-byte as committed. The API base is resolved the same way:
 document-relative would break the moment a page has a path of its own, since
 `/content/<key>` would ask for `/content/api/v1/…`.
+
+**Assets requested from beneath a page are redirected to the root.** `index.html` loads
+`js/main.js` and its stylesheets by relative URL, so a page opened directly at
+`/library/video/movies` asks for `/library/video/js/main.js`. That used to get the app
+shell back as its script — a blank page on every reload or bookmark, since the Go build,
+though never while navigating inside the app. Serving the file there instead is not the
+fix: `main.js` would then believe the app lived at `/library/video/`. The static handler
+answers such a request with a redirect to the real asset, keeping the configured base
+path.
+
+**Module state is declared before `init()` runs.** `init()` routes synchronously, so the
+first `applyRoute` of a page load runs during module evaluation; a module-level `let`
+declared below the `init()` call is still in its temporal dead zone then, and every page
+load threw on it. A test fails on any module-level `let` after the call.
 
 **Nav entries are real links.** The router intercepts ordinary clicks, so middle-click,
 ctrl-click and "copy link address" all behave, and the status bar shows where a link

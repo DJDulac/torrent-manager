@@ -310,6 +310,25 @@ CREATE TABLE content_drafts (
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 ```
 
+### The library
+
+Owned data: it exists nowhere else. See [library.md](library.md) for what it means.
+
+| Table | Holds |
+| --- | --- |
+| `categories` | Two levels: `parent_id` NULL for a top-level category. A subcategory has a `kind`; a top-level one must not. Triggers refuse a third level. |
+| `category_ignores` | Trackers a category ignores; a top-level category's apply to its subcategories. |
+| `category_qbit` | qBittorrent category names per subcategory — one primary, any aliases. A name maps to one subcategory. |
+| `works` | One title in one subcategory. `locked` once edited by hand. TMDB id, state, overview and poster path. Triggers refuse a top-level `subcategory_id`. |
+| `work_aliases` | Every key a work answers to, so renamed and merged titles keep catching releases. |
+| `work_ignores` | Per-title tracker overrides, either direction. |
+| `releases` | One upload. `work_id` NULL is Unsorted; `placed_by` records who filed it (manual > legacy > qbit). A release's subcategory is its work's, not stored twice. |
+| `release_hashes` | Every infohash known for a release. Held presence is read live by joining these onto `torrents`. |
+| `release_presence` | Presence known from an import, with the page and the date it was seen. |
+| `release_texts` | Descriptions and NFOs carried over from an import. |
+| `tmdb` | The TMDB key, sealed like an instance password, and the language. |
+| `tmdb_candidates` | Search results that were not a confident match, awaiting a pick. |
+
 ## Notes on specific decisions
 
 **`(instance_id, infohash)` as the torrent key.** The same infohash legitimately exists
@@ -369,8 +388,17 @@ Numbered, forward-only SQL files in `tm/migrations/`, shipped as package data:
 
 ```
 migrations/0001_init.sql
-migrations/0002_add_tracker_categories.sql
+migrations/0002_fts.sql
+migrations/0003_torrent_size_index.sql
+migrations/0004_content_identity.sql
+migrations/0005_upload_templates.sql
+migrations/0006_library.sql
+migrations/0007_library_identity.sql
 ```
+
+A migration, once released, is never edited: a database already at that version would
+never see the change. 0007 exists for that reason — it adds what 0006 turned out to lack
+(a season range, a title hint, work aliases) rather than rewriting 0006.
 
 On startup the store reads `schema_version`, applies every higher-numbered file in one
 transaction each, and refuses to start if the file set is older than the recorded

@@ -28,14 +28,20 @@ anything about trackers beyond an announce URL.
    chosen instance, with category, tags and save path picked at grab time.
 5. **Controls.** Fans write actions — start/stop, recheck, reannounce, delete, category,
    tags, move, limits — back out to the owning instance.
+6. **Organises.** Files what you hold — and a catalogue of what you have tracked — into a
+   tracker-style library: categories, one row per title, and for each title which
+   trackers have it, which you ignore, and which do not. See [library.md](library.md).
 
 ## Non-goals
 
 These are deliberately out of scope. They keep the surface small enough to actually
 finish, and each is a separate, mature tool already.
 
-- **Not a media manager.** No renaming, no library layout, no metadata matching. Sonarr,
-  Radarr and friends own that, and they talk to Prowlarr too.
+- **Not a media manager.** It never renames, moves or reorganises files. The library
+  groups releases into titles and can look them up on TMDB, but only to organise its own
+  pages; what is on disk, and where, stays qBittorrent's — and Sonarr's and Radarr's.
+  Setting a qBittorrent category from the library skips any torrent for which that
+  would move its files.
 - **Not an RSS or automation engine.** No auto-download rules; qBittorrent and the *arr
   stack already do this. Torrent Manager is interactive.
 - **Not a BitTorrent client.** It never speaks the BitTorrent protocol, never listens for
@@ -72,7 +78,10 @@ finish, and each is a separate, mature tool already.
 | **Tracker** | A site, identified by its announce hosts. Distinct from an announce URL. |
 | **Indexer** | Prowlarr's configured entry for a tracker, providing search and categories. |
 | **Torrent** | A torrent as it exists *on one instance*, keyed by `(instance, infohash)`. |
-| **Release** | A Prowlarr search result — a candidate, not yet added anywhere. |
+| **Release** | One specific upload of something. A Prowlarr search result is one; so is each entry in the library, which may be held, known from an imported catalogue, or both. |
+| **Work** | A title in the library — one row of a list — grouping its releases. |
+| **Category / subcategory** | The library's two levels. Content is filed only in subcategories; a subcategory's *kind* says what one title is. |
+| **Unsorted** | Held releases not filed into a subcategory yet. |
 | **Cross-seed** | The same infohash present on more than one instance, or the same content on more than one tracker. |
 | **Content group** | Every torrent carrying the same files, whatever each is called. |
 | **Prepared upload** | The title, category, description and `.torrent` for a tracker that is missing content you hold. |

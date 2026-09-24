@@ -392,6 +392,38 @@ will produce. **A stored announce URL is never returned** — it carries a passk
 `announce_set`. `PUT` with an empty `announce_url` keeps the stored one; clearing it is
 an explicit `DELETE`, so "leave blank to keep" cannot silently delete a passkey.
 
+## The library
+
+Everything under `/api/v1/library/`; [library.md](library.md) explains what it means.
+
+| Endpoint | Does |
+| --- | --- |
+| `GET library/categories` | The tree, with work and release counts, ignores and qBittorrent names. |
+| `POST library/categories` | Create: `{name, parent, kind, slug}` — `parent` 0 for top level. |
+| `PUT library/categories/{id}` | Edit; omitted fields are left alone. |
+| `DELETE library/categories/{id}?move_to=` | `move_to` is a subcategory id or `unsorted`; required when it holds works. |
+| `PUT library/categories/{id}/ignores` | `{trackers: [slug…]}`, replacing the list. |
+| `PUT library/categories/{id}/qbit` | `{primary, aliases}`, replacing the subcategory's names. 409 names the owner of a taken one. |
+| `GET library/qbit-categories` | qBittorrent names in use, with what each maps to. |
+| `GET library/works?category=&q=&sort=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |
+| `GET library/works/{id}` | One title: every tracker's state and why, the season/volume tree, releases. |
+| `PUT library/works/{id}` | `{title, year, subcategory}`. Answers `{id}`, which differs when a move merged it. |
+| `POST library/works/merge` | `{into, works: […]}`. |
+| `PUT library/works/{id}/ignores` | `{trackers: {slug: true \| false \| null}}`. |
+| `GET library/unsorted` | Held releases not filed; `q`, `qbit` (`-` for none), `tracker` (`-` for unattributed), `instance`. |
+| `POST library/releases/assign` | `{releases: […] or filter: {…}, subcategory, write_back}`; `subcategory` 0 unsorts. |
+| `PUT library/releases/{id}` | `{work}`: move one release by hand. |
+| `GET library/releases/{id}/texts/{kind}` | A description or NFO: `sharewood`, `lacale`, `nfo`. |
+| `GET library/qbit/mismatches`, `POST library/qbit/apply` | Held torrents whose qBittorrent category disagrees with their subcategory; set them. |
+| `POST library/sync` | Run the held-torrent sync now. |
+| `GET / PUT / DELETE library/tmdb` | The key (write-only), language, and how far the lookups are. |
+| `POST library/tmdb/run` | Start a lookup pass now. |
+| `GET library/works/{id}/tmdb`, `POST …/tmdb/search`, `POST …/tmdb`, `DELETE …/tmdb` | Candidates, a manual search, a pick, and "look it up again". |
+| `GET library/works/{id}/poster` | The poster, cached by tm; 404 when there is none. |
+
+Errors add three codes: `validation` (422) for content filed on a top-level category and
+the like; `tmdb_not_configured` (503); `tmdb_error` (502).
+
 ## `GET /api/v1/events` — SSE stream
 
 ```

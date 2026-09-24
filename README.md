@@ -38,6 +38,7 @@ $ make check    # lint, types, tests, frontend parse
 | [Frontend](docs/frontend.md) | No-build vanilla JS UI, SSE consumption, rendering strategy |
 | [Prowlarr integration](docs/prowlarr.md) | Indexer sync, search, categories, grab-to-instance |
 | [Trackers & policies](docs/trackers.md) | Tracker identity, ratio goals, hit-and-run risk |
+| [Library](docs/library.md) | Categories, titles, WITH / IGNORED / WITHOUT, the Sharewood import, TMDB |
 | [Content identity](docs/content.md) | Grouping the same content, the piece-hash proof, the scan |
 | [Preparing an upload](docs/upload.md) | Per-tracker templates, the rewritten .torrent, what it will not do |
 | [CLI](docs/cli.md) | `tm` subcommands, flags, exit codes |

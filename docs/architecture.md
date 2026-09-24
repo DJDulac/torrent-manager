@@ -53,6 +53,8 @@ tm/sse.py               broadcast hub, client registry, delta framing
 tm/auth.py              argon2id hashing, session cookies, CSRF
 tm/secret.py            encryption of stored credentials
 tm/content/             content-identity keys and the background scan
+tm/library/             release-name parsing, the library sync, TMDB lookups, the Sharewood import
+tm/tmdb.py              TMDB client (search, details, posters)
 tm/upload/              prepared uploads: templates and assembly
 tm/torrentfile/         bencode decode/encode, .torrent rewriting
 tm/metrics.py           Prometheus collectors
@@ -66,12 +68,13 @@ inherits them all. Nothing outside `tm/store/` contains SQL.
 
 Rules that keep this from rotting:
 
-- `internal/model` imports nothing from the project. Everything may import it.
-- Only `internal/store` contains SQL. Handlers never see a `*sql.DB`.
-- `internal/qbit` and `internal/prowlarr` know nothing about the store or the config
-  file; they take a struct of connection details and return typed results.
-- `internal/api` performs no I/O against instances directly — it goes through
-  `internal/action` so that validation and audit cannot be bypassed.
+- `tm/models.py` imports nothing from the project. Everything may import it.
+- Only `tm/store/` contains SQL. Routers never see a connection.
+- `tm/qbit/`, `tm/prowlarr.py` and `tm/tmdb.py` know nothing about the store or the config
+  file; they take connection details and return typed results.
+- `tm/api/` performs no I/O against instances directly — it goes through `tm/action.py`,
+  so validation and audit cannot be bypassed. The library's qBittorrent write-back goes
+  the same way.
 
 ## The poll loop
 
