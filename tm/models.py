@@ -479,6 +479,41 @@ class QbitCategoryUse(APIModel):
     path: str = ""
 
 
+class HeldCopy(APIModel):
+    """One torrent tm holds for a release, on one instance."""
+
+    instance: int = 0
+    instance_name: str = ""
+    hash: str = ""
+    # The torrent's qBittorrent category, as the instance reports it.
+    category: str = ""
+    # The tracker it is attributed to; empty when unattributed.
+    tracker: str = ""
+
+
+class LibraryRelease(APIModel):
+    """One specific upload, and where it has been filed."""
+
+    id: int = 0
+    name: str = ""
+    size: int = 0
+    # 0 when unknown: a catalogue entry imported without its .torrent.
+    file_count: int = 0
+    origin: str = ""
+    # manual | legacy | qbit, or empty while Unsorted.
+    placed_by: str = ""
+    # 0 while Unsorted.
+    work: int = 0
+    season: int | None = None
+    season_to: int | None = None
+    episode_from: int | None = None
+    episode_to: int | None = None
+    held: list[HeldCopy] = Field(default_factory=list)
+    # A held torrent whose qBittorrent category is not one of its
+    # subcategory's names, while that subcategory has a primary to apply.
+    qbit_mismatch: bool = False
+
+
 # ── Preparing an upload ──────────────────────────────────────────────────
 
 

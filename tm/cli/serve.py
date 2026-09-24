@@ -20,6 +20,7 @@ from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
+from tm.library.worker import LibrarySync
 from tm.logging import get
 from tm.poller import Maintenance, Poller, RiskRunner
 from tm.qbit import Pool
@@ -123,6 +124,7 @@ def serve(
         pollers = Poller(store, hub, clients, cfg.poll)
         risk = RiskRunner(store, hub)
         maintenance = Maintenance(store, cfg.database)
+        library = LibrarySync(store)
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -136,10 +138,11 @@ def serve(
             indexer=IndexerService(store),
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
+            library=library,
         )
-        # Maintenance runs even with --no-poll: retention and rollups are
+        # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
-        workers = [("maintenance", maintenance.run)]
+        workers = [("maintenance", maintenance.run), ("library-sync", library.run)]
         if no_poll:
             log.warning("polling disabled; serving cached data only")
         else:

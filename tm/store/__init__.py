@@ -46,6 +46,15 @@ from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, 
 from tm.store.instances import InstanceQueries
 from tm.store.library import UNSORTED, LibraryQueries, slugify
 from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
+from tm.store.releases import (
+    PLACEMENTS,
+    AssignReport,
+    ReleaseQueries,
+    SyncReport,
+    UnsortedFilter,
+    UnsortedPage,
+    WriteBack,
+)
 from tm.store.torrents import TorrentPage, TorrentQueries
 from tm.store.trackers import (
     CategoryUsage,
@@ -68,6 +77,7 @@ class Store(
     UploadQueries,
     ProwlarrQueries,
     LibraryQueries,
+    ReleaseQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -75,9 +85,11 @@ class Store(
 __all__ = [
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
+    "PLACEMENTS",
     "SAMPLE_BUCKET",
     "SORT_COLUMNS",
     "UNSORTED",
+    "AssignReport",
     "AuditSummary",
     "CategoryUsage",
     "ContentGroupDetail",
@@ -91,6 +103,7 @@ __all__ = [
     "Migration",
     "NotFoundError",
     "ProwlarrConfig",
+    "ReleaseQueries",
     "RiskUpdate",
     "RollupPoint",
     "ScanCandidate",
@@ -101,10 +114,14 @@ __all__ = [
     "Store",
     "StoreBase",
     "StoreError",
+    "SyncReport",
     "TagUsage",
     "TorrentPage",
     "UnattributedHost",
+    "UnsortedFilter",
+    "UnsortedPage",
     "User",
+    "WriteBack",
     "decode_cursor",
     "encode_cursor",
     "host_from_announce",

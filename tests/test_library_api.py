@@ -3,7 +3,16 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
+from tests.conftest import PASSWORD
+from tests.fake_qbit import FakeQbit
+from tm import auth as tm_auth
+from tm.action import Dispatcher
+from tm.api import Deps, create_app
+from tm.config import Config
+from tm.qbit import Pool
+from tm.sse import Hub
 from tm.store import Store
 
 
@@ -132,3 +141,139 @@ async def test_writes_need_the_csrf_header(client: httpx.AsyncClient) -> None:
         "/api/v1/library/categories", json={"name": "X"}, headers={"X-CSRF-Token": ""}
     )
     assert response.status_code == 403
+
+
+# ── Unsorted, filing, and writing categories back ────────────────────────
+
+
+async def test_unsorted_lists_held_releases(client: httpx.AsyncClient, seeded) -> None:
+    await client.post("/api/v1/library/sync")
+    page = (await client.get("/api/v1/library/unsorted?qbit=films")).json()
+    assert page["total"] == 2
+    assert "next_cursor" not in page, "omitted on the last page"
+    first = page["items"][0]
+    for field in ("id", "name", "size", "file_count", "held", "qbit_mismatch", "work"):
+        assert field in first
+    assert first["held"][0]["category"] == "films"
+
+
+async def test_assign_by_filter_then_unsort(client: httpx.AsyncClient, seeded) -> None:
+    await client.post("/api/v1/library/sync")
+    movies = await category(client, "video/movies")
+    filed = await client.post(
+        "/api/v1/library/releases/assign",
+        json={"filter": {"qbit": "films"}, "subcategory": movies["id"], "write_back": False},
+    )
+    assert filed.json()["assigned"] == 2
+    assert filed.json()["write_back"] is None
+    assert (await category(client, "video/movies"))["works"] == 2
+
+    ids = [r["id"] for r in (await client.get("/api/v1/library/unsorted")).json()["items"]]
+    assert len(ids) == 2, "two left unsorted"
+
+
+async def test_assign_to_a_top_level_category_is_a_422(client: httpx.AsyncClient, seeded) -> None:
+    await client.post("/api/v1/library/sync")
+    video = await category(client, "video")
+    ids = [r["id"] for r in (await client.get("/api/v1/library/unsorted")).json()["items"]]
+    response = await client.post(
+        "/api/v1/library/releases/assign", json={"releases": ids, "subcategory": video["id"]}
+    )
+    assert response.status_code == 422
+
+
+@pytest.fixture
+async def with_fake_qbit(store: Store):
+    """The app wired to a fake qBittorrent, so a write-back runs through the
+    real dispatcher and lands on something that answers like an instance."""
+    fake = FakeQbit()
+    cfg = Config()
+    cfg.security.cookie_secure = False
+    cfg.metrics.enabled = False
+    manager = tm_auth.Manager(store, cfg.security)
+    await manager.set_password("admin", PASSWORD)
+    hub, pool = Hub(start_revision=store.revision), Pool(transport=fake.transport())
+    deps = Deps(
+        store=store,
+        auth=manager,
+        hub=hub,
+        clients=pool,
+        config=cfg,
+        actions=Dispatcher(store, pool, hub, cfg.actions, cfg.poll),
+    )
+    transport = httpx.ASGITransport(app=create_app(deps))
+    async with httpx.AsyncClient(transport=transport, base_url="http://tm.test") as c:
+        await c.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        c.headers["X-CSRF-Token"] = c.cookies[tm_auth.CSRF_COOKIE]
+        yield c, fake
+    await pool.aclose()
+
+
+async def test_filing_writes_the_primary_name_back(with_fake_qbit, seeded) -> None:
+    """aaaa1111 sits on both instances as 'films'; Movies' primary is
+    video-films, which neither instance has yet."""
+    client, fake = with_fake_qbit
+    movies = await category(client, "video/movies")
+    await client.put(
+        f"/api/v1/library/categories/{movies['id']}/qbit", json={"primary": "video-films"}
+    )
+    await client.post("/api/v1/library/sync")
+    [big] = (await client.get("/api/v1/library/unsorted?q=Big")).json()["items"]
+
+    body = (
+        await client.post(
+            "/api/v1/library/releases/assign",
+            json={"releases": [big["id"]], "subcategory": movies["id"]},
+        )
+    ).json()
+
+    assert body["mismatched"] == 2, "one torrent, two instances"
+    assert body["write_back"]["failed"] == []
+    assert {r["instance"] for r in body["write_back"]["ok"]} == {seeded["a"].id, seeded["b"].id}
+    assert "video-films" in fake.categories, "created where it was missing"
+    assert len(fake.calls_to("/setCategory")) == 2
+
+
+async def test_apply_mapping_fixes_existing_mismatches(with_fake_qbit, seeded) -> None:
+    client, _ = with_fake_qbit
+    movies = await category(client, "video/movies")
+    await client.post("/api/v1/library/sync")
+    await client.post(
+        "/api/v1/library/releases/assign",
+        json={"filter": {"qbit": "films"}, "subcategory": movies["id"]},
+    )
+    # Mapped only now: the filing above had nothing to write back.
+    await client.put(
+        f"/api/v1/library/categories/{movies['id']}/qbit", json={"primary": "video-films"}
+    )
+    pending = (await client.get("/api/v1/library/qbit/mismatches")).json()["items"]
+    assert {p["target"] for p in pending} == {"video-films"}
+
+    applied = (await client.post("/api/v1/library/qbit/apply", json={})).json()
+    assert applied["write_back"]["torrents"] == len(pending)
+    assert applied["write_back"]["failed"] == []
+
+
+async def test_write_back_leaves_auto_managed_torrents_alone(with_fake_qbit, seeded) -> None:
+    """Under automatic management a category change moves the files, and a
+    cross-seed would take its data out from under the others sharing it."""
+    client, fake = with_fake_qbit
+    fake.torrents["aaaa1111"] = {"auto_tmm": True}
+    movies = await category(client, "video/movies")
+    await client.put(
+        f"/api/v1/library/categories/{movies['id']}/qbit", json={"primary": "video-films"}
+    )
+    await client.post("/api/v1/library/sync")
+    [big] = (await client.get("/api/v1/library/unsorted?q=Big")).json()["items"]
+
+    body = (
+        await client.post(
+            "/api/v1/library/releases/assign",
+            json={"releases": [big["id"]], "subcategory": movies["id"]},
+        )
+    ).json()
+
+    assert body["write_back"]["failed"] == []
+    assert [(r["count"], r["skipped"]) for r in body["write_back"]["ok"]] == [(0, 1), (0, 1)]
+    assert fake.calls_to("/setCategory") == [], "nothing sent for a torrent that would move"
+    assert fake.calls_to("/createCategory") == [], "nor a category made for nothing"

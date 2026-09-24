@@ -9,11 +9,15 @@ from typing import Annotated
 
 import typer
 
-from tm.cli import app
+from tm.action import SET_CATEGORY, Dispatcher, Params, Request
+from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, app
 from tm.cli.common import confirm, open_store, run, state_of
-from tm.cli.output import render
-from tm.models import KINDS
-from tm.store import UNSORTED
+from tm.cli.output import format_bytes, render, truncate
+from tm.config import Config
+from tm.models import KINDS, TorrentRef
+from tm.qbit import Pool
+from tm.sse import Hub
+from tm.store import UNSORTED, Store, UnsortedFilter, WriteBack
 
 library_app = typer.Typer(
     help="The library: categories and the content filed in them.", no_args_is_help=True
@@ -227,5 +231,254 @@ def qbit_in_use(ctx: typer.Context) -> None:
             [[q.name, str(q.torrents), q.path or "-"] for q in in_use],
             [q.model_dump() for q in in_use],
         )
+
+    run(body)
+
+
+# ── Releases ─────────────────────────────────────────────────────────────
+
+
+@library_app.command("sync")
+def sync(ctx: typer.Context) -> None:
+    """File every held torrent into a release now, and place what the
+    qBittorrent mapping can. `tm serve` does this every minute."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            report = await store.sync_held_releases()
+        typer.echo(
+            f"created {report.created}, attached {report.attached}, merged {report.merged}, "
+            f"learned files for {report.backfilled}, filed by mapping {report.placed}"
+        )
+
+    run(body)
+
+
+def _filter(query: str, qbit: str, tracker: str, instance: int, limit: int = 100) -> UnsortedFilter:
+    return UnsortedFilter(query=query, qbit=qbit, tracker=tracker, instance=instance, limit=limit)
+
+
+QueryOpt = Annotated[str, typer.Option("--query", "-q", help="name contains")]
+QbitOpt = Annotated[str, typer.Option("--qbit", help="qBittorrent category; '-' for none")]
+TrackerOpt = Annotated[str, typer.Option("--tracker", help="tracker slug; '-' for unattributed")]
+InstanceOpt = Annotated[int, typer.Option("--instance", help="instance id")]
+
+
+@library_app.command("unsorted")
+def unsorted(
+    ctx: typer.Context,
+    query: QueryOpt = "",
+    qbit: QbitOpt = "",
+    tracker: TrackerOpt = "",
+    instance: InstanceOpt = 0,
+    limit: Annotated[int, typer.Option("--limit")] = 50,
+) -> None:
+    """Held releases not filed yet."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            page = await store.unsorted_releases(_filter(query, qbit, tracker, instance, limit))
+        rows = [
+            [
+                str(r.id),
+                truncate(r.name, 60),
+                format_bytes(r.size),
+                ", ".join(sorted({c.category or "-" for c in r.held})),
+                ", ".join(sorted({c.tracker or "-" for c in r.held})),
+            ]
+            for r in page.items
+        ]
+        render(
+            state.output,
+            ["ID", "NAME", "SIZE", "QBITTORRENT", "TRACKER"],
+            rows,
+            {"items": [r.model_dump() for r in page.items], "total": page.total},
+        )
+        if state.output == "table" and page.total > len(page.items):
+            typer.echo(f"\n{len(page.items)} of {page.total}; raise --limit for more", err=True)
+
+    run(body)
+
+
+async def _write_back(store: Store, cfg: Config, plan: list[WriteBack]) -> tuple[int, int]:
+    """Set qBittorrent categories through the dispatcher, as the UI does.
+    Returns (torrents changed, instances that failed)."""
+    if not plan:
+        return 0, 0
+    pool = Pool()
+    failed = 0
+    try:
+        dispatcher = Dispatcher(store, pool, Hub(), cfg.actions, cfg.poll)
+        by_target: dict[str, list[TorrentRef]] = {}
+        for item in plan:
+            by_target.setdefault(item.target, []).append(item.ref)
+        for target, refs in sorted(by_target.items()):
+            for start in range(0, len(refs), cfg.actions.max_batch):
+                result = await dispatcher.do(
+                    Request(
+                        action=SET_CATEGORY,
+                        targets=refs[start : start + cfg.actions.max_batch],
+                        params=Params(category=target, create_missing=True, keep_files=True),
+                        actor="cli",
+                    )
+                )
+                for bad in result.failed:
+                    typer.echo(f"failed  {bad.name or bad.instance}: {bad.error}", err=True)
+                failed += len(result.failed)
+    finally:
+        await pool.aclose()
+    return len(plan), failed
+
+
+@library_app.command("assign")
+def assign(
+    ctx: typer.Context,
+    subcategory: Annotated[str, typer.Argument(help="subcategory path, e.g. video/movies")],
+    releases: Annotated[list[int] | None, typer.Argument(help="release ids")] = None,
+    query: QueryOpt = "",
+    qbit: QbitOpt = "",
+    tracker: TrackerOpt = "",
+    instance: InstanceOpt = 0,
+    write_back: Annotated[
+        bool,
+        typer.Option(
+            "--write-back/--no-write-back",
+            help="also set each torrent's qBittorrent category to the subcategory's primary",
+        ),
+    ] = True,
+) -> None:
+    """File releases into a subcategory: by id, or every Unsorted release a
+    filter selects."""
+    state = state_of(ctx)
+    by_filter = bool(query or qbit or tracker or instance)
+    if not releases and not by_filter:
+        typer.echo("tm: name release ids, or select them with a filter", err=True)
+        raise typer.Exit(EXIT_CONFIG)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            target = await store.resolve_category(subcategory)
+            ids = list(releases or [])
+            if by_filter:
+                ids += await store.unsorted_ids(_filter(query, qbit, tracker, instance))
+            report = await store.assign_releases(ids, target.id)
+            typer.echo(
+                f"filed {report.assigned} into {target.path} "
+                f"({report.works_created} new works, {report.skipped} left where they were)"
+            )
+            if report.write_back and not write_back:
+                typer.echo(
+                    f"{len(report.write_back)} torrents keep a different qBittorrent category; "
+                    "`tm library apply-mapping` sets them",
+                    err=True,
+                )
+            elif report.write_back:
+                changed, failed = await _write_back(store, state.cfg, report.write_back)
+                typer.echo(f"qBittorrent category set on {changed} torrents")
+                if failed:
+                    raise typer.Exit(EXIT_WARNINGS)
+
+    run(body)
+
+
+@library_app.command("unsort")
+def unsort(
+    ctx: typer.Context,
+    releases: Annotated[list[int], typer.Argument(help="release ids")],
+) -> None:
+    """Send releases back to Unsorted."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            changed = await store.unsort_releases(releases)
+        typer.echo(f"{changed} back to Unsorted")
+
+    run(body)
+
+
+@library_app.command("apply-mapping")
+def apply_mapping(
+    ctx: typer.Context,
+    subcategory: Annotated[str, typer.Argument(help="subcategory path; all when omitted")] = "",
+) -> None:
+    """Set the qBittorrent category of filed torrents that disagree with
+    their subcategory's primary name."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            sub_id = (await store.resolve_category(subcategory)).id if subcategory else 0
+            plan = await store.qbit_mismatches(subcategory=sub_id)
+            if not plan:
+                typer.echo("every filed torrent already has its subcategory's category")
+                return
+            changed, failed = await _write_back(store, state.cfg, plan)
+        typer.echo(f"qBittorrent category set on {changed} torrents")
+        if failed:
+            raise typer.Exit(EXIT_WARNINGS)
+
+    run(body)
+
+
+# ── Works ────────────────────────────────────────────────────────────────
+
+
+work_app = typer.Typer(help="Works: the titles releases are filed under.", no_args_is_help=True)
+library_app.add_typer(work_app, name="work")
+
+
+@work_app.command("rename")
+def rename_work(
+    ctx: typer.Context,
+    work: Annotated[int, typer.Argument(help="work id")],
+    title: Annotated[str, typer.Argument()],
+    year: Annotated[int | None, typer.Option("--year")] = None,
+) -> None:
+    """Rename a work. It keeps catching releases under its old title."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            await store.update_work(work, title=title, year=year)
+        typer.echo(f"renamed work {work}")
+
+    run(body)
+
+
+@work_app.command("move")
+def move_work(
+    ctx: typer.Context,
+    work: Annotated[int, typer.Argument(help="work id")],
+    subcategory: Annotated[str, typer.Argument(help="subcategory path of the same kind")],
+) -> None:
+    """Move a work to another subcategory of the same kind."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            target = await store.resolve_category(subcategory)
+            landed = await store.update_work(work, subcategory=target.id)
+        merged = f", merged into work {landed}" if landed != work else ""
+        typer.echo(f"moved work {work} to {target.path}{merged}")
+
+    run(body)
+
+
+@work_app.command("merge")
+def merge_works(
+    ctx: typer.Context,
+    into: Annotated[int, typer.Argument(help="the work to keep")],
+    others: Annotated[list[int], typer.Argument(help="works folded into it")],
+) -> None:
+    """Fold works into one — the same title parsed two ways."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            await store.merge_works(into, others)
+        typer.echo(f"merged {len(others)} into work {into}")
 
     run(body)

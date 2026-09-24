@@ -30,6 +30,9 @@ dependencies = [
     "sse-starlette>=2.1",
     "pynacl>=1.5",
     "argon2-cffi>=23.1",
+    # Release-name parsing for the library: title, year, season, episode.
+    # Pure Python, LGPL-3.0, used unmodified as a library.
+    "guessit>=3.8",
 ]
 
 [project.optional-dependencies]
@@ -90,7 +93,7 @@ no_implicit_optional = true
 check_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["nacl.*", "tree_sitter_javascript.*", "publicsuffixlist.*"]
+module = ["nacl.*", "tree_sitter_javascript.*", "publicsuffixlist.*", "guessit.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

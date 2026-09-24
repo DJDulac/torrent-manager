@@ -29,6 +29,12 @@ class FakeQbit:
     #: Reported as removed on the next sync, then cleared.
     removed_next: list[str] = field(default_factory=list)
     export_data: bytes = b"d4:infod4:name1:aee"
+    #: name → save path. setCategory to a name not here answers 409, as a
+    #: real instance does; createCategory adds one.
+    categories: dict[str, str] = field(default_factory=lambda: {"films": "/d/films"})
+    #: Left out of the next categories listing only: a category created by
+    #: someone else between a read and a write.
+    hide_once: set[str] = field(default_factory=set)
 
     requests: list[httpx.Request] = field(default_factory=list)
     logins: int = 0
@@ -45,7 +51,11 @@ class FakeQbit:
         return [r for r in self.requests if r.url.path.endswith(suffix)]
 
     def last_form(self) -> dict[str, str]:
-        body = self.requests[-1].content.decode()
+        return self._form(self.requests[-1])
+
+    @staticmethod
+    def _form(request: httpx.Request) -> dict[str, str]:
+        body = request.content.decode()
         out: dict[str, str] = {}
         for pair in body.split("&"):
             if not pair:
@@ -100,9 +110,40 @@ class FakeQbit:
                 },
             )
         if path == "torrents/info":
-            return httpx.Response(200, json=[{"hash": h} for h in self.torrents])
+            wanted = request.url.params.get("hashes")
+            chosen = set(wanted.split("|")) if wanted else set(self.torrents)
+            return httpx.Response(
+                200,
+                json=[
+                    {"hash": h, "auto_tmm": bool(t.get("auto_tmm"))}
+                    for h, t in self.torrents.items()
+                    if h in chosen
+                ],
+            )
         if path == "torrents/categories":
-            return httpx.Response(200, json={"films": {"name": "films", "savePath": "/d/films"}})
+            hidden, self.hide_once = self.hide_once, set()
+            return httpx.Response(
+                200,
+                json={
+                    n: {"name": n, "savePath": sp}
+                    for n, sp in self.categories.items()
+                    if n not in hidden
+                },
+            )
+        if path == "torrents/createCategory":
+            form = self._form(request)
+            name = form.get("category", "")
+            # qBittorrent refuses a name with a backslash, or a path-like one.
+            invalid = not name or "\\" in name or name.startswith("/") or "//" in name
+            if invalid or name in self.categories:
+                return httpx.Response(409, text="Category name is invalid or already exists")
+            self.categories[name] = form.get("savePath", "")
+            return httpx.Response(200, text="")
+        if path == "torrents/setCategory":
+            name = self._form(request).get("category", "")
+            if name and name not in self.categories:
+                return httpx.Response(409, text="Category name does not exist")
+            return httpx.Response(200, text="")
         if path == "torrents/tags":
             return httpx.Response(200, json=["keep", "hnr"])
         if path == "torrents/files":

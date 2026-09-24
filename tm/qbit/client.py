@@ -510,6 +510,39 @@ class Client:
             "torrents/setCategory", {"hashes": _hash_list(hashes), "category": category}
         )
 
+    async def auto_managed(self, hashes: list[str]) -> set[str]:
+        """The hashes, of these, under automatic torrent management — for
+        which a category change is also a move of the files."""
+        raw = self._json(
+            await self._do("GET", "torrents/info", {"hashes": _hash_list(hashes)}), "torrent list"
+        )
+        if not isinstance(raw, list):
+            raise QbitError("qbit: decoding torrent list: expected an array")
+        return {
+            str(t.get("hash", "")).lower() for t in raw if isinstance(t, dict) and t.get("auto_tmm")
+        }
+
+    async def create_category(self, name: str, save_path: str = "") -> None:
+        await self._post("torrents/createCategory", {"category": name, "savePath": save_path})
+
+    async def ensure_category(self, name: str) -> None:
+        """Create a category if this instance does not have it.
+
+        setCategory refuses a name the instance does not know (409), and a
+        category name mapped in tm is not necessarily one every instance has
+        been given. An empty save path leaves the instance's default rule in
+        charge, which is what it would do for a category made by hand.
+        """
+        if not name or name in await self.categories():
+            return
+        try:
+            await self.create_category(name)
+        except QbitError:
+            # Another writer may have created it between the read and the
+            # create; only a category that still does not exist is a failure.
+            if name not in await self.categories():
+                raise
+
     async def add_tags(self, hashes: list[str], tags: list[str]) -> None:
         await self._post("torrents/addTags", {"hashes": _hash_list(hashes), "tags": ",".join(tags)})
 

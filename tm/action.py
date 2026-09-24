@@ -104,6 +104,16 @@ class Params:
     to_instance: int = 0
     save_path: str = ""
     skip_checking: bool = False
+    #: set_category only: create the category on an instance that lacks it,
+    #: rather than failing there. The library sets this when it writes a
+    #: subcategory's mapped name back; the torrent table's own action does
+    #: not, since it only offers categories the instance already has.
+    create_missing: bool = False
+    #: set_category only: leave alone any torrent under automatic torrent
+    #: management. For those qBittorrent moves the files to the category's
+    #: save path, and a cross-seed sharing that data with other torrents
+    #: would take it out from under them. Skipped torrents are reported.
+    keep_files: bool = False
 
 
 @dataclass(slots=True)
@@ -125,6 +135,8 @@ class InstanceResult:
     name: str = ""
     count: int = 0
     error: str = ""
+    # Targets deliberately left alone; see Params.keep_files.
+    skipped: int = 0
 
     def as_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"instance": self.instance, "count": self.count}
@@ -132,6 +144,8 @@ class InstanceResult:
             out["instance_name"] = self.name
         if self.error:
             out["error"] = self.error
+        if self.skipped:
+            out["skipped"] = self.skipped
         return out
 
 
@@ -281,13 +295,15 @@ class Dispatcher:
 
         async def apply(instance_id: int, hashes: list[str]) -> InstanceResult:
             try:
-                name = await self._apply_to_instance(instance_id, hashes, request)
+                name, skipped = await self._apply_to_instance(instance_id, hashes, request)
             except Exception as err:
                 name = getattr(err, "instance_name", "")
                 return InstanceResult(
                     instance=instance_id, name=name, count=len(hashes), error=str(err)
                 )
-            return InstanceResult(instance=instance_id, name=name, count=len(hashes))
+            return InstanceResult(
+                instance=instance_id, name=name, count=len(hashes) - skipped, skipped=skipped
+            )
 
         try:
             outcomes = await asyncio.wait_for(
@@ -453,14 +469,16 @@ class Dispatcher:
 
     async def _apply_to_instance(
         self, instance_id: int, hashes: list[str], request: Request
-    ) -> str:
-        """Send one batched call per instance.
+    ) -> tuple[str, int]:
+        """Send one batched call per instance, and return the instance's
+        name and how many targets were deliberately skipped.
 
         qBittorrent accepts pipe-separated hash lists, so a 500-torrent
         action is one request.
         """
         name, client = await self._client_for(instance_id)
         params = request.params
+        skipped = 0
 
         match request.action:
             case "start":
@@ -476,7 +494,14 @@ class Dispatcher:
             case "reannounce":
                 await client.reannounce(hashes)
             case "set_category":
-                await client.set_category(hashes, params.category)
+                if params.keep_files:
+                    moving = await client.auto_managed(hashes)
+                    skipped = sum(1 for h in hashes if h.lower() in moving)
+                    hashes = [h for h in hashes if h.lower() not in moving]
+                if hashes:
+                    if params.create_missing:
+                        await client.ensure_category(params.category)
+                    await client.set_category(hashes, params.category)
             case "add_tags":
                 await client.add_tags(hashes, params.tags)
             case "remove_tags":
@@ -497,7 +522,7 @@ class Dispatcher:
                 await client.delete(hashes, params.delete_files)
             case _:
                 raise UnknownAction(f"{request.action!r}")
-        return name
+        return name, skipped
 
     async def _cross_seed(self, request: Request, by_instance: dict[int, list[str]]) -> Result:
         """Add torrents that already exist on one instance to another,

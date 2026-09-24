@@ -5,11 +5,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
+from tm import action as tm_action
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
+from tm.api.errors import NotImplementedYetError
 from tm.api.routes import Body, items
+from tm.models import TorrentRef
+from tm.store import UnsortedFilter, WriteBack
 
 __all__ = ["read", "write"]
 
@@ -97,7 +101,11 @@ class QbitBody(Body):
 async def set_qbit(category_id: int, body: QbitBody, deps: DepsDep) -> dict[str, Any]:
     """Replace a subcategory's qBittorrent names in one call, so the admin
     form's save is atomic: a name taken elsewhere leaves nothing changed."""
-    return (await deps.store.set_category_qbit(category_id, body.primary, body.aliases)).model_dump()
+    updated = await deps.store.set_category_qbit(category_id, body.primary, body.aliases)
+    # A newly mapped name files its Unsorted releases now, not at the next tick.
+    if deps.library is not None:
+        deps.library.trigger()
+    return updated.model_dump()
 
 
 @read.get("/library/qbit-categories")
@@ -105,3 +113,205 @@ async def qbit_categories(deps: DepsDep) -> dict[str, Any]:
     """qBittorrent category names in use on the instances, and what each
     maps to — the admin's list of names still to map."""
     return items([q.model_dump() for q in await deps.store.qbit_categories_in_use()])
+
+
+# ── Unsorted, and filing ─────────────────────────────────────────────────
+
+
+def _unsorted_filter(params: Any) -> UnsortedFilter:
+    def number(name: str) -> int:
+        raw = params.get(name) or "0"
+        return int(raw) if str(raw).isdigit() else 0
+
+    return UnsortedFilter(
+        query=params.get("q") or "",
+        tracker=params.get("tracker") or "",
+        qbit=params.get("qbit") or "",
+        instance=number("instance"),
+        limit=number("limit") or 100,
+        cursor=params.get("cursor") or "",
+    )
+
+
+@read.get("/library/unsorted")
+async def unsorted(request: Request, deps: DepsDep) -> dict[str, Any]:
+    """Held releases not filed yet. Filters: ``q`` (name), ``tracker``
+    (slug, or ``-`` for unattributed), ``qbit`` (category, or ``-`` for
+    none), ``instance``."""
+    page = await deps.store.unsorted_releases(_unsorted_filter(request.query_params))
+    out: dict[str, Any] = {"items": [r.model_dump() for r in page.items], "total": page.total}
+    if page.next_cursor:
+        out["next_cursor"] = page.next_cursor
+    return out
+
+
+class UnsortedQuery(Body):
+    q: str = ""
+    tracker: str = ""
+    qbit: str = ""
+    instance: int = 0
+
+
+class AssignBody(Body):
+    # Either ids, or a filter over the Unsorted list selecting every match.
+    releases: list[int] = Field(default_factory=list)
+    filter: UnsortedQuery | None = None
+    # 0 sends the releases back to Unsorted.
+    subcategory: int = 0
+    # Also set the qBittorrent category of the held torrents to the
+    # subcategory's primary name, where it differs.
+    write_back: bool = True
+
+
+async def _write_back(deps: Deps, plan: list[WriteBack]) -> dict[str, Any] | None:
+    """Set qBittorrent categories through the action dispatcher, so the
+    change is audited, fans out across instances, and a failure on one
+    instance is reported beside the success on another."""
+    if not plan:
+        return None
+    if deps.actions is None:
+        raise NotImplementedYetError("actions are not available in this build")
+    by_target: dict[str, list[TorrentRef]] = {}
+    for item in plan:
+        by_target.setdefault(item.target, []).append(item.ref)
+    limit = deps.config.actions.max_batch
+    merged = tm_action.Result()
+    for target, refs in sorted(by_target.items()):
+        for start in range(0, len(refs), limit):
+            result = await deps.actions.do(
+                tm_action.Request(
+                    action=tm_action.SET_CATEGORY,
+                    targets=refs[start : start + limit],
+                    params=tm_action.Params(category=target, create_missing=True, keep_files=True),
+                    actor="ui",
+                )
+            )
+            merged.ok += result.ok
+            merged.failed += result.failed
+    return {"torrents": len(plan), **merged.as_json()}
+
+
+@write.post("/library/releases/assign")
+async def assign(body: AssignBody, deps: DepsDep) -> dict[str, Any]:
+    """File releases into a subcategory, or back to Unsorted with
+    ``subcategory`` 0."""
+    ids = list(body.releases)
+    if body.filter is not None:
+        ids += await deps.store.unsorted_ids(
+            UnsortedFilter(
+                query=body.filter.q,
+                tracker=body.filter.tracker,
+                qbit=body.filter.qbit,
+                instance=body.filter.instance,
+            )
+        )
+    if not body.subcategory:
+        return {"unsorted": await deps.store.unsort_releases(ids)}
+    report = await deps.store.assign_releases(ids, body.subcategory)
+    return {
+        "assigned": report.assigned,
+        "skipped": report.skipped,
+        "works_created": report.works_created,
+        "write_back": await _write_back(deps, report.write_back) if body.write_back else None,
+        # What write_back would change, reported even when it was not asked
+        # for, so the UI can offer it afterwards.
+        "mismatched": len(report.write_back),
+    }
+
+
+class MoveReleaseBody(Body):
+    work: int
+
+
+@write.put("/library/releases/{release_id}")
+async def move_release(release_id: int, body: MoveReleaseBody, deps: DepsDep) -> dict[str, bool]:
+    await deps.store.move_release(release_id, body.work)
+    return {"ok": True}
+
+
+# ── Works ────────────────────────────────────────────────────────────────
+
+
+class WorkPatch(Body):
+    title: str | None = None
+    year: int | None = None
+    subcategory: int | None = None
+
+
+@write.put("/library/works/{work_id}")
+async def update_work(work_id: int, body: WorkPatch, deps: DepsDep) -> dict[str, int]:
+    """Rename, correct the year, or move to another subcategory of the same
+    kind. ``id`` in the answer differs from the path's when the move merged
+    the work into one already there."""
+    landed = await deps.store.update_work(
+        work_id, title=body.title, year=body.year, subcategory=body.subcategory
+    )
+    return {"id": landed}
+
+
+class MergeBody(Body):
+    into: int
+    works: list[int]
+
+
+@write.post("/library/works/merge")
+async def merge_works(body: MergeBody, deps: DepsDep) -> dict[str, int]:
+    await deps.store.merge_works(body.into, body.works)
+    return {"id": body.into}
+
+
+class WorkIgnoresBody(Body):
+    # slug → true (ignore here), false (count here though the category
+    # ignores it), null (no override).
+    trackers: dict[str, bool | None]
+
+
+@write.put("/library/works/{work_id}/ignores")
+async def set_work_ignores(work_id: int, body: WorkIgnoresBody, deps: DepsDep) -> dict[str, bool]:
+    await deps.store.set_work_ignores(work_id, body.trackers)
+    return {"ok": True}
+
+
+# ── qBittorrent categories ───────────────────────────────────────────────
+
+
+@read.get("/library/qbit/mismatches")
+async def mismatches(deps: DepsDep, subcategory: int = 0) -> dict[str, Any]:
+    """Held torrents whose qBittorrent category disagrees with where they
+    are filed."""
+    plan = await deps.store.qbit_mismatches(subcategory=subcategory)
+    return items(
+        [
+            {
+                "instance": w.ref.instance,
+                "hash": w.ref.hash,
+                "current": w.current,
+                "target": w.target,
+            }
+            for w in plan
+        ]
+    )
+
+
+class ApplyBody(Body):
+    # 0 applies every subcategory's mapping.
+    subcategory: int = 0
+
+
+@write.post("/library/qbit/apply")
+async def apply_mapping(body: ApplyBody, deps: DepsDep) -> dict[str, Any]:
+    plan = await deps.store.qbit_mismatches(subcategory=body.subcategory)
+    return {"write_back": await _write_back(deps, plan)}
+
+
+@write.post("/library/sync")
+async def sync(deps: DepsDep) -> dict[str, int]:
+    """Run the held-torrent sync now rather than at the next tick."""
+    report = await deps.store.sync_held_releases()
+    return {
+        "created": report.created,
+        "attached": report.attached,
+        "backfilled": report.backfilled,
+        "merged": report.merged,
+        "placed": report.placed,
+    }

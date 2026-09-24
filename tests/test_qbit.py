@@ -359,3 +359,39 @@ async def test_pool_drop_and_retain() -> None:
     await pool.retain({2})
     assert await pool.get(1, cfg) is not first
     await pool.aclose()
+
+
+# ── Categories ───────────────────────────────────────────────────────────
+
+
+async def test_set_category_to_an_unknown_name_is_refused(client, fake: FakeQbit) -> None:
+    """What a real instance does, and why the library creates first."""
+    with pytest.raises(QbitError):
+        await client.set_category(["aaaa"], "apps-mac")
+
+
+async def test_ensure_category_creates_only_when_missing(client, fake: FakeQbit) -> None:
+    await client.ensure_category("films")
+    assert not fake.calls_to("/createCategory"), "films already exists"
+
+    await client.ensure_category("apps-mac")
+    assert len(fake.calls_to("/createCategory")) == 1
+    await client.set_category(["aaaa"], "apps-mac")
+
+
+async def test_ensure_category_tolerates_losing_a_race(client, fake: FakeQbit) -> None:
+    """Created by someone else between the read and the create: the create
+    answers 409, and that is fine because the category now exists."""
+    fake.categories["apps-mac"] = ""
+    fake.hide_once = {"apps-mac"}
+    await client.ensure_category("apps-mac")
+    assert len(fake.calls_to("/createCategory")) == 1, "the race was actually run"
+
+
+async def test_ensure_category_reports_a_create_that_really_failed(
+    client, fake: FakeQbit
+) -> None:
+    """A 409 for an invalid name leaves no category behind; that must not be
+    mistaken for having lost a race."""
+    with pytest.raises(QbitError):
+        await client.ensure_category("bad\\name")

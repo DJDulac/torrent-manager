@@ -24,6 +24,7 @@ from tm.store.base import (
     now,
     placeholders,
 )
+from tm.store.releases import find_work, merge_work_rows, work_keys
 
 __all__ = ["UNSORTED", "LibraryQueries", "slugify"]
 
@@ -149,8 +150,7 @@ class LibraryQueries(StoreBase):
             raise NotFoundError(f"no category {sub_id}")
         if row[1] is None:
             raise InvalidError(
-                f"{row[2]!r} is a top-level category; content belongs to one of its "
-                "subcategories"
+                f"{row[2]!r} is a top-level category; content belongs to one of its subcategories"
             )
         return tuple(row)
 
@@ -355,35 +355,23 @@ class LibraryQueries(StoreBase):
         await conn.execute(f"DELETE FROM works WHERE id IN ({work_ids_sql})", args)
 
     async def _move_works(self, conn: aiosqlite.Connection, source: int, target: int) -> None:
-        """Move every work from one subcategory to another of the same kind,
-        merging a work into the target's work with the same key."""
+        """Move every work from one subcategory to another of the same kind.
+        A work answering to a key the target already has — its own title,
+        or one it had before a rename or a merge — is merged into that one."""
         async with conn.execute(
-            """SELECT s.id, t.id FROM works s
-               JOIN works t ON t.subcategory_id = ? AND t.work_key = s.work_key
-               WHERE s.subcategory_id = ?""",
-            (target, source),
+            "SELECT id FROM works WHERE subcategory_id = ? ORDER BY id", (source,)
         ) as cursor:
-            collisions = list(await cursor.fetchall())
-        for from_id, into_id in collisions:
-            await self._merge_work_rows(conn, from_id, into_id)
-        await conn.execute(
-            "UPDATE works SET subcategory_id = ?, updated_at = ? WHERE subcategory_id = ?",
-            (target, now(), source),
-        )
-
-    async def _merge_work_rows(self, conn: aiosqlite.Connection, from_id: int, into_id: int) -> None:
-        """Fold one work into another: releases move, and a per-work ignore
-        the target has not decided is carried over."""
-        await conn.execute(
-            "UPDATE releases SET work_id = ?, updated_at = ? WHERE work_id = ?",
-            (into_id, now(), from_id),
-        )
-        await conn.execute(
-            """INSERT OR IGNORE INTO work_ignores (work_id, tracker_id, ignored)
-               SELECT ?, tracker_id, ignored FROM work_ignores WHERE work_id = ?""",
-            (into_id, from_id),
-        )
-        await conn.execute("DELETE FROM works WHERE id = ?", (from_id,))
+            moving = [row[0] for row in await cursor.fetchall()]
+        stamp = now()
+        for work_id in moving:
+            existing = await find_work(conn, target, await work_keys(conn, work_id))
+            if existing is not None:
+                await merge_work_rows(conn, work_id, existing)
+            else:
+                await conn.execute(
+                    "UPDATE works SET subcategory_id = ?, updated_at = ? WHERE id = ?",
+                    (target, stamp, work_id),
+                )
 
     # ── Ignores ──────────────────────────────────────────────────────────
 
@@ -456,7 +444,9 @@ class LibraryQueries(StoreBase):
         if not await self.execute("DELETE FROM category_qbit WHERE qbit_category = ?", (name,)):
             raise NotFoundError(f"qBittorrent category {name!r} is not mapped")
 
-    async def _refuse_taken(self, conn: aiosqlite.Connection, sub_id: int, names: list[str]) -> None:
+    async def _refuse_taken(
+        self, conn: aiosqlite.Connection, sub_id: int, names: list[str]
+    ) -> None:
         """A qBittorrent name maps to one subcategory. Say which one owns it,
         rather than letting the primary key fail."""
         if not names:
