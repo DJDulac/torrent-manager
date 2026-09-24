@@ -15,7 +15,7 @@ from tm import indexer as tm_indexer
 from tm import upload as tm_upload
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
-from tm.api.routes import Body, items
+from tm.api.routes import Body
 from tm.models import INSTANCE_OK, ContentDraft, TorrentRef, UploadTemplate
 from tm.store import GroupFilter, NotFoundError, ProwlarrConfig
 
@@ -100,9 +100,7 @@ async def torrent_history(
     # The drawer asks by range name and falls back to {samples: []}, so the
     # key is `samples`, not the usual `items` envelope.
     range_key = request.query_params.get("range") or "7d"
-    window = RANGES.get(range_key)
-    if window is None:
-        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
+    window = range_seconds(range_key)
     samples = await deps.store.samples(ref, int(time.time()) - window)
     return {"samples": [s.model_dump(by_alias=True) for s in samples]}
 
@@ -110,7 +108,34 @@ async def torrent_history(
 # ── Overview ─────────────────────────────────────────────────────────────
 
 #: The ranges the dashboard offers, mirrored in overview.js's RANGES.
+#: The API is not limited to these — see `range_seconds`, which parses any
+#: count and unit. This is what the buttons send, not what is accepted.
 RANGES = {"24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400}
+
+#: Seconds per unit. A month is deliberately absent: its length depends on
+#: which month, and a rollup window that changes size is not a window.
+_RANGE_UNITS = {"h": 3600, "d": 86400, "w": 604800}
+
+
+def range_seconds(raw: str) -> int:
+    """Turn a range parameter like ``7d`` or ``4w`` into a span in seconds.
+
+    Any positive count and a unit of h, d or w is accepted, not just the
+    three the dashboard offers: `tm` and anything scripting the API can ask
+    for `72h` or `12w`, and the Go build did.
+    """
+    if not raw:
+        raw = "24h"
+    try:
+        count = int(raw[:-1])
+    except ValueError:
+        count = 0
+    if count <= 0:
+        raise ValidationError("range must look like 24h, 7d or 4w")
+    unit = _RANGE_UNITS.get(raw[-1])
+    if unit is None:
+        raise ValidationError("range unit must be h, d or w")
+    return count * unit
 
 
 @read.get("/overview")
@@ -123,9 +148,7 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
     """
     now = int(time.time())
     range_key = request.query_params.get("range") or "24h"
-    window = RANGES.get(range_key)
-    if window is None:
-        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
+    window = range_seconds(range_key)
     since = now - window
 
     totals = await deps.store.stats()
@@ -165,7 +188,6 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
         "enabled": False,
         "indexers": sum(1 for k in trackers if k.prowlarr_synced),
         "last_sync_at": 0,
-        "last_error": "",
     }
     try:
         cfg = await deps.store.get_prowlarr()
@@ -176,8 +198,9 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
             configured=True,
             enabled=cfg.enabled,
             last_sync_at=cfg.last_sync_at,
-            last_error=cfg.last_error,
         )
+        if cfg.last_error:
+            prowlarr["last_error"] = cfg.last_error
 
     return {
         "app": {
@@ -218,7 +241,12 @@ async def audit(request: Request, deps: DepsDep) -> dict[str, Any]:
     limit = int(request.query_params.get("limit") or 0)
     before = int(request.query_params.get("before") or 0)
     entries = await deps.store.audit(limit=limit, before_id=before)
-    return items([e.model_dump() for e in entries])
+    # Always present, unlike the torrent listing's — the Go envelopes
+    # differ here and both are reproduced as they were.
+    return {
+        "items": [e.model_dump() for e in entries],
+        "next_cursor": str(entries[-1].id) if entries else "",
+    }
 
 
 # ── Prowlarr ─────────────────────────────────────────────────────────────
@@ -322,9 +350,30 @@ async def content_group(key: str, deps: DepsDep) -> dict[str, Any]:
     return (await deps.store.content_group(key)).as_json()
 
 
+def _scan_status(progress: Any, deps: Any) -> dict[str, Any]:
+    """The scan progress the banner reads, plus the two fields only the API
+    can supply.
+
+    `enabled` is configuration, not stored state, and `eta_seconds` is what
+    an operator actually wants to know: how long the remaining work takes
+    at the configured cadence. content.js reads both.
+    """
+    out = progress.as_json()
+    out["enabled"] = deps.config.content.enabled
+    interval = deps.config.content.interval.total_seconds()
+    batch = deps.config.content.batch
+    rate = batch / interval if interval > 0 and batch > 0 else 0.0
+    out["eta_seconds"] = int(progress.pending / rate) if rate > 0 and progress.pending > 0 else 0
+    # The prefix rather than the cursor: the full value is an infohash, and
+    # there is no reason to hand one out.
+    if len(progress.state.cursor) >= 2:
+        out["cursor_prefix"] = progress.state.cursor[:2]
+    return out
+
+
 @read.get("/content/scan")
 async def content_scan(deps: DepsDep) -> dict[str, Any]:
-    return (await deps.store.scan_progress()).as_json()
+    return _scan_status(await deps.store.scan_progress(), deps)
 
 
 @write.post("/content/scan/{command}")
@@ -334,7 +383,7 @@ async def content_scan_control(command: str, deps: DepsDep) -> dict[str, Any]:
     await deps.store.set_scan_paused(command == "pause")
     if command == "resume" and deps.content is not None:
         deps.content.trigger()
-    return (await deps.store.scan_progress()).as_json()
+    return _scan_status(await deps.store.scan_progress(), deps)
 
 
 @write.post("/content/rescan")

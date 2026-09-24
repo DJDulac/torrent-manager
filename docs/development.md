@@ -114,6 +114,22 @@ is what the contract is.
   `/data` prefix.
 - Concurrent writers — `serve` polling while `tm torrent action` runs.
 
+**Contract tests** (`tests/test_api_contract.py`) read the field names out of the
+frontend source and assert the API supplies them. The frontend is unchanged from the Go
+build, so it *is* the specification, and a test that restates the field list by hand only
+records what the author believed. Two checks are whole-surface rather than per-endpoint:
+every `(verb, path)` the JS calls must be registered, and the same for `login.html`,
+which is not a module and so is missed by a sweep of `js/`.
+
+**Parity against the Go build** is `python -m tools.parity`, the check the rewrite was
+accepted against. It runs both builds against byte-identical copies of one seeded
+database and diffs every endpoint's JSON — shape and value, successes and failures.
+Intentional differences are listed in the tool with the reason for each, so it exits 0
+only when nothing else differs; the module docstring has the full recipe. It found, among
+others, a `/content/scan` missing the two fields the banner reads, an `/auth/status` key
+that made a fresh install show an unusable login form, and FastAPI's default validation
+handler echoing a submitted password back in the response body.
+
 **Frontend checks** are `make jscheck`, which walks the module graph from `main.js` and
 parses every file with tree-sitter. It reports syntax errors, imports that resolve to
 nothing, bare specifiers that would 404 in a browser, and modules nothing reaches. It

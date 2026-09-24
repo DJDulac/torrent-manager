@@ -388,14 +388,21 @@ async def test_content_scan_provides_what_the_banner_reads(
 
 async def test_torrent_list_envelope(client: httpx.AsyncClient, seeded) -> None:
     payload = (await client.get("/api/v1/torrents")).json()
-    for key in ("items", "total", "next_cursor", "revision"):
+    for key in ("items", "total", "revision"):
         assert key in payload
+    # `next_cursor` is omitted when there is no next page, which is what
+    # the Go envelope did; table.js tests it for truthiness either way.
+    assert "next_cursor" not in payload
+
+    page = (await client.get("/api/v1/torrents?limit=2")).json()
+    assert page["next_cursor"], "a truncated page must say how to continue"
 
 
 async def test_content_groups_envelope(client: httpx.AsyncClient) -> None:
     payload = (await client.get("/api/v1/content/groups")).json()
-    for key in ("items", "total", "next_cursor", "revision"):
+    for key in ("items", "total", "revision"):
         assert key in payload
+    assert "next_cursor" not in payload
 
 
 # ── The surface as a whole ───────────────────────────────────────────────
@@ -430,3 +437,94 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
 
     missing = sorted(call for call in called if call not in registered)
     assert not missing, f"the frontend calls paths nothing serves: {missing}"
+
+
+# ── Things the Go build got right and the port had not ───────────────────
+
+
+async def test_a_bad_body_does_not_echo_what_was_sent(client: httpx.AsyncClient) -> None:
+    """FastAPI's own validation handler returns a `detail` list containing
+    the offending input. On auth/login that puts the submitted password in
+    the response body — and in anything that logs responses.
+    """
+    response = await client.post(
+        "/api/v1/auth/login", json={"password": "hunter2-secret", "extra": 1}
+    )
+    assert "hunter2-secret" not in response.text
+    assert "detail" not in response.json(), "the error envelope, not FastAPI's shape"
+
+
+async def test_validation_failures_use_the_error_envelope(client: httpx.AsyncClient) -> None:
+    body = (await client.post("/api/v1/torrents/actions", json={"nonsense": True})).json()
+    assert set(body) == {"error"}
+    assert body["error"]["code"] == "validation"
+    assert "request_id" in body["error"]["details"]
+
+
+async def test_a_login_missing_a_field_is_not_a_different_answer(
+    client: httpx.AsyncClient,
+) -> None:
+    """Answering 422 for a missing password and 401 for a wrong one tells
+    an attacker which half they got right."""
+    missing = await client.post("/api/v1/auth/login", json={"username": "admin"})
+    wrong = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "nope"}
+    )
+    assert missing.status_code == wrong.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("raw", "seconds"),
+    [("24h", 86400), ("7d", 604800), ("30d", 2592000), ("4w", 2419200), ("72h", 259200), ("", 86400)],
+)
+def test_the_range_parser_takes_any_count_and_unit(raw: str, seconds: int) -> None:
+    """The dashboard offers three ranges; the API accepts any of them, as
+    the Go build did. A fixed table silently rejects `4w` from a script."""
+    from tm.api.features import range_seconds
+
+    assert range_seconds(raw) == seconds
+
+
+@pytest.mark.parametrize("raw", ["nope", "0d", "-1d", "7y", "d", "7"])
+def test_the_range_parser_rejects_the_rest(raw: str) -> None:
+    from tm.api.errors import ValidationError
+    from tm.api.features import range_seconds
+
+    with pytest.raises(ValidationError):
+        range_seconds(raw)
+
+
+async def test_scan_status_carries_what_the_banner_reads(client: httpx.AsyncClient) -> None:
+    """content.js reads scan.enabled and scan.eta_seconds; neither is
+    stored state, so only the API layer can supply them."""
+    payload = (await client.get("/api/v1/content/scan")).json()
+    for field in ("enabled", "eta_seconds", "paused", "pending", "scanned", "groups"):
+        assert field in payload, f"content.js reads scan.{field}"
+
+
+def test_every_path_login_html_calls_is_registered() -> None:
+    """login.html is not an ES module and so is not in the js/ sweep, but
+    it calls the API twice — and one of those decides whether a fresh
+    install is told to run `tm user set-password`."""
+    from tm.api.routes import public
+
+    registered = {
+        re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1")
+        for route in public.routes
+    }
+    html = (WEB.parent / "login.html").read_text()
+    called = {"/" + m.group(1) for m in re.finditer(r"fetch\('api/v1/([^']+)'", html)}
+    assert called, "no API calls found in login.html"
+    assert not (called - registered), f"login.html calls {called - registered}"
+
+
+async def test_auth_status_uses_the_key_login_html_reads(client: httpx.AsyncClient) -> None:
+    """A fresh install shows "no account configured yet" only if this key
+    matches: `s.account_configured === false` reads undefined under any
+    other name, and undefined is not false, so the hint never appears and
+    the operator sees a form no password can satisfy."""
+    html = (WEB.parent / "login.html").read_text()
+    keys = set(re.findall(r"\bs\.(\w+)", html))
+    assert keys, "login.html no longer dereferences the status response"
+    payload = (await client.get("/api/v1/auth/status")).json()
+    assert not (keys - set(payload)), f"/auth/status is missing {keys - set(payload)}"

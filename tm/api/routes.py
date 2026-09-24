@@ -78,8 +78,12 @@ async def readyz(deps: DepsDep) -> dict[str, Any]:
 
 
 class LoginBody(Body):
-    username: str
-    password: str
+    # Both default to empty because the Go build decoded into a struct,
+    # where a missing field is the zero value and the credential check
+    # rejects it. Requiring them here would answer a missing password with
+    # 422 instead of 401, which tells an attacker which half was wrong.
+    username: str = ""
+    password: str = ""
 
 
 def _set_cookie(
@@ -112,15 +116,15 @@ async def login(
     # The CSRF cookie is deliberately readable by scripts: the double-submit
     # pattern needs the page to echo it back in a header.
     _set_cookie(response, deps, tm_auth.CSRF_COOKIE, csrf, ttl, http_only=False)
-    return {"username": body.username}
+    return {"status": "ok"}
 
 
 @public.post("/auth/logout")
-async def logout(request: Request, response: Response, deps: DepsDep) -> dict[str, bool]:
+async def logout(request: Request, response: Response, deps: DepsDep) -> dict[str, str]:
     await deps.auth.logout(request.cookies.get(tm_auth.SESSION_COOKIE, ""))
     for name in (tm_auth.SESSION_COOKIE, tm_auth.CSRF_COOKIE):
         response.delete_cookie(name, path="/")
-    return {"ok": True}
+    return {"status": "ok"}
 
 
 @public.get("/auth/session")
@@ -130,10 +134,18 @@ async def session(request: Request, deps: DepsDep) -> dict[str, Any]:
 
 
 @public.get("/auth/status")
-async def auth_status(deps: DepsDep) -> dict[str, bool]:
+async def auth_status(deps: DepsDep) -> dict[str, Any]:
     """Whether an account exists, so the UI can show a setup prompt rather
-    than a login form nothing can satisfy."""
-    return {"configured": await deps.store.has_user()}
+    than a login form nothing can satisfy.
+
+    login.html tests `account_configured === false`, so the key has to be
+    exactly that: under any other name the check reads undefined, which is
+    not false, and a fresh install shows a form no password can satisfy.
+    """
+    return {
+        "account_configured": await deps.store.has_user(),
+        "hint": "run: tm user set-password",
+    }
 
 
 class PasswordBody(Body):
@@ -155,7 +167,10 @@ async def list_torrents(request: Request, deps: DepsDep) -> dict[str, Any]:
     page = await deps.store.query_torrents(parse_filter(request.query_params))
     return {
         "items": [t.model_dump() for t in page.items],
-        "next_cursor": page.next_cursor,
+        # Omitted when empty, as in the Go envelope. The audit listing
+        # beside it always sends the key; that inconsistency is reproduced
+        # rather than tidied, so the two builds diff clean.
+        **({"next_cursor": page.next_cursor} if page.next_cursor else {}),
         "total": page.total,
         "revision": page.revision,
     }
@@ -419,12 +434,10 @@ async def stats(request: Request, deps: DepsDep) -> dict[str, Any]:
     The summary is nested under `stats` because that is what the header
     reads; returning it flat renders nothing and reports no error.
     """
-    from tm.api.features import RANGES
+    from tm.api.features import range_seconds
 
     range_key = request.query_params.get("range") or "24h"
-    window = RANGES.get(range_key)
-    if window is None:
-        raise ValidationError(f"unknown range {range_key!r}; expected one of {', '.join(RANGES)}")
+    window = range_seconds(range_key)
     since = int(time.time()) - window
 
     return {

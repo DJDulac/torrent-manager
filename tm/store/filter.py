@@ -263,7 +263,12 @@ class Cursor:
 
 
 def encode_cursor(cursor: Cursor) -> str:
-    payload = json.dumps({"v": cursor.value, "i": cursor.instance, "h": cursor.hash})
+    # Compact separators, as Go's json.Marshal produces: the cursor is an
+    # opaque token either way, but a shorter one keeps the URL shorter and
+    # matches the Go build byte for byte.
+    payload = json.dumps(
+        {"v": cursor.value, "i": cursor.instance, "h": cursor.hash}, separators=(",", ":")
+    )
     return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
 
 

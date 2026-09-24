@@ -40,6 +40,19 @@ minor version, and usable from `curl`.
 | `prowlarr_not_configured` | 503 | Search was called with no Prowlarr set up |
 | `partial` | 207 | Multi-instance action partially succeeded (body lists both sides) |
 
+Every failure uses this envelope, including a body that fails validation before a
+handler runs. The code and the HTTP status are the contract; the message is prose and
+may be reworded.
+
+> **Changed from the Go build.** Three deliberate differences, each verified by
+> `python -m tools.parity`:
+>
+> - An unmatched `/api/` path answers with the envelope above. The Go build fell through
+>   to the static handler and returned `404 page not found` as plain text.
+> - `not_found` and `validation` messages name what was missing or wrong rather than
+>   saying `not found`. The codes and statuses are identical.
+> - `GET /api/v1/overview` carries `app.runtime` in place of `app.go_version`.
+
 ## Auth
 
 ```http
@@ -296,7 +309,7 @@ scope and page it.
     "key": "9f2c…", "sample_name": "Some.Release.2024.2160p.REMUX-GRP",
     "content_size": 68719476736, "file_count": 3,
     "members": 3, "hashes": 2, "variants": 1, "verified": true,
-    "unattributed": 0,
+    "unattributed": 0, "attribution_pending": false,
     "on":           [{"slug": "example-hd", "name": "Example HD"}],
     "missing_from": [{"slug": "astratorrent", "name": "AstraTorrent"}]
   }],
@@ -313,7 +326,12 @@ must present this as `verified` / `unverified`, never as `different`.
 
 While `unattributed` is non-zero the tracker sets are incomplete — those members have
 not had their announce list fetched — and `missing_from` must not be presented as an
-answer.
+answer. `attribution_pending` is that condition as a boolean, so a client does not have
+to know the rule.
+
+> **Changed from the Go build.** `attribution_pending` is new to the response. In Go it
+> existed only as a server-side method, so the two places `content.js` reads it were
+> dead and an incomplete `missing_from` was shown as though it were the answer.
 
 `GET /api/v1/content/groups/{key}` returns the same object plus `torrents` (every member
 as a full torrent with `piece_digest`, `variant` and `verified`) and `related` (same

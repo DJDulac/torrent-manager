@@ -270,13 +270,13 @@ class Manager:
     async def authenticate(self, session_token: str) -> Session:
         """Validate the session cookie."""
         if not session_token:
-            raise NoSessionError("not authenticated")
+            raise NoSessionError("sign in to continue")
         idle = int(self.cfg.session_idle_ttl.total_seconds())
         try:
             session = await self.store.touch_session(hash_token(session_token), idle)
             user = await self.store.get_user()
         except NotFoundError as err:
-            raise NoSessionError("not authenticated") from err
+            raise NoSessionError("sign in to continue") from err
         return Session(username=user.username, expires_at=session.expires_at)
 
     def check_csrf(self, method: str, cookie: str, header: str) -> None:

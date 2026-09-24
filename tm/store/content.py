@@ -72,7 +72,6 @@ class ScanProgress:
             "retry": self.retry,
             "unsupported": self.unsupported,
             "groups": self.groups,
-            "done": self.done,
         }
 
 
@@ -100,7 +99,7 @@ class GroupPage:
     def as_json(self) -> dict[str, Any]:
         return {
             "items": [g.model_dump() for g in self.items],
-            "next_cursor": self.next_cursor,
+            **({"next_cursor": self.next_cursor} if self.next_cursor else {}),
             "total": self.total,
             "revision": self.revision,
         }
@@ -196,7 +195,7 @@ def mark_variants(members: list[ContentMember]) -> None:
 
 
 def _encode_group_cursor(size: int, key: str) -> str:
-    raw = json.dumps({"s": size, "k": key}).encode()
+    raw = json.dumps({"s": size, "k": key}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from tm import action as tm_action
@@ -100,6 +101,25 @@ def install_handlers(app: Any) -> None:
 
     for exc_type, status, code in _MAPPING:
         app.add_exception_handler(exc_type, make(status, code))
+
+    async def request_validation(request: Request, exc: Exception) -> JSONResponse:
+        """Body and query validation, in this API's envelope.
+
+        FastAPI's own handler would answer here instead, and it returns a
+        different shape (a bare `detail` list) that nothing in the frontend
+        reads — and it echoes the offending input back. On `auth/login`
+        that means the submitted password appears in the response body, so
+        this handler reports the location of each bad field and never its
+        value.
+        """
+        errors = exc.errors() if isinstance(exc, RequestValidationError) else []
+        parts = []
+        for err in errors:
+            where = ".".join(str(x) for x in err.get("loc", ()) if x != "body")
+            parts.append(f"{where}: {err.get('msg', 'invalid')}" if where else err.get("msg", ""))
+        return error_response(422, "validation", "; ".join(parts) or "invalid request", request)
+
+    app.add_exception_handler(RequestValidationError, request_validation)
 
     async def catch_all(request: Request, exc: Exception) -> JSONResponse:
         request_id = getattr(request.state, "request_id", "")

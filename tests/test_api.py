@@ -93,7 +93,11 @@ async def test_readyz_reports_the_schema(client: httpx.AsyncClient) -> None:
 
 
 async def test_auth_status_before_signing_in(client: httpx.AsyncClient) -> None:
-    assert (await client.get("/api/v1/auth/status")).json() == {"configured": True}
+    # login.html tests `account_configured === false`; any other key name
+    # reads undefined there, which is not false.
+    body = (await client.get("/api/v1/auth/status")).json()
+    assert body["account_configured"] is True
+    assert body["hint"] == "run: tm user set-password"
 
 
 async def test_reads_require_a_session(client: httpx.AsyncClient) -> None:
@@ -210,7 +214,8 @@ async def test_torrents_envelope(signed_in: httpx.AsyncClient, store: Store, see
     assert body["total"] == 5
     assert len(body["items"]) == 5
     assert body["revision"] > 0
-    assert "next_cursor" in body
+    # Omitted on the last page, as in the Go envelope.
+    assert "next_cursor" not in body
 
 
 async def test_items_is_never_null(signed_in: httpx.AsyncClient) -> None:
