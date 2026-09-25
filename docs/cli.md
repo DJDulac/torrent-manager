@@ -166,6 +166,19 @@ A category is named by its path (`video/movies`) or id. `assign` exits **2** whe
 a qBittorrent category failed on some instance. See [library.md](library.md), which has
 every command with an example.
 
+### `tm backup` / `tm restore`
+
+```console
+$ tm backup [-f tm-backup.tar.gz] [--no-posters] [--include-key]
+$ tm restore tm-backup.tar.gz [--force]
+```
+
+A `.tar.gz` of a consistent database snapshot and the TMDB poster cache, safe to take
+while `tm serve` runs. The encryption key is left out unless `--include-key` is given;
+both commands say where the key is when it is not in the archive. `restore` refuses to
+replace an existing database or key without `--force`, and checks the archive before
+writing anything. See [data-model.md § Backups](data-model.md#backups).
+
 ### `tm upload`
 
 ```console

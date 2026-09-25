@@ -26,7 +26,7 @@ from tm.library.parse import title_key
 from tm.store import NotFoundError, Store, TmdbCandidate, TmdbConfig, TmdbTarget
 from tm.tmdb import TmdbClient, TmdbError, TmdbNotConfigured
 
-__all__ = ["TmdbLookup", "confident"]
+__all__ = ["TmdbLookup", "confident", "poster_dir"]
 
 INTERVAL = 600.0
 STARTUP_DELAY = 60.0
@@ -37,6 +37,13 @@ POSTER_SIZE = "w342"
 # name: the value is stored data, and a path is not trusted because of
 # where it came from.
 _POSTER_PATH = re.compile(r"^/[A-Za-z0-9_-]{1,64}\.(jpg|jpeg|png|webp)$")
+
+
+def poster_dir(database_path: str) -> Path:
+    """Where posters are cached: beside the database, tm.db → tm-posters/.
+    One definition, because the server writes there and a backup reads it."""
+    database = Path(database_path)
+    return database.parent / f"{database.stem}-posters"
 
 
 def confident(target: TmdbTarget, results: list[TmdbCandidate]) -> TmdbCandidate | None:

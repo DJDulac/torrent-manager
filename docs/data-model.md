@@ -403,7 +403,38 @@ never see the change. 0007 exists for that reason — it adds what 0006 turned o
 On startup the store reads `schema_version`, applies every higher-numbered file in one
 transaction each, and refuses to start if the file set is older than the recorded
 version (that means a downgrade, and silently proceeding would corrupt data). No
-down-migrations: recovery is restore-from-backup, which is one file copy.
+down-migrations: recovery is restoring a backup — see below.
 
 `tm migrate` applies them without starting the server; `tm migrate --status` prints
 current and available versions.
+
+## Backups
+
+```console
+$ tm backup                          # → tm-backup-<time>.tar.gz
+$ tm backup -f /backups/tm.tar.gz --no-posters
+$ tm restore /backups/tm.tar.gz [--force]
+```
+
+An archive holds a snapshot of the database, taken with SQLite's online backup, and
+the TMDB poster cache (`tm-posters/`). It is safe while `tm serve` runs. **Do not copy
+`tm.db` by hand while it is open**: in WAL mode the newest writes are in `tm.db-wal`,
+and a copy of the main file alone can be missing them or fail its integrity check. The
+snapshot is checked before it is archived, and its checksum is in the archive's
+`manifest.json`.
+
+**The encryption key is not included** unless you pass `--include-key`. The key is what
+keeps the instance passwords, the Prowlarr and TMDB keys and the tracker announce URLs in
+the database unreadable, so an archive holding both is as good as holding those in the
+clear. Back the key up separately — `tm.db.key` beside the database, or wherever
+`security.secret_key_file` points. `--include-key` is for moving a whole setup to
+another machine, and makes the archive itself a secret. Archives are written `0600`
+either way.
+
+`tm restore` checks the archive — its format, the layout, the database's checksum —
+before it writes anything, refuses to replace an existing database or key without
+`--force`, removes a stale `-wal` so it is not replayed onto the restored file, and
+extracts only the files the manifest describes. Stop `tm serve` first: the database is
+replaced underneath anything that has it open. The configuration file is not part of a
+backup; it is yours, and may hold secrets inline.
+

@@ -128,6 +128,7 @@ def _register_subcommands() -> None:
     imports this module back for `app` and the decorators.
     """
     from tm.cli import (  # noqa: F401
+        backup,
         content,
         demo,
         doctor,

@@ -6,7 +6,6 @@ import asyncio
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -21,7 +20,7 @@ from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
-from tm.library.lookup import TmdbLookup
+from tm.library.lookup import TmdbLookup, poster_dir
 from tm.library.worker import LibrarySync
 from tm.logging import get
 from tm.poller import Maintenance, Poller, RiskRunner
@@ -127,9 +126,7 @@ def serve(
         risk = RiskRunner(store, hub)
         maintenance = Maintenance(store, cfg.database)
         library = LibrarySync(store)
-        # Posters are cached beside the database: tm.db → tm-posters/.
-        database = Path(cfg.database.path)
-        tmdb = TmdbLookup(store, database.parent / f"{database.stem}-posters")
+        tmdb = TmdbLookup(store, poster_dir(cfg.database.path))
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
