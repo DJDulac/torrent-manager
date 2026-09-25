@@ -1,4 +1,4 @@
-"""Categories, subcategories, ignores and the qBittorrent mapping."""
+"""Categories, subcategories and the qBittorrent mapping."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from tm.models import Torrent
+from tm.models import Torrent, Tracker
 from tm.store import UNSORTED, DuplicateError, InvalidError, NotFoundError, Store
 
 
@@ -305,20 +305,44 @@ async def test_an_unsorted_release_cannot_claim_to_be_placed(store: Store) -> No
         )
 
 
-# ── Ignores ──────────────────────────────────────────────────────────────
+# ── Ignores carried over to the trackers ─────────────────────────────────
 
 
-async def test_ignores_replace_rather_than_accumulate(store: Store, seeded) -> None:
-    audios = await store.resolve_category("audios")
-    await store.set_category_ignores(audios.id, ["hd", "flac"])
-    assert (await store.set_category_ignores(audios.id, ["hd"])).ignores == ["hd"]
+async def test_category_ignores_become_tracker_answers(tmp_path, monkeypatch) -> None:
+    """Migration 0008 moves ignores from the categories to the trackers: a
+    subcategory's carry over as they are, a top-level category's are copied
+    to each of its subcategories, and nothing is marked allowed."""
+    from tm.store import base
 
+    real = base.load_migrations
+    monkeypatch.setattr(base, "load_migrations", lambda: [m for m in real() if m.version < 8])
+    path = str(tmp_path / "tm.db")
+    async with await Store.open(path) as st:
+        hd = await st.upsert_tracker(Tracker(slug="hd", name="HD"))
+        flac = await st.upsert_tracker(Tracker(slug="flac", name="FLAC"))
+        video = (await st.resolve_category("video")).id
+        movies = (await st.resolve_category("video/movies")).id
+        await st.execute(
+            "INSERT INTO category_ignores (category_id, tracker_id) VALUES (?, ?), (?, ?), (?, ?)",
+            (video, flac, movies, flac, movies, hd),
+        )
+        video_subs = [c.path for c in (await st.resolve_category("video")).children]
 
-async def test_an_unknown_tracker_is_named(store: Store, seeded) -> None:
-    audios = await store.resolve_category("audios")
-    with pytest.raises(InvalidError, match="nope"):
-        await store.set_category_ignores(audios.id, ["hd", "nope"])
-    assert (await store.get_category(audios.id)).ignores == [], "nothing half-applied"
+    monkeypatch.setattr(base, "load_migrations", real)
+    async with await Store.open(path) as st:
+        rows = await st.fetch_all(
+            """SELECT k.slug, p.slug || '/' || c.slug, s.state FROM tracker_subcategories s
+               JOIN trackers k ON k.id = s.tracker_id
+               JOIN categories c ON c.id = s.subcategory_id
+               JOIN categories p ON p.id = c.parent_id"""
+        )
+        assert sorted(map(tuple, rows)) == sorted(
+            [("flac", sub, "ignored") for sub in video_subs] + [("hd", "video/movies", "ignored")]
+        )
+        tables = await st.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'category_ignores'"
+        )
+        assert tables == []
 
 
 # ── qBittorrent mapping ──────────────────────────────────────────────────

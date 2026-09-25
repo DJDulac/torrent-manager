@@ -147,6 +147,17 @@ class TrackerQueries(StoreBase):
                 count, size, uploaded, at_risk, breached = totals[tracker.id]
                 tracker.torrents, tracker.size_bytes, tracker.uploaded = count, size, uploaded
                 tracker.at_risk, tracker.breached = at_risk, breached
+        answers = {
+            row[0]: (int(row[1]), int(row[2]))
+            for row in await self.fetch_all(
+                """SELECT tracker_id, SUM(state = 'allowed'), SUM(state = 'ignored')
+                   FROM tracker_subcategories GROUP BY tracker_id"""
+            )
+        }
+        for tracker in trackers:
+            tracker.allowed_subcategories, tracker.ignored_subcategories = answers.get(
+                tracker.id, (0, 0)
+            )
 
     async def upsert_tracker(self, tracker: Tracker) -> int:
         """Create or update a tracker by slug and return its id.

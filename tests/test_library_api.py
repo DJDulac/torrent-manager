@@ -33,7 +33,7 @@ async def test_the_tree(client: httpx.AsyncClient) -> None:
     assert video["parent"] == 0 and video["kind"] == ""
     movies = next(c for c in video["children"] if c["slug"] == "movies")
     # Every list is present even when empty: the admin iterates them.
-    for key in ("ignores", "qbit", "children"):
+    for key in ("qbit", "children"):
         assert movies[key] == []
     assert movies["path"] == "video/movies"
 
@@ -124,16 +124,64 @@ async def test_a_name_mapped_elsewhere_is_a_409_naming_the_owner(
     assert "video/movies" in response.json()["error"]["message"]
 
 
-async def test_ignores_take_tracker_slugs(client: httpx.AsyncClient, seeded) -> None:
-    audios = await category(client, "audios")
+async def test_a_tracker_answers_per_subcategory(client: httpx.AsyncClient, seeded) -> None:
+    movies = await category(client, "video/movies")
+    series = await category(client, "video/series")
     saved = await client.put(
-        f"/api/v1/library/categories/{audios['id']}/ignores", json={"trackers": ["hd"]}
+        "/api/v1/trackers/hd/subcategories",
+        json={"states": {str(movies["id"]): "allowed", str(series["id"]): "ignored"}},
     )
-    assert saved.json()["ignores"] == ["hd"]
+    assert saved.status_code == 200, saved.text
+    listed = (await client.get("/api/v1/trackers/hd/subcategories")).json()["items"]
+    assert saved.json()["items"] == listed
+    by_path = {s["path"]: s for s in listed}
+    assert by_path["video/movies"]["state"] == "allowed"
+    assert by_path["video/series"]["state"] == "ignored"
+    assert by_path["video/movies"]["category"] == "Video"
+    assert {s["state"] for p, s in by_path.items() if not p.startswith("video/")} == {"unset"}
+
+    tracker = (await client.get("/api/v1/trackers/hd")).json()
+    assert (tracker["allowed_subcategories"], tracker["ignored_subcategories"]) == (1, 1)
+
+    await client.put(
+        "/api/v1/trackers/hd/subcategories", json={"states": {str(movies["id"]): "unset"}}
+    )
+    listed = (await client.get("/api/v1/trackers/hd/subcategories")).json()["items"]
+    assert {s["path"]: s["state"] for s in listed}["video/movies"] == "unset"
+
+
+async def test_a_tracker_refuses_a_bad_answer(client: httpx.AsyncClient, seeded) -> None:
+    video = await category(client, "video")
+    movies = await category(client, "video/movies")
+    top = await client.put(
+        "/api/v1/trackers/hd/subcategories", json={"states": {str(video["id"]): "allowed"}}
+    )
+    assert top.status_code == 422 and "top-level" in top.json()["error"]["message"]
     unknown = await client.put(
-        f"/api/v1/library/categories/{audios['id']}/ignores", json={"trackers": ["nope"]}
+        "/api/v1/trackers/hd/subcategories", json={"states": {str(movies["id"]): "maybe"}}
     )
     assert unknown.status_code == 422
+    missing = await client.get("/api/v1/trackers/nope/subcategories")
+    assert missing.status_code == 404
+
+
+async def test_a_host_is_removed_from_its_own_tracker_only(
+    client: httpx.AsyncClient, store: Store, seeded
+) -> None:
+    await store.add_tracker_host(seeded["hd"], "tracker.hd.example")
+    other = await client.delete("/api/v1/trackers/flac/hosts/tracker.hd.example")
+    assert other.status_code == 404
+    assert "tracker.hd.example" in (await client.get("/api/v1/trackers/hd")).json()["hosts"]
+    gone = await client.delete("/api/v1/trackers/hd/hosts/TRACKER.hd.example")
+    assert gone.status_code == 200
+    assert "tracker.hd.example" not in (await client.get("/api/v1/trackers/hd")).json().get(
+        "hosts", []
+    )
+
+
+async def test_unattributed_is_not_taken_for_a_tracker_slug(client: httpx.AsyncClient) -> None:
+    body = (await client.get("/api/v1/trackers/unattributed")).json()
+    assert "items" in body
 
 
 async def test_writes_need_the_csrf_header(client: httpx.AsyncClient) -> None:

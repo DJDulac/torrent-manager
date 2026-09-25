@@ -64,7 +64,7 @@ dialog is the one that downloads.
 
 ## Per-tracker rules
 
-Each tracker's rules are a form you fill in once, in Settings → Trackers → Upload, or
+Each tracker's rules are a form you fill in once, on its page in Settings → Trackers, or
 with `tm upload template set`:
 
 | Field | What it does |

@@ -139,28 +139,17 @@
     <section class="view padded" id="view-trackers" hidden>
       <div class="card">
         <h2>Trackers</h2>
-        <p class="hint">Obligations belong to trackers, not to instances. Set a policy here and
-          every torrent attributed to that tracker is evaluated against it.</p>
+        <p class="hint">What you hold on each tracker, and how it stands against its policy.
+          To edit a tracker — its hosts, policy, upload rules, and the library subcategories it
+          takes — open it, or go to <a data-route data-settings-tab="trackers"
+          href="settings/trackers">Settings → Trackers</a>.</p>
         <div class="table-scroll"><table class="grid" id="tracker-table">
           <thead><tr>
             <th><span class="visually-hidden">Expand</span></th>
             <th>Tracker</th><th class="num">Torrents</th><th class="num">Size</th>
             <th class="num">Uploaded</th><th>Policy</th><th class="num">At risk</th>
-            <th class="num">Breached</th><th></th>
+            <th class="num">Breached</th>
           </tr></thead>
-          <tbody></tbody>
-        </table></div>
-        <div class="card-actions">
-          <button class="small" id="tracker-add">Add tracker manually</button>
-        </div>
-      </div>
-
-      <div class="card" id="unattributed-card" hidden>
-        <h2>Unattributed announce hosts</h2>
-        <p class="hint">These hosts are not bound to any tracker, so their torrents cannot be
-          grouped or governed by a policy. Assigning one resolves every torrent on it.</p>
-        <div class="table-scroll"><table class="grid" id="unattributed-table">
-          <thead><tr><th>Host</th><th class="num">Torrents</th><th></th></tr></thead>
           <tbody></tbody>
         </table></div>
       </div>
@@ -266,6 +255,7 @@
            rewrites each href at startup, as for the main nav. -->
       <nav class="tabs" aria-label="Settings sections">
         <a data-tab="instances" data-route href="settings/instances">qBittorrent instances</a>
+        <a data-tab="trackers" data-route href="settings/trackers">Trackers</a>
         <a data-tab="library" data-route href="settings/library">Library categories</a>
         <a data-tab="tmdb" data-route href="settings/tmdb">TMDB</a>
         <a data-tab="prowlarr" data-route href="settings/prowlarr">Prowlarr</a>
@@ -285,6 +275,37 @@
         </table></div>
         <div class="card-actions"><button class="primary small" id="instance-add">Add instance</button></div>
       </div>
+      <div data-tab-panel="trackers" hidden>
+        <div id="tracker-settings-list">
+          <div class="card">
+            <h2>Trackers</h2>
+            <p class="hint">Open a tracker to edit its announce hosts and URL, its policy, its
+              upload rules, and which library subcategories it takes.</p>
+            <div class="table-scroll"><table class="grid" id="tracker-settings-table">
+              <thead><tr>
+                <th>Tracker</th><th>Announce hosts</th><th>Policy</th>
+                <th>Library subcategories</th><th class="num">Torrents</th>
+              </tr></thead>
+              <tbody></tbody>
+            </table></div>
+            <div class="card-actions">
+              <button class="small" id="tracker-add">Add tracker manually</button>
+            </div>
+          </div>
+
+          <div class="card" id="unattributed-card" hidden>
+            <h2>Unattributed announce hosts</h2>
+            <p class="hint">These hosts are not bound to any tracker, so their torrents cannot be
+              grouped or governed by a policy. Assigning one resolves every torrent on it.</p>
+            <div class="table-scroll"><table class="grid" id="unattributed-table">
+              <thead><tr><th>Host</th><th class="num">Torrents</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table></div>
+          </div>
+        </div>
+        <div id="tracker-settings-page" hidden></div>
+      </div>
+
       <div class="card" data-tab-panel="library" hidden>
         <h2>Library categories</h2>
         <p class="hint">How the library is organised. Content is filed in subcategories; a
@@ -294,7 +315,7 @@
         <div class="table-scroll"><table class="grid" id="category-table">
           <thead><tr>
             <th>Category</th><th>Kind</th><th class="num">Works / releases</th>
-            <th>qBittorrent</th><th>Ignored trackers</th><th></th>
+            <th>qBittorrent</th><th></th>
           </tr></thead>
           <tbody></tbody>
         </table></div>

@@ -11,14 +11,19 @@ from tm.cli import app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.indexer import SearchRequest, Service
-from tm.models import Policy, Tracker
+from tm.models import TRACKER_STATES, Policy, Tracker
 from tm.store import ProwlarrConfig
 
 tracker_app = typer.Typer(help="Trackers, their hosts and their policies.", no_args_is_help=True)
 policy_app = typer.Typer(help="Per-tracker obligations.", no_args_is_help=True)
 hosts_app = typer.Typer(help="Announce hosts.", no_args_is_help=True)
+subcategories_app = typer.Typer(
+    help="Which library subcategories a tracker takes: allowed, ignored or unset.",
+    no_args_is_help=True,
+)
 tracker_app.add_typer(policy_app, name="policy")
 tracker_app.add_typer(hosts_app, name="hosts")
+tracker_app.add_typer(subcategories_app, name="subcategories")
 app.add_typer(tracker_app, name="tracker")
 
 prowlarr_app = typer.Typer(help="The Prowlarr server.", no_args_is_help=True)
@@ -83,6 +88,10 @@ def show_tracker(ctx: typer.Context, slug: Annotated[str, typer.Argument()]) -> 
         typer.echo(f"  uploaded:   {format_bytes(tracker.uploaded)}")
         typer.echo(f"  at risk:    {tracker.at_risk}   breached: {tracker.breached}")
         typer.echo(f"  categories: {len(categories)}")
+        typer.echo(
+            f"  library:    {tracker.allowed_subcategories} subcategories allowed, "
+            f"{tracker.ignored_subcategories} ignored"
+        )
         if tracker.policy and tracker.policy.tracked:
             p = tracker.policy
             typer.echo(
@@ -221,6 +230,60 @@ def remove_host(ctx: typer.Context, host: Annotated[str, typer.Argument()]) -> N
         async with open_store(state.cfg) as store:
             await store.remove_tracker_host(host)
         typer.echo(f"removed host {host}")
+
+    run(body)
+
+
+# ── Library subcategories ────────────────────────────────────────────────
+
+
+@subcategories_app.command("list")
+def list_subcategories(ctx: typer.Context, slug: Annotated[str, typer.Argument()]) -> None:
+    """Every library subcategory with this tracker's answer for it. Unset
+    ones are not counted in the library's WITH / IGNORED / WITHOUT, unless
+    the content is already on the tracker."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            subs = await store.tracker_subcategories(tracker.id)
+        render(
+            state.output,
+            ["PATH", "NAME", "KIND", "STATE"],
+            [[s.path, f"{s.category} / {s.name}", s.kind, s.state] for s in subs],
+            [as_json(s) for s in subs],
+        )
+
+    run(body)
+
+
+@subcategories_app.command("set")
+def set_subcategories(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    to: Annotated[str, typer.Argument(metavar="STATE", help=" | ".join(TRACKER_STATES))],
+    refs: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="CATEGORY...",
+            help="subcategory paths or ids; a top-level category stands for all of its subcategories",
+        ),
+    ],
+) -> None:
+    """Set this tracker's answer for some subcategories; the rest keep theirs."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            ids: list[int] = []
+            for ref in refs:
+                category = await store.resolve_category(ref)
+                ids += [c.id for c in category.children] if category.parent == 0 else [category.id]
+            subs = await store.set_tracker_subcategories(tracker.id, dict.fromkeys(ids, to))
+        changed = [s.path for s in subs if s.id in ids]
+        typer.echo(f"{slug}: {to} for {', '.join(changed) or 'nothing'}")
 
     run(body)
 

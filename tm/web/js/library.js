@@ -261,34 +261,50 @@ async function renderWork(mine, id) {
   document.title = `${w.title} · Library · Torrent Manager`;
 }
 
+// What each state reads as, and why a tracker is in it.
+const TRACKER_STATE = {
+  present: ['ok', 'has it'],
+  missing: ['warn', 'without it'],
+  ignored: ['muted', 'ignored'],
+  unset: ['muted', 'not counted'],
+};
+const TRACKER_VIA = {
+  held: 'held',
+  imported: 'imported',
+  tracker: 'set on the tracker',
+  work: 'set for this title',
+};
+
 function trackerCard(w, states) {
-  const via = {
-    held: 'held', imported: 'imported', category: 'ignored here', parent: 'ignored by the category', work: 'ignored for this title',
-  };
   return el('div', { class: 'card' },
     el('h2', {}, 'Trackers'),
     el('p', { class: 'hint' },
-      'Held means one of your instances seeds it. Imported presence comes from the Sharewood '
-      + 'catalogue and is dated. An override applies to this title only.'),
+      'Held means one of your instances seeds it; imported presence comes from the Sharewood '
+      + 'catalogue and is dated. Whether a tracker takes this subcategory is set on the tracker, '
+      + 'in ', el('a', { href: router.href('settings', { param: 'trackers' }), 'data-route': '' }, 'Settings → Trackers'),
+      '. A tracker with no answer is not counted. An override applies to this title only.'),
     states.length
       ? el('div', { class: 'table-scroll' }, el('table', { class: 'grid' },
         el('thead', {}, el('tr', {}, el('th', {}, 'Tracker'), el('th', {}, 'State'), el('th', {}, 'For this title'))),
         el('tbody', {}, states.map((t) => {
           const select = el('select', { 'aria-label': `Override for ${t.name}` },
-            el('option', { value: '', selected: t.override === null }, 'As the category says'),
+            el('option', { value: '', selected: t.override === null }, 'As the tracker says'),
             el('option', { value: 'ignore', selected: t.override === true }, 'Ignore'),
             el('option', { value: 'count', selected: t.override === false }, 'Count it'));
           select.addEventListener('change', () => setOverride(w, t.slug, select.value));
-          return el('tr', {},
-            el('td', {}, t.name),
+          const [tone, label] = TRACKER_STATE[t.state] || ['muted', t.state];
+          return el('tr', { 'data-state': t.state },
+            el('td', {}, el('a', {
+              href: router.href('settings', { param: `trackers/${t.slug}` }), 'data-route': '',
+            }, t.name)),
             el('td', {},
-              el('span', { class: `badge ${t.state === 'present' ? 'ok' : t.state === 'missing' ? 'warn' : 'muted'}` }, t.state),
-              t.via ? el('span', { class: 'hint' }, ` ${via[t.via] || t.via}`) : null,
+              el('span', { class: `badge ${tone}` }, label),
+              t.via ? el('span', { class: 'hint' }, ` ${TRACKER_VIA[t.via] || t.via}`) : null,
               t.seen_at ? el('span', { class: 'hint' }, `, as of ${fmt.datetime(t.seen_at)}`) : null,
               t.url ? [' ', el('a', { href: t.url, target: '_blank', rel: 'noreferrer noopener' }, 'page')] : null),
             el('td', {}, select));
         }))))
-      : el('p', { class: 'hint' }, 'No trackers count yet: hold a torrent on one, or give it a policy.'));
+      : el('p', { class: 'hint' }, 'No trackers yet.'));
 }
 
 function positionsCard(w, detail) {

@@ -332,3 +332,39 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .tabs a:hover { color: var(--text); text-decoration: none; }
 .tabs a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ── Trackers (Settings) ─────────────────────────────────────────────── */
+
+.host-list { list-style: none; margin: 0 0 var(--sp-2); padding: 0; display: grid; gap: var(--sp-1); }
+.host-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2); background: var(--bg-sunken); border-radius: var(--radius); }
+.host-list li .mono { overflow-wrap: anywhere; }
+.inline-form { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.inline-form input { flex: 1 1 14rem; min-width: 0; }
+.danger-zone { border-top: 1px solid var(--border); margin-top: var(--sp-4); padding-top: var(--sp-3); }
+
+/* One group per top-level category; one row per subcategory with its
+   three-way answer. */
+.ts-group + .ts-group { margin-top: var(--sp-4); }
+.ts-group-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: var(--sp-2); border-bottom: 1px solid var(--border); padding-bottom: var(--sp-1); }
+.ts-group-head h3 { margin: 0; font-size: var(--fs-md); }
+.ts-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
+.ts-rows { display: grid; }
+.ts-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); padding: var(--sp-1) 0; border-bottom: 1px solid var(--border); }
+.ts-row:last-child { border-bottom: none; }
+
+/* A three-way choice as one control: radios, so the keyboard and screen
+   readers treat it as one; the input is hidden but stays focusable. */
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; flex: none; }
+.segmented label { position: relative; margin: 0; cursor: pointer; }
+.segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.segmented span { display: block; padding: 2px var(--sp-2); font-size: var(--fs-sm); color: var(--text-muted); }
+.segmented label + label span { border-left: 1px solid var(--border); }
+.segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+.segmented [data-value="unset"] input:checked + span { background: var(--bg-sunken); color: var(--text); font-weight: 600; }
+.segmented [data-value="allowed"] input:checked + span { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.segmented [data-value="ignored"] input:checked + span { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+#tracker-settings-page .card > h3 { margin: var(--sp-4) 0 var(--sp-1); font-size: var(--fs-md); }
+.ts-row .segmented { margin-left: auto; }

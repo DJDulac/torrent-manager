@@ -148,6 +148,27 @@ def test_hosts_can_be_bound_and_unbound(workspace) -> None:
 # ── torrent ──────────────────────────────────────────────────────────────
 
 
+def test_a_tracker_answers_for_library_subcategories(workspace) -> None:
+    tm(workspace, "tracker", "add", "hd", "--name", "HD")
+    # A top-level category stands for each of its subcategories.
+    assert tm(workspace, "tracker", "subcategories", "set", "hd", "ignored", "video").exit_code == 0
+    set_one = tm(workspace, "tracker", "subcategories", "set", "hd", "allowed", "video/movies")
+    assert set_one.exit_code == 0 and "video/movies" in set_one.stdout
+    listed = json.loads(
+        tm(workspace, "-o", "json", "tracker", "subcategories", "list", "hd").stdout
+    )
+    states = {s["path"]: s["state"] for s in listed}
+    assert states["video/movies"] == "allowed"
+    assert {v for p, v in states.items() if p.startswith("video/") and p != "video/movies"} == {
+        "ignored"
+    }
+    assert {v for p, v in states.items() if not p.startswith("video/")} == {"unset"}
+    assert "1 subcategories allowed" in tm(workspace, "tracker", "show", "hd").stdout
+
+    bad = tm(workspace, "tracker", "subcategories", "set", "hd", "maybe", "video/movies")
+    assert bad.exit_code == EXIT_CONFIG and "unknown state" in bad.stderr
+
+
 def test_torrent_list_on_an_empty_mirror(workspace) -> None:
     tm(workspace, "migrate")
     result = tm(workspace, "torrent", "list")

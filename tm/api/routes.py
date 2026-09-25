@@ -19,9 +19,11 @@ from tm import auth as tm_auth
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import ValidationError
 from tm.api.params import parse_filter
+from tm.indexer import slugify
 from tm.models import Instance, Policy, TorrentRef, Tracker
 from tm.qbit import Config as QbitConfig
 from tm.sse import parse_last_event_id
+from tm.store import DuplicateError, NotFoundError, normalise_host
 
 __all__ = ["public", "read", "write"]
 
@@ -326,7 +328,8 @@ async def instance_preferences(instance_id: int, deps: DepsDep) -> dict[str, Any
 
 
 class TrackerBody(Body):
-    slug: str
+    # Derived from the name when left out.
+    slug: str = ""
     name: str
     site_url: str = ""
     hosts: list[str] = []
@@ -339,20 +342,39 @@ async def list_trackers(deps: DepsDep) -> dict[str, Any]:
 
 @write.post("/trackers", status_code=201)
 async def create_tracker(body: TrackerBody, deps: DepsDep) -> dict[str, Any]:
+    slug = slugify(body.slug or body.name)
+    if not slug or not body.name.strip():
+        raise ValidationError("a tracker needs a name")
+    try:
+        await deps.store.get_tracker(slug)
+    except NotFoundError:
+        pass
+    else:
+        # Creating is not editing: an existing tracker is changed with PUT.
+        raise DuplicateError(f"a tracker {slug!r} already exists")
     tracker_id = await deps.store.upsert_tracker(
-        Tracker(slug=body.slug, name=body.name, site_url=body.site_url)
+        Tracker(slug=slug, name=body.name.strip(), site_url=body.site_url)
     )
     for host in body.hosts:
         if host.strip():
             await deps.store.add_tracker_host(tracker_id, host)
-    return (await deps.store.get_tracker(body.slug)).model_dump()
+    return (await deps.store.get_tracker(slug)).model_dump()
 
 
 @write.put("/trackers/{slug}")
 async def update_tracker(slug: str, body: TrackerBody, deps: DepsDep) -> dict[str, Any]:
     existing = await deps.store.get_tracker(slug)
+    if not body.name.strip():
+        raise ValidationError("a tracker needs a name")
     tracker_id = await deps.store.upsert_tracker(
-        Tracker(slug=existing.slug, name=body.name, site_url=body.site_url)
+        Tracker(
+            slug=existing.slug,
+            name=body.name.strip(),
+            site_url=body.site_url,
+            # Kept: an edit here must not unlink it from Prowlarr.
+            prowlarr_id=existing.prowlarr_id,
+            prowlarr_synced=existing.prowlarr_synced,
+        )
     )
     for host in body.hosts:
         if host.strip():
@@ -391,6 +413,12 @@ async def unattributed(deps: DepsDep) -> dict[str, Any]:
     )
 
 
+# After /trackers/unattributed, which it would otherwise swallow.
+@read.get("/trackers/{slug}")
+async def get_tracker(slug: str, deps: DepsDep) -> dict[str, Any]:
+    return (await deps.store.get_tracker(slug)).model_dump()
+
+
 @read.get("/trackers/{slug}/categories")
 async def tracker_categories(slug: str, deps: DepsDep) -> dict[str, Any]:
     tracker = await deps.store.get_tracker(slug)
@@ -422,6 +450,40 @@ async def add_host(slug: str, body: HostBody, deps: DepsDep) -> dict[str, bool]:
     # applies to them.
     trigger_risk(deps)
     return {"ok": True}
+
+
+@write.delete("/trackers/{slug}/hosts/{host}")
+async def remove_host(slug: str, host: str, deps: DepsDep) -> dict[str, bool]:
+    tracker = await deps.store.get_tracker(slug)
+    if normalise_host(host) not in tracker.hosts:
+        raise NotFoundError(f"{host!r} is not a host of {slug!r}")
+    await deps.store.remove_tracker_host(host)
+    return {"ok": True}
+
+
+# ── Which library subcategories a tracker takes ──────────────────────────
+
+
+@read.get("/trackers/{slug}/subcategories")
+async def tracker_subcategories(slug: str, deps: DepsDep) -> dict[str, Any]:
+    """Every library subcategory with this tracker's answer: allowed,
+    ignored, or unset (not counted)."""
+    tracker = await deps.store.get_tracker(slug)
+    return items([s.model_dump() for s in await deps.store.tracker_subcategories(tracker.id)])
+
+
+class SubcategoryStatesBody(Body):
+    # Subcategory id → allowed | ignored | unset. Ids left out keep theirs.
+    states: dict[int, str]
+
+
+@write.put("/trackers/{slug}/subcategories")
+async def set_tracker_subcategories(
+    slug: str, body: SubcategoryStatesBody, deps: DepsDep
+) -> dict[str, Any]:
+    tracker = await deps.store.get_tracker(slug)
+    updated = await deps.store.set_tracker_subcategories(tracker.id, body.states)
+    return items([s.model_dump() for s in updated])
 
 
 # ── Stats ────────────────────────────────────────────────────────────────

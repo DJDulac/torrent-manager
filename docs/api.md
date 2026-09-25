@@ -209,9 +209,14 @@ POST   /api/v1/instances/{id}/test       re-run the connectivity check
 GET    /api/v1/instances/{id}/preferences  save paths, categories, tags, speed limits
 
 GET    /api/v1/trackers                  with torrent counts, totals, risk rollup
-POST   /api/v1/trackers                  manual tracker (not in Prowlarr)
-PUT    /api/v1/trackers/{slug}           name, site, hosts
+POST   /api/v1/trackers                  manual tracker (not in Prowlarr); slug from the name if left out, 409 if taken
+GET    /api/v1/trackers/{slug}           one tracker, as in the list
+PUT    /api/v1/trackers/{slug}           name, site; hosts listed are added
 DELETE /api/v1/trackers/{slug}           torrents keep existing, unattributed
+POST   /api/v1/trackers/{slug}/hosts     {host}: bind an announce host, re-attributing its torrents
+DELETE /api/v1/trackers/{slug}/hosts/{host}  unbind one of this tracker's hosts
+GET    /api/v1/trackers/{slug}/subcategories  every library subcategory with this tracker's answer
+PUT    /api/v1/trackers/{slug}/subcategories  {states: {subcategory id: allowed|ignored|unset}}
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
 GET    /api/v1/trackers/{slug}/categories
 GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
@@ -398,11 +403,10 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 
 | Endpoint | Does |
 | --- | --- |
-| `GET library/categories` | The tree, with work and release counts, ignores and qBittorrent names. |
+| `GET library/categories` | The tree, with work and release counts and qBittorrent names. |
 | `POST library/categories` | Create: `{name, parent, kind, slug}` — `parent` 0 for top level. |
 | `PUT library/categories/{id}` | Edit; omitted fields are left alone. |
 | `DELETE library/categories/{id}?move_to=` | `move_to` is a subcategory id or `unsorted`; required when it holds works. |
-| `PUT library/categories/{id}/ignores` | `{trackers: [slug…]}`, replacing the list. |
 | `PUT library/categories/{id}/qbit` | `{primary, aliases}`, replacing the subcategory's names. 409 names the owner of a taken one. |
 | `GET library/qbit-categories` | qBittorrent names in use, with what each maps to. |
 | `GET library/works?category=&q=&sort=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |

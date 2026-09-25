@@ -12,6 +12,8 @@ import * as actions from './actions.js';
 import * as detail from './detail.js';
 import * as search from './search.js';
 import * as settings from './settings.js';
+import * as trackerSettings from './tracker-settings.js';
+import * as trackersPage from './trackers.js';
 import * as overview from './overview.js';
 import * as content from './content.js';
 import * as libraryAdmin from './library-admin.js';
@@ -53,6 +55,7 @@ async function init() {
   detail.bind({ onClose: closeDetail });
   search.bind();
   settings.bind(() => refreshReference());
+  trackerSettings.bind(() => refreshReference());
   libraryAdmin.bind();
   overview.bind({ onFilter: (patch) => jumpToTorrents(patch) });
   content.bind({
@@ -115,6 +118,7 @@ async function applyRoute(route) {
     if (tab === 'prowlarr') refreshProwlarr();
     if (tab === 'library' || tab === 'tmdb') libraryAdmin.refresh();
     if (tab === 'audit') refreshAudit();
+    if (tab === 'trackers') trackerSettings.show(route.param.split('/').slice(1).join('/'));
   }
   if (route.view === 'content') content.load({ open: route.param });
   if (route.view === 'library') library.load(route.param, route.query);
@@ -155,10 +159,10 @@ async function refreshReference() {
     search.setInstances(instances);
     search.setTrackers(trackers);
     settings.renderInstances(instances);
-    settings.renderTrackers(trackers);
+    trackersPage.render(trackers);
+    trackerSettings.setTrackers(trackers);
     overview.refresh(instances, trackers);
     content.setTrackers(trackers);
-    libraryAdmin.setTrackers(trackers);
     library.setTrackers(trackers);
     library.setInstances(instances);
 
@@ -191,7 +195,7 @@ async function refreshStats() {
 async function refreshUnattributed() {
   try {
     const res = await api.get('trackers/unattributed');
-    settings.renderUnattributed(res.items || [], trackers);
+    trackerSettings.setUnattributed(res.items || []);
   } catch {
     // Non-fatal.
   }

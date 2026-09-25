@@ -52,7 +52,6 @@ def list_categories(ctx: typer.Context) -> None:
                     str(top.works),
                     str(top.releases),
                     "",
-                    ", ".join(top.ignores),
                 ]
             )
             for child in top.children:
@@ -65,12 +64,11 @@ def list_categories(ctx: typer.Context) -> None:
                         str(child.works),
                         str(child.releases),
                         qbit,
-                        ", ".join(child.ignores),
                     ]
                 )
         render(
             state.output,
-            ["PATH", "NAME", "KIND", "WORKS", "RELEASES", "QBITTORRENT (*=primary)", "IGNORES"],
+            ["PATH", "NAME", "KIND", "WORKS", "RELEASES", "QBITTORRENT (*=primary)"],
             rows,
             [c.model_dump() for c in tree],
         )
@@ -152,27 +150,6 @@ def remove_category(
                 destination = str((await store.resolve_category(move_to)).id)
             await store.delete_category(target.id, move_to=destination)
         typer.echo(f"removed {target.path}")
-
-    run(body)
-
-
-@category_app.command("ignore")
-def set_ignores(
-    ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="path or id")],
-    trackers: Annotated[
-        list[str] | None, typer.Argument(help="tracker slugs; none clears the list")
-    ] = None,
-) -> None:
-    """Set the trackers a category ignores. On a top-level category the list
-    applies to every subcategory beneath it."""
-    state = state_of(ctx)
-
-    async def body() -> None:
-        async with open_store(state.cfg) as store:
-            target = await store.resolve_category(ref)
-            updated = await store.set_category_ignores(target.id, trackers or [])
-        typer.echo(f"{updated.path} ignores: {', '.join(updated.ignores) or 'nothing'}")
 
     run(body)
 

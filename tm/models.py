@@ -283,6 +283,9 @@ class Tracker(APIModel):
     uploaded: int = 0
     at_risk: int = 0
     breached: int = 0
+    # How many library subcategories it has an answer for.
+    allowed_subcategories: int = 0
+    ignored_subcategories: int = 0
 
 
 class Category(APIModel):
@@ -462,11 +465,27 @@ class LibraryCategory(APIModel):
     kind: str = ""
     works: int = 0
     releases: int = 0
-    # Tracker slugs ignored here. On a subcategory this is its own list;
-    # the parent's apply on top of it.
-    ignores: list[str] = Field(default_factory=list)
     qbit: list[QbitMapping] = Field(default_factory=list)
     children: list[LibraryCategory] = Field(default_factory=list)
+
+
+#: A tracker's answer for one subcategory. "unset" is the absence of one.
+TRACKER_ALLOWED = "allowed"
+TRACKER_IGNORED = "ignored"
+TRACKER_UNSET = "unset"
+TRACKER_STATES = (TRACKER_ALLOWED, TRACKER_IGNORED, TRACKER_UNSET)
+
+
+class TrackerSubcategory(APIModel):
+    """Whether a tracker takes one subcategory: allowed (counted as WITHOUT
+    where missing), ignored (IGNORED), or unset (not counted)."""
+
+    id: int = 0
+    name: str = ""
+    path: str = ""
+    kind: str = ""
+    category: str = ""
+    state: str = TRACKER_UNSET
 
 
 class QbitCategoryUse(APIModel):

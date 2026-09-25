@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import httpx
 import pytest
 
-from tm.models import Policy, Torrent, Tracker
+from tm.models import Torrent, Tracker
 from tm.store import InvalidError, Store, WorkFilter
 
 
@@ -31,10 +33,9 @@ async def work_of(store: Store, infohash: str) -> int:
 
 @pytest.fixture
 async def library(store: Store, seeded):
-    """Three trackers that count: hd and flac hold torrents; "extra" only
-    has a policy. Big.Movie is held on hd."""
+    """Three trackers: hd and flac hold torrents; "extra" holds nothing.
+    Big.Movie is held on hd. No tracker has an answer for Movies yet."""
     extra = await store.upsert_tracker(Tracker(slug="extra", name="Extra"))
-    await store.set_policy(extra, Policy(min_ratio=1.0))
     await store.execute(
         "UPDATE torrents SET tracker_id = ? WHERE infohash = 'aaaa1111'", (seeded["hd"],)
     )
@@ -49,54 +50,88 @@ async def library(store: Store, seeded):
     return {**seeded, "extra": extra, "movies": movies}
 
 
+async def take(store: Store, library, sub_id: int, **states: str) -> None:
+    """Set trackers' answers for one subcategory, by slug."""
+    for slug, state in states.items():
+        await store.set_tracker_subcategories(library[slug], {sub_id: state})
+
+
 async def counts(store: Store, work: int) -> tuple[int, int, int]:
     detail = await store.work_detail(work)
     c = detail.work.trackers
     return c.present, c.ignored, c.missing
 
 
+def states_of(detail) -> dict[str, tuple[str, str]]:
+    return {t.slug: (t.state, t.via) for t in detail.trackers}
+
+
 # ── The counts ───────────────────────────────────────────────────────────
 
 
-async def test_the_universe_is_trackers_held_on_or_with_a_policy(store: Store, library) -> None:
+async def test_every_tracker_is_in_the_universe(store: Store, library) -> None:
     universe = await store.library_universe()
     assert {slug for slug, _ in universe.trackers.values()} == {"hd", "flac", "extra"}
 
 
-async def test_held_presence(store: Store, library) -> None:
+async def test_unset_trackers_are_not_counted(store: Store, library) -> None:
+    """With no answers, only presence counts: held on hd is WITH, and
+    nothing is IGNORED or WITHOUT."""
+    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 0)
+    assert await counts(store, await work_of(store, "cccc3333")) == (0, 0, 0)
+    detail = await store.work_detail(await work_of(store, "aaaa1111"))
+    assert states_of(detail) == {
+        "hd": ("present", "held"),
+        "extra": ("unset", ""),
+        "flac": ("unset", ""),
+    }
+
+
+async def test_allowed_and_absent_is_without(store: Store, library) -> None:
+    await take(store, library, library["movies"], hd="allowed", flac="allowed", extra="allowed")
     assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 2)
     assert await counts(store, await work_of(store, "cccc3333")) == (0, 0, 3)
 
 
-async def test_a_category_ignore(store: Store, library) -> None:
-    await store.set_category_ignores(library["movies"], ["flac"])
+async def test_ignored_and_absent_is_ignored(store: Store, library) -> None:
+    await take(store, library, library["movies"], flac="ignored", extra="allowed")
     assert await counts(store, await work_of(store, "aaaa1111")) == (1, 1, 1)
+    detail = await store.work_detail(await work_of(store, "aaaa1111"))
+    assert states_of(detail)["flac"] == ("ignored", "tracker")
+    assert states_of(detail)["extra"] == ("missing", "tracker")
 
 
-async def test_a_parent_ignore_applies_to_its_subcategories(store: Store, library) -> None:
-    await store.set_category_ignores(await sub(store, "video"), ["extra"])
-    await store.set_category_ignores(library["movies"], ["flac"])
-    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 2, 0)
+async def test_an_answer_for_another_subcategory_does_not_apply(store: Store, library) -> None:
+    await take(store, library, await sub(store, "video/series"), flac="ignored", extra="allowed")
+    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 0)
 
 
 async def test_presence_beats_an_ignore(store: Store, library) -> None:
-    """Held on hd, and hd ignored for Movies: it is present, once."""
-    await store.set_category_ignores(library["movies"], ["hd"])
-    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 2)
+    """Held on hd, and hd ignores Movies: it is present, once."""
+    await take(store, library, library["movies"], hd="ignored")
+    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 0)
 
 
 async def test_a_work_override_works_both_ways(store: Store, library) -> None:
+    """flac ignores Movies, but this title counts it; extra is unset, but
+    this title ignores it."""
     work = await work_of(store, "aaaa1111")
-    await store.set_category_ignores(library["movies"], ["flac"])
+    await take(store, library, library["movies"], flac="ignored")
     await store.set_work_ignores(work, {"flac": False, "extra": True})
     assert await counts(store, work) == (1, 1, 1)
     detail = await store.work_detail(work)
-    states = {t.slug: (t.state, t.via, t.override) for t in detail.trackers}
-    assert states == {
+    assert {t.slug: (t.state, t.via, t.override) for t in detail.trackers} == {
         "hd": ("present", "held", None),
+        "flac": ("missing", "work", False),
         "extra": ("ignored", "work", True),
-        "flac": ("missing", "", False),
     }
+
+
+async def test_trackers_are_listed_present_missing_ignored_unset(store: Store, library) -> None:
+    more = await store.upsert_tracker(Tracker(slug="more", name="More"))
+    await take(store, {**library, "more": more}, library["movies"], flac="ignored", more="allowed")
+    detail = await store.work_detail(await work_of(store, "aaaa1111"))
+    assert [t.state for t in detail.trackers] == ["present", "missing", "ignored", "unset"]
 
 
 async def test_imported_presence_counts_and_is_dated(store: Store, library) -> None:
@@ -106,13 +141,14 @@ async def test_imported_presence_counts_and_is_dated(store: Store, library) -> N
            VALUES (?, ?, 'https://extra.example/t/1', 'sharewood', 1700000000)""",
         (await release_of(store, "cccc3333"), library["extra"]),
     )
-    assert await counts(store, work) == (1, 0, 2)
+    assert await counts(store, work) == (1, 0, 0), "present on an unset tracker is still WITH"
     [extra] = [t for t in (await store.work_detail(work)).trackers if t.slug == "extra"]
     assert (extra.state, extra.via, extra.seen_at) == ("present", "imported", 1700000000)
 
 
 async def test_held_wins_over_imported_for_the_same_tracker(store: Store, library) -> None:
     work = await work_of(store, "aaaa1111")
+    await take(store, library, library["movies"], hd="allowed", flac="allowed")
     await store.execute(
         """INSERT INTO release_presence (release_id, tracker_id, url, source, seen_at)
            VALUES (?, ?, '', 'sharewood', 1)""",
@@ -120,18 +156,49 @@ async def test_held_wins_over_imported_for_the_same_tracker(store: Store, librar
     )
     [hd] = [t for t in (await store.work_detail(work)).trackers if t.slug == "hd"]
     assert (hd.state, hd.via) == ("present", "held")
-    assert await counts(store, work) == (1, 0, 2), "still counted once"
+    assert await counts(store, work) == (1, 0, 1), "still counted once"
 
 
-async def test_a_tracker_known_only_from_an_import_joins_the_universe(
-    store: Store, library
-) -> None:
-    lacale = await store.upsert_tracker(Tracker(slug="lacale", name="La Cale"))
-    await store.execute(
-        "INSERT INTO release_presence (release_id, tracker_id, source) VALUES (?, ?, 'sharewood')",
-        (await release_of(store, "cccc3333"), lacale),
-    )
-    assert await counts(store, await work_of(store, "aaaa1111")) == (1, 0, 3)
+# ── Setting answers ──────────────────────────────────────────────────────
+
+
+async def test_unset_removes_an_answer(store: Store, library) -> None:
+    await take(store, library, library["movies"], flac="allowed")
+    await take(store, library, library["movies"], flac="unset")
+    assert await store.fetch_value("SELECT COUNT(*) FROM tracker_subcategories") == 0
+
+
+async def test_answers_are_listed_for_every_subcategory(store: Store, library) -> None:
+    await take(store, library, library["movies"], flac="ignored")
+    subs = await store.tracker_subcategories(library["flac"])
+    assert {s.path: s.state for s in subs}["video/movies"] == "ignored"
+    assert {s.state for s in subs if s.path != "video/movies"} == {"unset"}
+    assert len(subs) == sum(len(t.children) for t in await store.category_tree())
+
+
+async def test_a_top_level_category_takes_no_answer(store: Store, library) -> None:
+    with pytest.raises(InvalidError, match="top-level"):
+        await store.set_tracker_subcategories(
+            library["flac"], {await sub(store, "video"): "allowed"}
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="not top-level"):
+        await store.execute(
+            "INSERT INTO tracker_subcategories VALUES (?, ?, 'allowed')",
+            (library["flac"], await sub(store, "video")),
+        )
+
+
+async def test_an_unknown_state_is_refused(store: Store, library) -> None:
+    with pytest.raises(InvalidError, match="unknown state"):
+        await store.set_tracker_subcategories(library["flac"], {library["movies"]: "maybe"})
+    assert await store.fetch_value("SELECT COUNT(*) FROM tracker_subcategories") == 0
+
+
+async def test_the_tracker_carries_how_many_it_answered(store: Store, library) -> None:
+    await take(store, library, library["movies"], flac="ignored")
+    await take(store, library, await sub(store, "video/series"), flac="allowed")
+    flac = await store.get_tracker("flac")
+    assert (flac.allowed_subcategories, flac.ignored_subcategories) == (1, 1)
 
 
 # ── Lists ────────────────────────────────────────────────────────────────
@@ -226,7 +293,7 @@ async def test_work_detail_over_http(client: httpx.AsyncClient, store: Store, li
     work = await work_of(store, "aaaa1111")
     body = (await client.get(f"/api/v1/library/works/{work}")).json()
     assert body["work"]["title"] == "Big Movie"
-    assert [t["state"] for t in body["trackers"]] == ["present", "missing", "missing"]
+    assert [t["state"] for t in body["trackers"]] == ["present", "unset", "unset"]
     [release] = body["releases"]
     assert release["held"] and release["trackers"]["present"] == 1
 

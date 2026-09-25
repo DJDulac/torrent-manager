@@ -14,7 +14,15 @@ from typing import Any
 
 import aiosqlite
 
-from tm.models import KINDS, LibraryCategory, QbitCategoryUse, QbitMapping
+from tm.models import (
+    KINDS,
+    TRACKER_STATES,
+    TRACKER_UNSET,
+    LibraryCategory,
+    QbitCategoryUse,
+    QbitMapping,
+    TrackerSubcategory,
+)
 from tm.store.base import (
     DuplicateError,
     InvalidError,
@@ -77,12 +85,6 @@ class LibraryQueries(StoreBase):
                    GROUP BY w.subcategory_id"""
             )
         }
-        ignores: dict[int, list[str]] = {}
-        for category_id, slug in await self.fetch_all(
-            """SELECT i.category_id, k.slug FROM category_ignores i
-               JOIN trackers k ON k.id = i.tracker_id ORDER BY k.slug"""
-        ):
-            ignores.setdefault(category_id, []).append(slug)
         qbit: dict[int, list[QbitMapping]] = {}
         for name, sub, primary in await self.fetch_all(
             """SELECT qbit_category, subcategory_id, is_primary FROM category_qbit
@@ -105,7 +107,6 @@ class LibraryQueries(StoreBase):
                 kind=kind,
                 works=works,
                 releases=releases,
-                ignores=ignores.get(cid, []),
                 qbit=qbit.get(cid, []),
             )
         for node in by_id.values():
@@ -385,30 +386,63 @@ class LibraryQueries(StoreBase):
                     (target, stamp, work_id),
                 )
 
-    # ── Ignores ──────────────────────────────────────────────────────────
+    # ── Which subcategories a tracker takes ──────────────────────────────
 
-    async def set_category_ignores(self, category_id: int, slugs: list[str]) -> LibraryCategory:
-        """Replace the trackers a category ignores."""
-        await self.get_category(category_id)
-        wanted = sorted({s.strip() for s in slugs if s.strip()})
-        async with self.transaction() as conn:
-            ids: list[int] = []
-            if wanted:
-                async with conn.execute(
-                    f"SELECT id, slug FROM trackers WHERE slug IN ({placeholders(len(wanted))})",
-                    wanted,
-                ) as cursor:
-                    found = {slug: tid for tid, slug in await cursor.fetchall()}
-                unknown = [s for s in wanted if s not in found]
-                if unknown:
-                    raise InvalidError(f"unknown tracker(s): {', '.join(unknown)}")
-                ids = [found[s] for s in wanted]
-            await conn.execute("DELETE FROM category_ignores WHERE category_id = ?", (category_id,))
-            await conn.executemany(
-                "INSERT INTO category_ignores (category_id, tracker_id) VALUES (?, ?)",
-                [(category_id, tid) for tid in ids],
+    async def tracker_subcategories(self, tracker_id: int) -> list[TrackerSubcategory]:
+        """Every subcategory, with this tracker's answer for it — "unset"
+        where there is none — in the tree's display order."""
+        states = {
+            row[0]: row[1]
+            for row in await self.fetch_all(
+                "SELECT subcategory_id, state FROM tracker_subcategories WHERE tracker_id = ?",
+                (tracker_id,),
             )
-        return await self.get_category(category_id)
+        }
+        return [
+            TrackerSubcategory(
+                id=child.id,
+                name=child.name,
+                path=child.path,
+                kind=child.kind,
+                category=top.name,
+                state=states.get(child.id, TRACKER_UNSET),
+            )
+            for top in await self.category_tree()
+            for child in top.children
+        ]
+
+    async def set_tracker_subcategories(
+        self, tracker_id: int, states: dict[int, str]
+    ) -> list[TrackerSubcategory]:
+        """Set a tracker's answer for some subcategories; the others keep
+        theirs. "unset" removes an answer."""
+        bad = sorted({s for s in states.values() if s not in TRACKER_STATES})
+        if bad:
+            raise InvalidError(
+                f"unknown state(s) {', '.join(map(repr, bad))}; expected one of "
+                f"{', '.join(TRACKER_STATES)}"
+            )
+        async with self.transaction() as conn:
+            async with conn.execute("SELECT 1 FROM trackers WHERE id = ?", (tracker_id,)) as cur:
+                if await cur.fetchone() is None:
+                    raise NotFoundError(f"no tracker {tracker_id}")
+            for sub_id in states:
+                await self._subcategory_row(conn, sub_id)
+            for sub_id, state in states.items():
+                if state == TRACKER_UNSET:
+                    await conn.execute(
+                        """DELETE FROM tracker_subcategories
+                           WHERE tracker_id = ? AND subcategory_id = ?""",
+                        (tracker_id, sub_id),
+                    )
+                else:
+                    await conn.execute(
+                        """INSERT INTO tracker_subcategories (tracker_id, subcategory_id, state)
+                           VALUES (?, ?, ?)
+                           ON CONFLICT(tracker_id, subcategory_id) DO UPDATE SET state = excluded.state""",
+                        (tracker_id, sub_id, state),
+                    )
+        return await self.tracker_subcategories(tracker_id)
 
     # ── qBittorrent mapping ──────────────────────────────────────────────
 

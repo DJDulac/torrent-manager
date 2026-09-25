@@ -81,15 +81,6 @@ async def delete_category(category_id: int, deps: DepsDep, move_to: str = "") ->
     return {"ok": True}
 
 
-class IgnoresBody(Body):
-    trackers: list[str] = Field(default_factory=list)
-
-
-@write.put("/library/categories/{category_id}/ignores")
-async def set_ignores(category_id: int, body: IgnoresBody, deps: DepsDep) -> dict[str, Any]:
-    return (await deps.store.set_category_ignores(category_id, body.trackers)).model_dump()
-
-
 # ── qBittorrent mapping ──────────────────────────────────────────────────
 
 

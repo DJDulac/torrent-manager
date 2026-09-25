@@ -102,21 +102,36 @@ skipped in the result.
 ## WITH / IGNORED / WITHOUT
 
 Every row — a work, a season, an episode, a release — carries three numbers, shown as
-`3/1/4`. They are over a **universe** of trackers: those you hold torrents on or have a
-policy for, plus any an import saw the content on. Each tracker is in exactly one:
+`3/1/4`. What counts is set **per tracker**: on its page in **Settings → Trackers**, each
+subcategory is
+
+| | For content in that subcategory |
+| --- | --- |
+| **allowed** | the tracker takes it: where the content is not there, it counts as *without* |
+| **ignored** | the tracker does not take it, or you do not use it for this: *ignored* |
+| **unset** | no answer yet: not counted at all |
+
+A group's **All** buttons set every subcategory of a top-level category at once. For one
+row, each tracker is in at most one bucket:
 
 | | Means |
 | --- | --- |
-| **with** | a release of this row is on it — held (live) or imported (dated) |
-| **ignored** | not on it, and ignored: by the subcategory, by its parent category, or for this title only |
-| **without** | the rest: somewhere this could be uploaded |
+| **with** | a release of this row is on it — held (live) or imported (dated), whatever the tracker's setting |
+| **ignored** | not on it, and ignored — by the tracker for this subcategory, or for this title only |
+| **without** | not on it, and allowed: somewhere this could be uploaded |
 
-Presence wins over an ignore, so nothing is counted twice. Ignores are set per category
-in Settings (a top-level category's apply to all its subcategories) and overridden per
-title on its page, in either direction.
+A tracker that is unset for the subcategory and does not have the content is in none, so
+a new tracker changes no count until you say what it takes. Presence wins over an ignore,
+so nothing is counted twice. A title can override its tracker's answer from its own page,
+in either direction: ignore a tracker the subcategory allows, or count one it ignores or
+leaves unset.
 
-The title page names the tracker behind every number and says why: *held*, *imported,
-as of 2026-05-10* with a link, *ignored by the category*, and so on.
+The title page lists every tracker and says why it is where it is: *held*, *imported, as
+of 2026-05-10* with a link, *set on the tracker*, *set for this title*, or *not counted*.
+
+Before migration 0008 ignores were set per category. They carried over as *ignored* on
+each tracker — a top-level category's copied to each of its subcategories — and nothing
+became *allowed*: the *without* counts are empty until you allow subcategories.
 
 ## Importing the Sharewood catalogue
 
@@ -147,8 +162,8 @@ It is **idempotent** (a second run fills gaps and changes nothing it knew) and
 the real database the whole import took under four minutes and filed 117,539 releases
 into 61,595 titles.
 
-Sharewood appears on every imported row. If you no longer use it, ignore it once on
-each top-level category rather than letting it count as *without* everywhere.
+Sharewood appears on every imported row. Where it is present it counts as *with*
+whatever its setting; leaving its subcategories unset keeps it out of *without*.
 
 ## TMDB
 
@@ -178,7 +193,6 @@ $ tm library category list
 $ tm library category add Animes --parent video --kind series
 $ tm library category edit video/sports --kind series
 $ tm library category remove video/sports --move-to unsorted
-$ tm library category ignore audios hd-forever
 $ tm library category map video/movies video-films        # primary
 $ tm library category map video/movies video-films.cross --alias
 $ tm library category unmap video-films.cross
@@ -193,6 +207,15 @@ $ tm library work rename 381 "Furiosa: A Mad Max Saga" --year 2024
 $ tm library work move 381 video/documentaries
 $ tm library work merge 381 402 417
 $ tm library import-sharewood ./sync-sharewood [--dry-run] [--workers N]
+```
+
+What a tracker takes is set from the tracker's side:
+
+```console
+$ tm tracker subcategories list hd-forever
+$ tm tracker subcategories set hd-forever allowed video          # every subcategory of video
+$ tm tracker subcategories set hd-forever ignored video/xxx-movies
+$ tm tracker subcategories set hd-forever unset audios/podcasts
 ```
 
 A category is named by its path — `video` or `video/movies` — or by id.

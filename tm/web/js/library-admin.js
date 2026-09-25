@@ -1,5 +1,6 @@
-// Settings → Library categories: the category tree, each subcategory's
-// qBittorrent names, and the trackers each category ignores.
+// Settings → Library categories: the category tree and each subcategory's
+// qBittorrent names. Which trackers take a subcategory is set per tracker,
+// in Settings → Trackers.
 //
 // Content belongs to subcategories only. Top-level categories are
 // containers, so they get no kind and no qBittorrent mapping here — the
@@ -18,16 +19,10 @@ const KINDS = [
 ];
 
 let tree = [];
-let trackers = [];
 let inUse = [];
 
 export function bind() {
   on($('#category-add'), 'click', () => editCategory(null, 0));
-}
-
-/** The tracker list comes from the page's shared reference data. */
-export function setTrackers(list) {
-  trackers = list || [];
 }
 
 export async function refresh() {
@@ -60,14 +55,11 @@ function render() {
       el('td', {}, ''),
       el('td', { class: 'num' }, String(top.works)),
       el('td', {}, ''),
-      el('td', {}, chips(top.ignores)),
       el('td', { class: 'actions' },
         moveButtons(top, tree, i),
         el('button', { class: 'small', onClick: () => editCategory(null, top.id) }, 'Add subcategory'),
         ' ',
         el('button', { class: 'small', onClick: () => editCategory(top, top.parent) }, 'Edit'),
-        ' ',
-        el('button', { class: 'small', onClick: () => editIgnores(top) }, 'Ignores'),
         ' ',
         el('button', { class: 'small danger', onClick: () => deleteCategory(top) }, 'Delete'))));
 
@@ -77,26 +69,17 @@ function render() {
         el('td', {}, child.kind),
         el('td', { class: 'num' }, `${child.works} / ${child.releases}`),
         el('td', {}, qbitChips(child.qbit)),
-        el('td', {}, chips(child.ignores)),
         el('td', { class: 'actions' },
           moveButtons(child, top.children, j),
           el('button', { class: 'small', onClick: () => editCategory(child, child.parent) }, 'Edit'),
           ' ',
           el('button', { class: 'small', onClick: () => editQbit(child) }, 'qBittorrent'),
           ' ',
-          el('button', { class: 'small', onClick: () => editIgnores(child) }, 'Ignores'),
-          ' ',
           el('button', { class: 'small danger', onClick: () => deleteCategory(child) }, 'Delete'))));
     });
   });
   fill($('#category-table tbody'), rows);
   renderUnmapped();
-}
-
-function chips(slugs) {
-  if (!slugs.length) return el('span', { class: 'hint' }, '—');
-  return el('div', { class: 'cat-chips' },
-    slugs.map((s) => el('span', { class: 'cat-chip' }, trackerName(s))));
 }
 
 function qbitChips(list) {
@@ -106,11 +89,6 @@ function qbitChips(list) {
       class: 'cat-chip mono',
       title: q.primary ? 'primary: written when tm sets a category' : 'alias: recognised when reading',
     }, q.primary ? el('b', {}, q.name) : q.name)));
-}
-
-function trackerName(slug) {
-  const t = trackers.find((k) => k.slug === slug);
-  return t ? t.name : slug;
 }
 
 /** Up/down within the siblings: a swap of two positions. */
@@ -275,47 +253,6 @@ async function editQbit(sub) {
     await refresh();
   } catch (err) {
     reportError(err, 'Could not save qBittorrent names');
-  }
-}
-
-async function editIgnores(category) {
-  const inherited = category.parent
-    ? (tree.find((t) => t.id === category.parent)?.ignores || [])
-    : [];
-  const result = await openDialog({
-    title: `Trackers ignored in ${category.name}`,
-    confirmLabel: 'Save',
-    hint: category.parent
-      ? 'An ignored tracker counts as ignored rather than missing. Ignores set on the parent '
-        + 'category apply here too.'
-      : 'An ignored tracker counts as ignored rather than missing, in every subcategory of '
-        + `${category.name}.`,
-    build: (body) => {
-      const boxes = trackers.map((t) => {
-        const fromParent = inherited.includes(t.slug);
-        const box = el('input', {
-          type: 'checkbox', value: t.slug,
-          checked: fromParent || category.ignores.includes(t.slug),
-          disabled: fromParent,
-        });
-        return [box, el('label', { class: 'checkbox' }, box,
-          el('span', {}, t.name, fromParent ? el('span', { class: 'hint' }, ' — from the category') : null))];
-      });
-      fill(body, trackers.length
-        ? el('div', { class: 'checklist' }, boxes.map(([, label]) => label))
-        : el('p', { class: 'hint' }, 'No trackers yet.'));
-      return () => ({
-        trackers: boxes.filter(([box]) => box.checked && !box.disabled).map(([box]) => box.value),
-      });
-    },
-  });
-  if (!result) return;
-  try {
-    await api.put(`library/categories/${category.id}/ignores`, result);
-    toast('ok', 'Ignores saved');
-    await refresh();
-  } catch (err) {
-    reportError(err, 'Could not save ignores');
   }
 }
 

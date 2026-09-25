@@ -1,18 +1,20 @@
 """Reading the library: lists of works, one work in full, and the
 WITH / IGNORED / WITHOUT counts behind every row.
 
-The counts are over a *universe* of trackers — those you hold torrents on
-or have a policy for (the same denominator as the content groups' "missing
-from"), plus any an import recorded presence on. Each tracker in it lands in
-exactly one bucket:
+Each tracker says, per subcategory, whether it takes that content
+(``allowed``), does not (``ignored``), or has not been asked (unset). For
+one row, every tracker lands in at most one bucket:
 
-    present   a release of this row is on it: held (live), or imported (dated)
-    ignored   not present, and ignored — by the subcategory, by its parent,
-              or by a per-work override
-    missing   the rest: somewhere this could be uploaded
+    present   a release of this row is on it: held (live), or imported
+              (dated) — whatever the tracker's setting, since it is there
+    ignored   not present, and ignored — by the tracker for this
+              subcategory, or by a per-work override
+    missing   not present, and allowed: somewhere this could be uploaded
 
-Presence wins over an ignore, so no tracker is counted twice, and a per-work
-override applies in either direction on top of the category's list.
+An unset tracker the row is not on is in no bucket: it is not counted. A
+per-work override applies in either direction on top of the tracker's
+setting — ignoring a tracker for one title, or counting one the tracker's
+setting leaves out.
 """
 
 from __future__ import annotations
@@ -25,6 +27,9 @@ from typing import Any
 from tm.models import (
     KIND_BOOK,
     KIND_SERIES,
+    TRACKER_ALLOWED,
+    TRACKER_IGNORED,
+    TRACKER_UNSET,
     LibraryRelease,
     PositionEntry,
     PositionGroup,
@@ -36,7 +41,7 @@ from tm.models import (
 )
 from tm.store.base import InvalidError, NotFoundError, StoreBase, placeholders
 
-__all__ = ["SORTS", "BrowseQueries", "Universe", "WorkFilter", "WorkPage"]
+__all__ = ["SORTS", "BrowseQueries", "Decision", "Universe", "WorkFilter", "WorkPage"]
 
 #: Sort orders for a works list. The tiebreaker is always the id, so a page
 #: boundary is stable.
@@ -70,35 +75,41 @@ class WorkPage:
 
 
 @dataclass(slots=True)
+class Decision:
+    """What one work counts: the trackers it is allowed on and those it
+    ignores, each with why (``tracker`` or ``work``)."""
+
+    allowed: set[int]
+    ignored: set[int]
+    why: dict[int, str]
+
+
+@dataclass(slots=True)
 class Universe:
-    """The trackers that count, and what each category ignores."""
+    """Every tracker, and what each takes per subcategory."""
 
     trackers: dict[int, tuple[str, str]]  # id → (slug, name)
-    ignores: dict[int, set[int]]  # category id → tracker ids
-    parents: dict[int, int]  # subcategory id → parent id
+    states: dict[int, dict[int, str]]  # subcategory id → tracker id → allowed|ignored
 
-    def ignored_for(
-        self, subcategory: int, overrides: dict[int, bool]
-    ) -> tuple[set[int], dict[int, str]]:
-        """Which trackers a work in ``subcategory`` ignores, and why."""
-        why: dict[int, str] = {}
-        for tracker in self.ignores.get(self.parents.get(subcategory, 0), set()):
-            why[tracker] = "parent"
-        for tracker in self.ignores.get(subcategory, set()):
-            why[tracker] = "category"
+    def decide(self, subcategory: int, overrides: dict[int, bool]) -> Decision:
+        """The trackers a work in ``subcategory`` is allowed on and ignores."""
+        state: dict[int, str] = dict(self.states.get(subcategory, {}))
+        why = dict.fromkeys(state, "tracker")
         for tracker, ignored in overrides.items():
-            if ignored:
-                why[tracker] = "work"
-            else:
-                why.pop(tracker, None)
-        return set(why), why
+            state[tracker] = TRACKER_IGNORED if ignored else TRACKER_ALLOWED
+            why[tracker] = "work"
+        return Decision(
+            allowed={t for t, s in state.items() if s == TRACKER_ALLOWED},
+            ignored={t for t, s in state.items() if s == TRACKER_IGNORED},
+            why=why,
+        )
 
-    def counts(self, present: set[int], ignored: set[int]) -> TrackerCounts:
-        everything = set(self.trackers)
-        here = present & everything
-        skipped = (ignored & everything) - here
+    def counts(self, present: set[int], decision: Decision) -> TrackerCounts:
+        here = present & set(self.trackers)
         return TrackerCounts(
-            present=len(here), ignored=len(skipped), missing=len(everything - here - skipped)
+            present=len(here),
+            ignored=len(decision.ignored - here),
+            missing=len(decision.allowed - here),
         )
 
 
@@ -119,26 +130,14 @@ class BrowseQueries(StoreBase):
     async def library_universe(self) -> Universe:
         trackers = {
             row[0]: (row[1], row[2])
-            for row in await self.fetch_all(
-                """SELECT k.id, k.slug, k.name FROM trackers k
-                   WHERE EXISTS (SELECT 1 FROM torrents t WHERE t.tracker_id = k.id)
-                      OR EXISTS (SELECT 1 FROM tracker_policies p WHERE p.tracker_id = k.id)
-                      OR EXISTS (SELECT 1 FROM release_presence r WHERE r.tracker_id = k.id)
-                   ORDER BY k.name"""
-            )
+            for row in await self.fetch_all("SELECT id, slug, name FROM trackers ORDER BY name")
         }
-        ignores: dict[int, set[int]] = {}
-        for category, tracker in await self.fetch_all(
-            "SELECT category_id, tracker_id FROM category_ignores"
+        states: dict[int, dict[int, str]] = {}
+        for tracker, subcategory, state in await self.fetch_all(
+            "SELECT tracker_id, subcategory_id, state FROM tracker_subcategories"
         ):
-            ignores.setdefault(category, set()).add(tracker)
-        parents = {
-            row[0]: row[1]
-            for row in await self.fetch_all(
-                "SELECT id, parent_id FROM categories WHERE parent_id IS NOT NULL"
-            )
-        }
-        return Universe(trackers=trackers, ignores=ignores, parents=parents)
+            states.setdefault(subcategory, {})[tracker] = state
+        return Universe(trackers=trackers, states=states)
 
     # ── Presence ─────────────────────────────────────────────────────────
 
@@ -292,8 +291,9 @@ class BrowseQueries(StoreBase):
                 row.seasons = len({r[3] for r in mine if r[3] is not None})
                 row.episodes = len({(r[3], r[5]) for r in mine if r[5] is not None})
             on = self._present(held, imported, (r[0] for r in mine))
-            ignored, _ = universe.ignored_for(row.subcategory, overrides.get(work_id, {}))
-            row.trackers = universe.counts(on, ignored)
+            row.trackers = universe.counts(
+                on, universe.decide(row.subcategory, overrides.get(work_id, {}))
+            )
 
     # ── One work ─────────────────────────────────────────────────────────
 
@@ -339,7 +339,7 @@ class BrowseQueries(StoreBase):
         held, imported = await self._release_presence(release_ids)
         universe = await self.library_universe()
         overrides = (await self._overrides([work_id])).get(work_id, {})
-        ignored, why = universe.ignored_for(work.subcategory, overrides)
+        decision = universe.decide(work.subcategory, overrides)
         texts: dict[int, list[str]] = {}
         if release_ids:
             for rid, kind in await self.fetch_all(
@@ -350,7 +350,9 @@ class BrowseQueries(StoreBase):
                 texts.setdefault(rid, []).append(kind)
 
         for release in detail.releases:
-            release.trackers = universe.counts(self._present(held, imported, [release.id]), ignored)
+            release.trackers = universe.counts(
+                self._present(held, imported, [release.id]), decision
+            )
             release.texts = texts.get(release.id, [])
             release.presence = [
                 ReleasePresence(
@@ -363,10 +365,10 @@ class BrowseQueries(StoreBase):
             ]
 
         detail.trackers = self._tracker_states(
-            universe, detail.releases, held, imported, ignored, why, overrides
+            universe, detail.releases, held, imported, decision, overrides
         )
         detail.groups = self._position_groups(
-            work.kind, detail.releases, held, imported, universe, ignored
+            work.kind, detail.releases, held, imported, universe, decision
         )
         return detail
 
@@ -376,8 +378,7 @@ class BrowseQueries(StoreBase):
         releases: list[LibraryRelease],
         held: dict[int, set[int]],
         imported: dict[int, list[tuple[int, str, str, int]]],
-        ignored: set[int],
-        why: dict[int, str],
+        decision: Decision,
         overrides: dict[int, bool],
     ) -> list[TrackerState]:
         held_on: set[int] = set()
@@ -396,12 +397,15 @@ class BrowseQueries(StoreBase):
             elif tracker in imported_on:
                 state.state, state.via = "present", "imported"
                 state.url, state.seen_at = imported_on[tracker]
-            elif tracker in ignored:
-                state.state, state.via = "ignored", why.get(tracker, "")
+            elif tracker in decision.ignored:
+                state.state, state.via = "ignored", decision.why[tracker]
+            elif tracker in decision.allowed:
+                state.state, state.via = "missing", decision.why[tracker]
             else:
-                state.state = "missing"
+                # Neither allowed nor ignored: not counted.
+                state.state = TRACKER_UNSET
             states.append(state)
-        order = {"present": 0, "ignored": 1, "missing": 2}
+        order = {"present": 0, "missing": 1, "ignored": 2, TRACKER_UNSET: 3}
         states.sort(key=lambda s: (order[s.state], s.name.lower()))
         return states
 
@@ -412,7 +416,7 @@ class BrowseQueries(StoreBase):
         held: dict[int, set[int]],
         imported: dict[int, list[tuple[int, str, str, int]]],
         universe: Universe,
-        ignored: set[int],
+        decision: Decision,
     ) -> list[PositionGroup]:
         """Seasons and their episodes for a series; volumes for a book.
         Every group and entry carries its own counts, over the releases
@@ -421,7 +425,7 @@ class BrowseQueries(StoreBase):
             return []
 
         def count(ids: list[int]) -> TrackerCounts:
-            return universe.counts(BrowseQueries._present(held, imported, ids), ignored)
+            return universe.counts(BrowseQueries._present(held, imported, ids), decision)
 
         def entry_label(r: LibraryRelease) -> str:
             if r.episode_from is None:

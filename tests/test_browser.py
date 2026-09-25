@@ -48,6 +48,8 @@ PAGES = [
     ("settings", "/settings", "settings"),
     ("settings-library", "/settings/library", "settings"),
     ("settings-tmdb", "/settings/tmdb", "settings"),
+    ("settings-trackers", "/settings/trackers", "settings"),
+    ("settings-tracker", "/settings/trackers/{tracker}", "settings"),
     ("library", "/library", "library"),
     ("library-category", "/library/video", "library"),
     ("library-subcategory", "/library/video/movies", "library"),
@@ -110,8 +112,14 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
         with httpx.Client(base_url=base) as client:
             client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
             works = client.get("/api/v1/library/works", params={"category": "video/movies"}).json()
+            trackers = client.get("/api/v1/trackers").json()["items"]
         assert works["items"], "the mapping filed nothing; the fixture is not what it claims"
-        yield {"base": base, "work": str(works["items"][0]["id"])}
+        assert trackers, "the demo seeded no trackers"
+        yield {
+            "base": base,
+            "work": str(works["items"][0]["id"]),
+            "tracker": trackers[0]["slug"],
+        }
     finally:
         process.terminate()
         process.wait(timeout=15)
@@ -167,7 +175,7 @@ def test_the_page_renders(
     browser: object, server: dict[str, str], name: str, path: str, view: str, viewport: str
 ) -> None:
     page, problems = _signed_in(browser, server, VIEWPORTS[viewport])
-    page.goto(server["base"] + path.format(work=server["work"]))
+    page.goto(server["base"] + path.format(**server))
     page.wait_for_load_state("networkidle")
 
     # The right page: a failed route falls back to Overview without a word,
@@ -236,7 +244,7 @@ def test_the_log_stayed_clean(
     assert "Traceback" not in text and '"error"' not in text, text[-2000:]
 
 
-SETTINGS_TABS = ["instances", "library", "tmdb", "prowlarr", "account", "audit"]
+SETTINGS_TABS = ["instances", "trackers", "library", "tmdb", "prowlarr", "account", "audit"]
 
 
 @pytest.mark.parametrize("tab", [*SETTINGS_TABS, "nonsense", ""])
@@ -270,6 +278,104 @@ def test_clicking_a_tab_is_navigation(browser: object, server: dict[str, str]) -
     page.wait_for_url("**/settings/instances")
     playwright_api.expect(page.locator("[data-tab-panel=instances]")).to_be_visible()
     playwright_api.expect(page.locator("[data-tab-panel=prowlarr]")).to_be_hidden()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+# ── Trackers ─────────────────────────────────────────────────────────────
+
+
+def test_the_trackers_page_only_reports(browser: object, server: dict[str, str]) -> None:
+    """Stats only; each name leads to the tracker's page in Settings."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/trackers")
+    table = page.locator("#tracker-table")
+    playwright_api.expect(table.locator("tbody tr").first).to_be_visible()
+    buttons = table.locator("tbody button").all_inner_texts()
+    assert set(buttons) <= {"▸", "▾"}, f"edit controls on the stats page: {buttons}"
+
+    table.locator("tbody a").first.click()
+    page.wait_for_url("**/settings/trackers/*")
+    playwright_api.expect(page.locator("#tracker-settings-page h1")).to_be_visible()
+    playwright_api.expect(page.locator("#tracker-settings-list")).to_be_hidden()
+    playwright_api.expect(page.locator(".tabs a[aria-current=page]")).to_have_attribute(
+        "data-tab", "trackers"
+    )
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def _answers(server: dict[str, str], slug: str) -> dict[str, str]:
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        items = client.get(f"/api/v1/trackers/{slug}/subcategories").json()["items"]
+    return {s["path"]: s["state"] for s in items}
+
+
+def test_a_tracker_answers_per_subcategory(browser: object, server: dict[str, str]) -> None:
+    """One row's choice saves at once; a group's "All" sets each of its
+    subcategories; the work page then counts the tracker."""
+    slug = server["tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{slug}")
+    card = page.locator("#tracker-subcategories")
+    movies = card.locator(".ts-row[data-path='video/movies']")
+
+    with page.expect_response(
+        lambda r: r.url.endswith("/subcategories") and r.request.method == "PUT"
+    ):
+        movies.locator("label[data-value=allowed]").click()
+    assert _answers(server, slug)["video/movies"] == "allowed"
+    playwright_api.expect(movies.locator("input[value=allowed]")).to_be_checked()
+
+    audio = card.locator(".ts-group").filter(has=page.locator("h3", has_text="Audios"))
+    with page.expect_response(
+        lambda r: r.url.endswith("/subcategories") and r.request.method == "PUT"
+    ):
+        audio.get_by_role("button", name="Ignored").click()
+    answers = _answers(server, slug)
+    assert {v for p, v in answers.items() if p.startswith("audios/")} == {"ignored"}
+    playwright_api.expect(card).to_contain_text("ignored")
+
+    page.goto(f"{server['base']}/library/work/{server['work']}")
+    row = page.locator("#library-root tr", has=page.locator(f"a[href$='/trackers/{slug}']"))
+    state = row.get_attribute("data-state")
+    assert state in {"present", "missing"}, f"an allowed tracker is counted, got {state}"
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_adding_a_tracker_opens_its_page(browser: object, server: dict[str, str]) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers")
+    page.locator("#tracker-add").click()
+    page.locator("#dialog-body input[type=text]").first.fill("Browser Tracker")
+    page.locator("#dialog-confirm").click()
+    page.wait_for_url("**/settings/trackers/browser-tracker")
+    playwright_api.expect(page.locator("#tracker-settings-page h1")).to_have_text("Browser Tracker")
+
+    page.locator("#tracker-settings-page input[aria-label='Announce host']").fill(
+        "t.browser.example"
+    )
+    page.get_by_role("button", name="Add host").click()
+    playwright_api.expect(page.locator(".host-list")).to_contain_text("t.browser.example")
+    page.get_by_role("button", name="Remove t.browser.example").click()
+    playwright_api.expect(page.locator("#tracker-settings-page")).to_contain_text("No hosts")
+
+    page.get_by_label("Minimum ratio").fill("1.5")
+    page.get_by_role("button", name="Save policy").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Policy saved")
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        saved = client.get("/api/v1/trackers/browser-tracker").json()
+    assert saved["policy"]["min_ratio"] == 1.5
+
+    page.get_by_role("button", name="Delete tracker").click()
+    page.locator("#dialog-confirm").click()
+    page.wait_for_url("**/settings/trackers")
+    playwright_api.expect(page.locator("#tracker-settings-table")).not_to_contain_text(
+        "Browser Tracker"
+    )
     assert not problems, "\n".join(problems)
     page.context.close()
 

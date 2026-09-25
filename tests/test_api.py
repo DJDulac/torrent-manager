@@ -21,6 +21,7 @@ from tm.api.static import APP_ROUTES
 from tm.config import Config
 from tm.content import Scanner
 from tm.indexer import Service as IndexerService
+from tm.models import Tracker
 from tm.qbit import Pool
 from tm.sse import Hub
 from tm.store import Store
@@ -343,6 +344,32 @@ async def test_tracker_crud_and_policy(signed_in: httpx.AsyncClient) -> None:
 
     assert (await signed_in.get("/api/v1/trackers/hd/categories")).json() == {"items": []}
     assert (await signed_in.delete("/api/v1/trackers/hd")).status_code == 200
+
+
+async def test_a_tracker_created_from_a_name_alone(signed_in: httpx.AsyncClient) -> None:
+    """The settings form sends a name; the slug is derived from it."""
+    created = await signed_in.post("/api/v1/trackers", json={"name": "Some Tracker"})
+    assert created.status_code == 201, created.text
+    assert created.json()["slug"] == "some-tracker"
+
+
+async def test_creating_an_existing_tracker_is_refused(signed_in: httpx.AsyncClient) -> None:
+    await signed_in.post("/api/v1/trackers", json={"slug": "hd", "name": "HD"})
+    again = await signed_in.post("/api/v1/trackers", json={"name": "HD", "site_url": "x"})
+    assert again.status_code == 409
+    assert (await signed_in.get("/api/v1/trackers/hd")).json()["name"] == "HD"
+
+
+async def test_editing_a_tracker_keeps_its_prowlarr_link(
+    signed_in: httpx.AsyncClient, store: Store
+) -> None:
+    await store.upsert_tracker(Tracker(slug="hd", name="HD", prowlarr_id=12, prowlarr_synced=True))
+    edited = await signed_in.put(
+        "/api/v1/trackers/hd", json={"name": "HD renamed", "site_url": "https://hd.example"}
+    )
+    assert edited.status_code == 200, edited.text
+    tracker = await store.get_tracker("hd")
+    assert (tracker.name, tracker.prowlarr_id, tracker.prowlarr_synced) == ("HD renamed", 12, True)
 
 
 async def test_policy_distinguishes_zero_from_unset(signed_in: httpx.AsyncClient) -> None:

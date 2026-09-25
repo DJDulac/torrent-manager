@@ -151,7 +151,7 @@ See [content.md](content.md) for what the scan costs and why it is pausable.
 ### `tm library`
 
 ```console
-$ tm library category list | add | edit | remove | ignore | map | unmap
+$ tm library category list | add | edit | remove | map | unmap
 $ tm library qbit                                   # qBittorrent names in use
 $ tm library sync
 $ tm library unsorted [-q …] [--qbit -] [--tracker …] [--instance N]

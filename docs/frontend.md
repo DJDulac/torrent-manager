@@ -60,7 +60,7 @@ web/
     library.js            the library: categories, titles, one title, Unsorted
     library-admin.js      Settings → Library categories, qBittorrent names, TMDB
     content.js            content groups: who holds a release, who is missing it
-    upload.js             per-tracker upload rules, and preparing one upload
+    upload.js             preparing one upload
     overview.js           the homepage: tiles, distributions, throughput
     viz.js                chart primitives: tiles, meters, bars, time series
     api.js               fetch wrapper: base path, CSRF, error envelope → Error
@@ -70,7 +70,9 @@ web/
     filters.js            filter bar ↔ URL query string
     actions.js            action dispatch, confirmation dialogs, optimistic marks
     search.js             Prowlarr search view and grab dialog
-    settings.js           instances, Prowlarr, trackers, policies
+    settings.js           instances, Prowlarr, account, audit; the tabs
+    trackers.js           the Trackers page: stats, read-only
+    tracker-settings.js   Settings → Trackers: the list, and one page per tracker
     detail.js             per-torrent drawer incl. history sparklines
     format.js             bytes, durations, ratios, relative times
     dom.js                tiny helpers: el(), on(), frag() — ~60 lines, not a framework
@@ -198,8 +200,10 @@ browser handles the attachment itself.
 Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>`,
 `/library/video/movies`, `/library/work/<id>`, `/settings/prowlarr` — and Back and Forward
 work the way a reader expects. A Settings tab is a page in this sense: each concern
-(instances, library categories, TMDB, Prowlarr, account, recent actions) has its own URL
-and loads only its own data, and `/settings` alone shows the first.
+(instances, trackers, library categories, TMDB, Prowlarr, account, recent actions) has
+its own URL and loads only its own data, and `/settings` alone shows the first. One
+tracker's page is `/settings/trackers/<slug>`, within the Trackers tab; the `/trackers`
+page only reports, and each name on it links there.
 
 **The path is the page; the query is what you are looking at within it.** That split is
 the whole design:
