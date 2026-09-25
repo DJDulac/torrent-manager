@@ -48,6 +48,7 @@
 }
 .conn[data-state="live"] .dot { background: var(--ok); }
 .conn[data-state="connecting"] .dot { background: var(--warn); }
+.conn[data-state="restarting"] .dot { background: var(--warn); }
 .conn[data-state="offline"] .dot { background: var(--danger); }
 .conn[data-state="live"] { color: var(--text-muted); }
 .conn[data-state="offline"] { color: var(--danger); }

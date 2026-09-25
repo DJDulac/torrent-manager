@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime
@@ -88,6 +89,28 @@ def _warn_if_exposed(cfg: Config, log: Any) -> None:
         )
 
 
+class AnnouncingServer(uvicorn.Server):
+    """uvicorn, telling the browsers it is stopping before it waits for them.
+
+    uvicorn's shutdown stops accepting, waits for open connections to finish
+    — up to server.shutdown_grace — and only then runs the application's own
+    shutdown. An event stream never finishes by itself, so every open tab
+    used to hold the process for the whole grace period. Announcing first
+    lets each stream end on its own, and the process exit promptly.
+    """
+
+    def __init__(self, hub: Hub, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self._hub = hub
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._hub.shutdown()
+        # A beat for the last frames to be written before connections are
+        # asked to close.
+        await asyncio.sleep(0.1)
+        await super().shutdown(sockets)
+
+
 @app.command()
 def serve(
     ctx: typer.Context,
@@ -160,7 +183,8 @@ def serve(
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")
-        server = uvicorn.Server(
+        server = AnnouncingServer(
+            hub,
             uvicorn.Config(
                 application,
                 host=host.strip("[]") or "127.0.0.1",
@@ -170,7 +194,7 @@ def serve(
                 timeout_graceful_shutdown=int(cfg.server.shutdown_grace.total_seconds()),
                 ssl_certfile=cfg.server.tls.cert_file or None,
                 ssl_keyfile=cfg.server.tls.key_file or None,
-            )
+            ),
         )
         log.info("listening", addr=cfg.server.listen, tls=cfg.server.tls.enabled)
         # Cleanup lives in the application lifespan, which uvicorn awaits as

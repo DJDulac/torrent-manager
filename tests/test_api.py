@@ -532,7 +532,7 @@ async def test_events_sets_streaming_headers(signed_in: httpx.AsyncClient) -> No
             # feed into a page that updates every few minutes.
             assert response.headers["x-accel-buffering"] == "no"
             async for chunk in response.aiter_text():
-                assert chunk.startswith(":")
+                assert ": connected" in chunk
                 return
 
     with contextlib.suppress(TimeoutError):

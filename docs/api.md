@@ -457,6 +457,7 @@ data: {"reason":"revision_gap"}
 | `action` | An action completed (so other tabs update). |
 | `content` | Content-scan progress changed; refresh the banner. |
 | `resync` | The client is too far behind — refetch `GET /torrents` and continue. |
+| `shutdown` | The server is stopping: close the stream, and reconnect after `retry_ms` (10 s). |
 | `ping` | Comment-only keepalive every 20s, to defeat idle proxy timeouts. |
 
 The hub keeps a bounded ring buffer of recent deltas. A reconnect whose `Last-Event-ID`
@@ -464,6 +465,16 @@ predates the buffer gets a `resync` rather than a silently incomplete stream. De
 coalesced per connection at a configurable minimum interval (default 500ms) so a burst on
 a busy instance cannot flood a slow client, and a client whose send buffer fills is
 dropped with a `resync` on its next connect.
+
+**Stopping.** uvicorn's shutdown waits for open connections before the application's own
+shutdown runs, and an event stream never ends by itself, so an open tab used to hold a
+stopping server for the whole `server.shutdown_grace`. Now, as shutdown begins, every
+stream is sent `event: shutdown` with `{"retry_ms": 10000}` and ends, and the process
+exits at once — in under a second with a tab open, against the grace period before. A
+stream opened in the moment before the socket closes gets the same event straight away.
+The first frame of every stream also carries `retry: 10000`, so if the process dies
+without announcing it, the browser's own reconnects wait ten seconds rather than its
+default few.
 
 Only torrents matching the connection's **subscribed filter** are sent; the browser
 declares it on connect with the same query parameters as `GET /torrents`. Watching one

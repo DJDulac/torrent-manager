@@ -38,8 +38,10 @@ __all__ = [
     "EVENT_CONTENT",
     "EVENT_INSTANCE",
     "EVENT_RESYNC",
+    "EVENT_SHUTDOWN",
     "EVENT_TORRENTS",
     "EVENT_TRACKER",
+    "RECONNECT_MS",
     "Change",
     "Client",
     "Hub",
@@ -53,6 +55,15 @@ EVENT_TRACKER = "tracker"
 EVENT_ACTION = "action"
 EVENT_RESYNC = "resync"
 EVENT_CONTENT = "content"
+#: The server is going away: close the stream, and come back later.
+EVENT_SHUTDOWN = "shutdown"
+
+#: How long a browser waits before reconnecting, in milliseconds — after a
+#: shutdown announced by EVENT_SHUTDOWN, and also, through the SSE `retry:`
+#: field, after a connection simply drops, as when the process is killed.
+#: A restart takes seconds; retrying every three, the browser default, only
+#: fills the log of whatever proxy sits in front.
+RECONNECT_MS = 10_000
 
 #: How many published deltas are retained for reconnects.
 DEFAULT_BACKLOG = 512
@@ -113,6 +124,8 @@ class Client:
     removed: set[tuple[int, str]] = field(default_factory=set)
     revision: int = 0
     closed: bool = False
+    # Set by a shutdown: send what is queued, then end the stream.
+    finishing: bool = False
 
     def offer(self, delta: _BufferedDelta) -> None:
         """Accumulate what this client cares about. Flushed on a timer."""
@@ -180,6 +193,7 @@ class Hub:
         # The store's revision when this process started. Anything below it
         # was issued by a previous process, whose deltas are gone.
         self._start_revision = start_revision
+        self._shutting_down = False
 
     @property
     def client_count(self) -> int:
@@ -220,13 +234,20 @@ class Hub:
         event rather than a silently incomplete stream: the client refetches
         and is correct, instead of quietly showing stale rows forever.
         """
+        if self._shutting_down:
+            # Connected in the moment between the announcement and the
+            # socket closing: told the same thing, straight away.
+            yield _shutdown_frame()
+            return
         client = Client(hub=self, filter=f)
         self._clients.add(client)
         metrics.sse_clients.set(len(self._clients))
         try:
-            # An immediate comment frame so proxies flush headers and the
-            # browser fires onopen rather than waiting for the first change.
-            yield ": connected\n\n"
+            # An immediate frame so proxies flush headers and the browser
+            # fires onopen rather than waiting for the first change. The
+            # retry field sets how long the browser waits before it
+            # reconnects on its own, should the connection drop unannounced.
+            yield f"retry: {RECONNECT_MS}\n: connected\n\n"
 
             if last_id > 0:
                 if not self._replayable(last_id):
@@ -246,6 +267,8 @@ class Hub:
                         yield text
                 except TimeoutError:
                     pass
+                if client.finishing and client.queue.empty():
+                    break
                 pending = client.take()
                 if pending:
                     yield pending
@@ -269,8 +292,33 @@ class Hub:
             return True
         return self._ring[0].revision <= last_id + 1
 
+    def shutdown(self) -> int:
+        """Tell every browser the server is going, and end their streams.
+
+        Called as shutdown *begins*. uvicorn waits for open connections
+        before it runs the application's own shutdown, and an event stream
+        never finishes by itself — so without this each open tab held the
+        process until the grace period ran out and was cancelled. Now each
+        stream sends one last frame and returns, its connection closes, and
+        the browser comes back once the next server is up. Returns how many
+        streams were told.
+        """
+        self._shutting_down = True
+        text = _shutdown_frame()
+        clients = list(self._clients)
+        for client in clients:
+            client.send(text)
+            client.finishing = True
+        if clients:
+            self._log.info("told browsers the server is stopping", streams=len(clients))
+        return len(clients)
+
     def close(self) -> None:
         for client in list(self._clients):
             client.close()
         self._clients.clear()
         metrics.sse_clients.set(0)
+
+
+def _shutdown_frame() -> str:
+    return frame(EVENT_SHUTDOWN, 0, {"retry_ms": RECONNECT_MS})

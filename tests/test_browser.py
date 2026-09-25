@@ -18,6 +18,7 @@ machine that has neither. To run it:
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -271,3 +272,71 @@ def test_clicking_a_tab_is_navigation(browser: object, server: dict[str, str]) -
     playwright_api.expect(page.locator("[data-tab-panel=prowlarr]")).to_be_hidden()
     assert not problems, "\n".join(problems)
     page.context.close()
+
+
+# ── A restart under an open page ─────────────────────────────────────────
+
+
+def _serve(env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:
+    # The child keeps its own copy of the descriptor; the parent's is closed
+    # at once rather than leaked.
+    with log.open("ab") as handle:
+        process = subprocess.Popen(
+            [*TM, "serve", "--no-poll"], env=env, stdout=handle, stderr=handle
+        )
+    base = f"http://{env['TM_SERVER_LISTEN']}"
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            if httpx.get(f"{base}/login", timeout=1).status_code == 200:
+                return process
+        except httpx.HTTPError:
+            pass
+        if time.monotonic() > deadline or process.poll() is not None:
+            process.kill()
+            pytest.fail(f"tm serve did not start:\n{log.read_text()}")
+        time.sleep(0.2)
+
+
+def test_a_page_rides_out_a_server_restart(
+    browser: object, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Stopping the server tells the page, which closes its stream — so the
+    server stops at once — then polls every ten seconds and reconnects to
+    the next one by itself."""
+    root = tmp_path_factory.mktemp("restart")
+    env = {
+        **os.environ,
+        "TM_DATABASE_PATH": str(root / "tm.db"),
+        "TM_LOG_LEVEL": "warn",
+        "TM_SERVER_LISTEN": f"127.0.0.1:{_free_port()}",
+        "TM_SECURITY_COOKIE_SECURE": "false",
+        "TM_SERVER_SHUTDOWN_GRACE": "20s",
+    }
+    _tm(env, "migrate")
+    _tm(env, "user", "set-password", stdin=f"{PASSWORD}\n{PASSWORD}\n")
+    first = _serve(env, root / "serve.log")
+    second: subprocess.Popen[bytes] | None = None
+    try:
+        page, _ = _signed_in(browser, {"base": f"http://{env['TM_SERVER_LISTEN']}"}, 1280)
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        conn = page.locator("#conn")
+        playwright_api.expect(conn).to_have_attribute("data-state", "live", timeout=10_000)
+
+        first.send_signal(signal.SIGINT)
+        stopped = time.monotonic()
+        playwright_api.expect(conn).to_have_attribute("data-state", "restarting", timeout=5_000)
+        first.wait(timeout=30)
+        assert time.monotonic() - stopped < 5, "the page's stream held the server"
+
+        second = _serve(env, root / "serve.log")
+        # One poll interval, and a margin.
+        playwright_api.expect(conn).to_have_attribute("data-state", "live", timeout=20_000)
+        assert not errors, errors
+        page.context.close()
+    finally:
+        for process in (first, second):
+            if process is not None and process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                process.wait(timeout=30)

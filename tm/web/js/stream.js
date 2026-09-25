@@ -1,12 +1,18 @@
 // The live update stream. EventSource reconnects on its own and replays
-// Last-Event-ID, so there is no retry loop here — only the things the
-// client genuinely owns: reopening on a filter change, resyncing, and
-// making the connection state visible.
+// Last-Event-ID after a dropped connection; the server's `retry:` field sets
+// how long it waits. The one retry loop here is for a server that said it
+// was stopping: the stream is closed rather than left reconnecting into a
+// socket that is going away, and the server is polled every ten seconds
+// until the next one answers. Beyond that, only what the client genuinely
+// owns: reopening on a filter change, resyncing, and making the connection
+// state visible.
 
 import { api } from './api.js';
 import { store } from './store.js';
 
 const HIDDEN_GRACE_MS = 5 * 60 * 1000;
+// Mirrors RECONNECT_MS in tm/sse.py; the server's shutdown event says it too.
+const RECONNECT_MS = 10 * 1000;
 
 class Stream {
   constructor() {
@@ -14,6 +20,7 @@ class Stream {
     this.state = 'offline';
     this.listeners = new Set();
     this.hiddenTimer = null;
+    this.retryTimer = null;
     document.addEventListener('visibilitychange', () => this.onVisibility());
   }
 
@@ -30,6 +37,10 @@ class Stream {
       store has not yet heard of is a wasted round trip. */
   connect() {
     this.close();
+    // Connecting for any reason ends a wait for a restarted server; a poll
+    // left scheduled would reconnect a second time.
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     const params = { ...store.queryParams() };
     delete params.limit;
     if (store.revision) params.revision = store.revision;
@@ -72,11 +83,44 @@ class Stream {
       if (payload) for (const fn of this.actionListeners) fn(payload);
     });
 
-    source.addEventListener('error', () => {
-      // EventSource retries by itself; reflect the gap rather than hiding
-      // it, and report offline only once it has actually closed.
-      this.setState(source.readyState === EventSource.CLOSED ? 'offline' : 'connecting');
+    source.addEventListener('shutdown', (e) => {
+      // The server is stopping. Close now — its shutdown waits for open
+      // connections, so this is what lets it stop promptly — and come back
+      // once the next one answers.
+      const payload = parse(e.data) || {};
+      this.waitForServer(payload.retry_ms || RECONNECT_MS);
     });
+
+    source.addEventListener('error', () => {
+      if (source.readyState === EventSource.CLOSED) {
+        // The browser has given up on its own reconnects — a proxy's 502,
+        // say. Keep trying, at the same pace.
+        this.waitForServer(RECONNECT_MS);
+        return;
+      }
+      // Still reconnecting by itself; reflect the gap rather than hiding it.
+      this.setState('connecting');
+    });
+  }
+
+  /** Poll until the server answers, then reconnect. Everything is refetched
+   *  first, because the next process has none of this one's history. */
+  waitForServer(ms) {
+    this.close();
+    this.setState('restarting');
+    clearTimeout(this.retryTimer);
+    const attempt = async () => {
+      this.retryTimer = null;
+      try {
+        await api.get('healthz');
+      } catch {
+        this.retryTimer = setTimeout(attempt, ms);
+        return;
+      }
+      for (const fn of this.reconnectListeners) fn();
+      store.refetch().then(() => this.connect()).catch(() => this.connect());
+    };
+    this.retryTimer = setTimeout(attempt, ms);
   }
 
   close() {
@@ -92,7 +136,8 @@ class Stream {
     }
     clearTimeout(this.hiddenTimer);
     this.hiddenTimer = null;
-    if (!this.source) {
+    // Waiting for a restarted server: the poll reconnects when it answers.
+    if (!this.source && !this.retryTimer) {
       store.refetch().then(() => this.connect()).catch(() => this.connect());
     }
   }
@@ -106,6 +151,11 @@ class Stream {
   onTracker(fn) { this.trackerListeners.add(fn); return () => this.trackerListeners.delete(fn); }
   onContent(fn) { this.contentListeners.add(fn); return () => this.contentListeners.delete(fn); }
   onAction(fn) { this.actionListeners.add(fn); return () => this.actionListeners.delete(fn); }
+
+  reconnectListeners = new Set();
+
+  /** Called when a server that had stopped answers again. */
+  onReconnect(fn) { this.reconnectListeners.add(fn); return () => this.reconnectListeners.delete(fn); }
 }
 
 function parse(data) {

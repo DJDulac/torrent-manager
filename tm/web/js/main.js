@@ -68,6 +68,9 @@ async function init() {
   stream.onState(renderConnection);
   stream.onInstance(() => refreshReference());
   stream.onTracker(() => refreshReference());
+  // A restarted server: instances, trackers and the summary may all have
+  // moved while it was down.
+  stream.onReconnect(() => refreshReference());
   stream.onContent(() => {
     // Only the scan banner needs to move; re-rendering the whole list
     // under the operator would be worse than a slightly stale count.
@@ -289,11 +292,11 @@ function renderConnection(state) {
   const node = $('#conn');
   node.dataset.state = state;
   setText(node.querySelector('.conn-label'), state);
-  node.title = state === 'live'
-    ? 'Receiving live updates'
-    : state === 'connecting'
-      ? 'Reconnecting to the update stream'
-      : 'Not receiving updates — values may be stale';
+  node.title = {
+    live: 'Receiving live updates',
+    connecting: 'Reconnecting to the update stream',
+    restarting: 'The server is restarting — checking every 10 seconds, and reconnecting when it is back',
+  }[state] || 'Not receiving updates — values may be stale';
 }
 
 function renderCount() {

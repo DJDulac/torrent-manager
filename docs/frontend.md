@@ -142,14 +142,24 @@ es.addEventListener('resync',   () => store.refetch());
 es.addEventListener('instance', e => ui.setInstanceState(JSON.parse(e.data)));
 ```
 
-`EventSource` reconnects on its own and replays `Last-Event-ID`, so there is no manual
-retry loop. What the client does own:
+`EventSource` reconnects on its own and replays `Last-Event-ID` after a dropped
+connection, waiting the ten seconds the server's `retry:` field asks for. What the client
+does own:
+
+- **A `shutdown` event closes the stream** rather than leaving it reconnecting into a
+  socket that is going away — which is also what lets the server stop at once. The header
+  shows *restarting*; `/api/v1/healthz` is polled every ten seconds, and when the next
+  server answers, the reference data and the torrent list are refetched and the stream
+  reopens. The next process has none of the last one's history, so nothing is replayed.
+  The same wait starts if the browser gives up reconnecting on its own, as it does after
+  a proxy's 502.
 
 - **Filter changes reopen the stream** with new subscription parameters, after the
   matching `GET /torrents` resolves — never before, or a delta could land for a torrent
   the store has not yet heard of.
 - **A `resync` event** triggers a full refetch and a store swap.
-- **Connection state is visible.** A dot in the header: live, reconnecting, offline. A
+- **Connection state is visible.** A dot in the header: live, reconnecting, restarting,
+  offline. A
   UI that has silently stopped updating while looking perfectly normal is worse than one
   that says so.
 - **`visibilitychange`** closes the stream after a hidden tab has been backgrounded for

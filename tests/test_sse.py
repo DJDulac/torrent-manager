@@ -8,7 +8,15 @@ import json
 import pytest
 
 from tm.models import Torrent, TorrentRef
-from tm.sse import EVENT_RESYNC, Change, Hub, frame, parse_last_event_id
+from tm.sse import (
+    EVENT_RESYNC,
+    EVENT_SHUTDOWN,
+    RECONNECT_MS,
+    Change,
+    Hub,
+    frame,
+    parse_last_event_id,
+)
 from tm.store import Filter
 
 
@@ -53,7 +61,7 @@ async def test_client_is_hashable() -> None:
     *after* the 200 has gone out and the stream silently yields nothing."""
     hub = Hub(coalesce=0.01)
     gen = hub.stream(Filter(), 0)
-    assert await first(gen) == ": connected\n\n"
+    assert (await first(gen)).endswith(": connected\n\n")
     assert hub.client_count == 1
     await gen.aclose()
 
@@ -63,7 +71,7 @@ async def test_connects_immediately() -> None:
     fires onopen rather than waiting for the first change."""
     hub = Hub(coalesce=0.01)
     gen = hub.stream(Filter(), 0)
-    assert (await first(gen)).startswith(":")
+    assert "\n: connected\n" in await first(gen)
     await gen.aclose()
 
 
@@ -185,7 +193,7 @@ async def test_a_current_id_on_an_idle_hub_does_not_resync() -> None:
     refetch constantly."""
     hub = Hub(coalesce=0.05, start_revision=1000)
     gen = hub.stream(Filter(), 1500)
-    assert (await first(gen)).startswith(":")
+    assert (await first(gen)).endswith(": connected\n\n")
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(gen.__anext__(), 0.2)
     await gen.aclose()
@@ -204,3 +212,40 @@ async def test_a_hopeless_client_is_dropped_not_waited_on() -> None:
         hub.publish("instance", i, {"n": i})
     assert hub.client_count == 0 or any(c.closed for c in hub._clients)
     await gen.aclose()
+
+
+# ── Shutting down ────────────────────────────────────────────────────────
+
+
+async def test_the_first_frame_sets_the_reconnect_delay() -> None:
+    """Should the process die without announcing it, the browser's own
+    reconnects wait RECONNECT_MS rather than its default few seconds."""
+    hub = Hub()
+    gen = hub.stream(Filter())
+    assert (await first(gen)).startswith(f"retry: {RECONNECT_MS}\n")
+    await gen.aclose()
+
+
+async def test_a_shutdown_is_announced_and_ends_the_stream() -> None:
+    """uvicorn waits for open connections before the application's own
+    shutdown runs, and a stream never ends by itself: each open tab used
+    to hold the process for the whole grace period."""
+    hub = Hub()
+    gen = hub.stream(Filter())
+    await first(gen)
+    assert hub.shutdown() == 1
+
+    text = await first(gen)
+    assert text.startswith(f"event: {EVENT_SHUTDOWN}\n")
+    assert payload(text) == {"retry_ms": RECONNECT_MS}
+    with pytest.raises(StopAsyncIteration):
+        await first(gen)
+    assert hub.client_count == 0
+
+
+async def test_a_stream_opened_during_shutdown_is_told_at_once() -> None:
+    hub = Hub()
+    hub.shutdown()
+    frames = [text async for text in hub.stream(Filter())]
+    assert len(frames) == 1 and frames[0].startswith(f"event: {EVENT_SHUTDOWN}\n")
+    assert hub.client_count == 0
