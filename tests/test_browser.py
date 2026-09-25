@@ -223,6 +223,25 @@ def test_filing_and_renaming_through_the_ui(browser: object, server: dict[str, s
     page.context.close()
 
 
+def test_a_cancelled_dialog_leaves_the_next_one_usable(
+    browser: object, server: dict[str, str]
+) -> None:
+    """The dialogs share one confirm button. Merge disables it until a title
+    is picked; cancelling that used to leave Move disabled."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/library/work/{server['work']}")
+    page.get_by_role("button", name="Merge another title into this").click()
+    playwright_api.expect(page.locator("#dialog-confirm")).to_be_disabled()
+    page.locator("#dialog-cancel").click()
+
+    page.locator(".lib-actions").get_by_role("button", name="Move").click()
+    playwright_api.expect(page.locator("#dialog")).to_be_visible()
+    playwright_api.expect(page.locator("#dialog-confirm")).to_be_enabled()
+    page.locator("#dialog-cancel").click()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 def test_adding_a_category_in_settings(browser: object, server: dict[str, str]) -> None:
     page, problems = _signed_in(browser, server, 1280)
     page.goto(f"{server['base']}/settings/library")

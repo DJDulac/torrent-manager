@@ -45,6 +45,9 @@ export function openDialog({ title, build, confirmLabel = 'Confirm', danger = fa
   const confirmBtn = $('#dialog-confirm');
   confirmBtn.textContent = confirmLabel;
   confirmBtn.className = danger ? 'danger' : 'primary';
+  // The button is shared: a dialog that disabled it until something was
+  // picked, then was cancelled, must not leave the next one disabled.
+  confirmBtn.disabled = false;
 
   const collect = build(body, { setEnabled: (ok) => { confirmBtn.disabled = !ok; } });
 
