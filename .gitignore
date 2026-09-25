@@ -37,3 +37,7 @@ __pycache__/
 
 # TMDB posters, cached beside the database (tm.db → tm-posters/).
 *-posters/
+
+# Archives written by `tm backup`: the database, and possibly the key.
+tm-backup-*.tar.gz
+tm-backup-*.tar.gz.part
