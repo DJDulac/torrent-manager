@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import re
 from pathlib import Path
 
@@ -24,7 +25,7 @@ import httpx
 from tm import logging as tm_logging
 from tm.library.parse import title_key
 from tm.store import NotFoundError, Store, TmdbCandidate, TmdbConfig, TmdbTarget
-from tm.tmdb import TmdbClient, TmdbError, TmdbNotConfigured
+from tm.tmdb import TmdbClient, TmdbError, TmdbNotConfigured, TmdbNotFound
 
 __all__ = ["TmdbLookup", "confident", "poster_dir"]
 
@@ -126,11 +127,15 @@ class TmdbLookup:
                     if await self._look_up(client, target):
                         matched += 1
                 except TmdbError as err:
-                    # A refused key or a rate limit stops the pass; a
-                    # transient error on one title leaves it for the next.
                     self._log.warning("tmdb lookup failed", work=target.id, error=str(err))
+                    # A refused key or a rate limit stops the pass and says
+                    # nothing about this title, so it is not marked.
                     if "refused" in str(err) or "rate limited" in str(err):
                         break
+                    # Anything else backs this title off. Left pending, it
+                    # would be first in the very next pass, and a title
+                    # that always fails would be looked up forever.
+                    await self.store.tmdb_failed(target.id)
         finally:
             await client.aclose()
         self._log.info("tmdb pass", looked=len(targets), matched=matched)
@@ -138,9 +143,19 @@ class TmdbLookup:
 
     async def _look_up(self, client: TmdbClient, target: TmdbTarget) -> bool:
         if target.tmdb_id:
-            known = await client.details(target.tmdb_type or "movie", target.tmdb_id)
-            await self.store.apply_tmdb(target.id, known)
-            return True
+            try:
+                known = await client.details(target.tmdb_type or "movie", target.tmdb_id)
+            except TmdbNotFound:
+                # The id came from an import, and TMDB has since deleted or
+                # merged it. Not a failure to retry: search by title instead.
+                self._log.info(
+                    "tmdb id gone; searching instead", work=target.id, tmdb_id=target.tmdb_id
+                )
+                await self.store.forget_tmdb_id(target.id)
+                target = dataclasses.replace(target, tmdb_id=0, tmdb_type="")
+            else:
+                await self.store.apply_tmdb(target.id, known)
+                return True
         results = await client.search(target.kind, target.title, target.year)
         if not results and target.year:
             # The year in a name is sometimes a remaster's; try without.

@@ -60,6 +60,8 @@ class FakeTmdb:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.refuse = False
+        # Answer every API request with this status, as TMDB does when down.
+        self.fail_with = 0
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -67,6 +69,8 @@ class FakeTmdb:
             return httpx.Response(200, content=b"\x89PNG poster")
         if self.refuse:
             return httpx.Response(401, json={"status_message": "Invalid API key"})
+        if self.fail_with:
+            return httpx.Response(self.fail_with)
         path = request.url.path.removeprefix("/3")
         if path.startswith("/search/"):
             return httpx.Response(
@@ -311,3 +315,52 @@ async def test_settings_over_http_never_return_the_key(client: httpx.AsyncClient
     body = (await client.get("/api/v1/library/tmdb")).json()
     assert body["api_key_set"] and KEY not in str(body)
     assert set(body["backlog"]) == {"pending", "matched", "ambiguous", "none"}
+
+
+# ── What was looping ─────────────────────────────────────────────────────
+
+
+async def test_an_id_tmdb_no_longer_has_falls_back_to_a_search(
+    store: Store, seeded, lookup, fake
+) -> None:
+    """The catalogue's id was deleted or merged on TMDB: 404. It used to be
+    logged and left pending, and retried every few seconds for ever."""
+    work = await file(store, seeded, "Boss.Level.2021.1080p", "video/movies", "e" * 40)
+    rid = await store.fetch_value("SELECT id FROM releases WHERE work_id = ?", (work,))
+    await store.seed_tmdb({rid: (999999, "movie")})
+    await lookup.once()
+    assert await state(store, work) == ("Boss Level", 2021, 1, "matched", "Full overview.")
+    assert fake.calls("/movie/999999") and fake.calls("/search/movie")
+
+
+async def test_a_gone_id_with_nothing_to_find_settles_and_is_not_retried(
+    store: Store, seeded, lookup, fake
+) -> None:
+    work = await file(store, seeded, "Nothing.2020.1080p", "video/movies", "e" * 40)
+    rid = await store.fetch_value("SELECT id FROM releases WHERE work_id = ?", (work,))
+    await store.seed_tmdb({rid: (999999, "movie")})
+    await lookup.once()
+    assert (await state(store, work))[2:4] == (0, "none")
+    before = len(fake.requests)
+    assert await lookup.once() == 0, "nothing left to look at"
+    assert len(fake.requests) == before
+
+
+async def test_a_failure_that_may_pass_backs_off(store: Store, seeded, lookup, fake) -> None:
+    work = await file(store, seeded, "Boss.Level.2021.1080p", "video/movies", "e" * 40)
+    fake.fail_with = 500
+    assert await lookup.once() == 1
+    assert (await state(store, work))[3] == "", "still to look up, just not now"
+    before = len(fake.requests)
+    assert await lookup.once() == 0, "not tried again straight away"
+    assert len(fake.requests) == before
+
+
+async def test_look_it_up_again_clears_the_back_off(store: Store, seeded, lookup, fake) -> None:
+    work = await file(store, seeded, "Boss.Level.2021.1080p", "video/movies", "e" * 40)
+    fake.fail_with = 500
+    await lookup.once()
+    fake.fail_with = 0
+    await store.reset_tmdb(work)
+    await lookup.once()
+    assert (await state(store, work))[3] == "matched"

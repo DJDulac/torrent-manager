@@ -19,7 +19,7 @@ import httpx
 
 from tm.store import TmdbCandidate
 
-__all__ = ["API", "IMAGES", "TmdbClient", "TmdbError", "TmdbNotConfigured"]
+__all__ = ["API", "IMAGES", "TmdbClient", "TmdbError", "TmdbNotConfigured", "TmdbNotFound"]
 
 API = "https://api.themoviedb.org/3"
 IMAGES = "https://image.tmdb.org/t/p"
@@ -33,6 +33,10 @@ class TmdbError(Exception):
 
 class TmdbNotConfigured(TmdbError):
     """No key, or lookups switched off."""
+
+
+class TmdbNotFound(TmdbError):
+    """TMDB has no such entry — an id that was deleted or merged there."""
 
 
 def _year(date: str | None) -> int:
@@ -107,6 +111,8 @@ class TmdbClient:
             # Rate limited despite the pacing: back off and let the next
             # pass try again rather than hammering.
             raise TmdbError("tmdb: rate limited")
+        if response.status_code == 404:
+            raise TmdbNotFound(f"tmdb: {path}: not found")
         if response.status_code >= 400:
             raise TmdbError(f"tmdb: {path}: HTTP {response.status_code}")
         body = response.json()

@@ -20,6 +20,10 @@ __all__ = ["TMDB_KINDS", "TmdbCandidate", "TmdbConfig", "TmdbQueries", "TmdbTarg
 #: Movies is generic because TMDB leaves adult titles out.
 TMDB_KINDS = ("movie", "series")
 TMDB_TYPES = ("movie", "tv")
+#: After a lookup fails for a reason that may pass — TMDB down, a timeout —
+#: the work waits this long before it is tried again, so one title that
+#: keeps failing cannot keep a pass busy.
+RETRY_AFTER = 6 * 3600
 
 
 @dataclass(slots=True)
@@ -137,8 +141,9 @@ class TmdbQueries(StoreBase):
         rows = await self.fetch_all(
             f"""SELECT id, kind, title, year, tmdb_id, tmdb_type, locked FROM works
                 WHERE tmdb_state = '' AND kind IN ({placeholders(len(TMDB_KINDS))})
+                  AND tmdb_checked_at <= ?
                 ORDER BY tmdb_id = 0, id LIMIT ?""",
-            (*TMDB_KINDS, limit),
+            (*TMDB_KINDS, now() - RETRY_AFTER, limit),
         )
         return [
             TmdbTarget(
@@ -273,10 +278,26 @@ class TmdbQueries(StoreBase):
         )
         return [TmdbCandidate(*row) for row in rows]
 
+    async def forget_tmdb_id(self, work_id: int) -> None:
+        """Drop an id TMDB no longer has, so the work is searched for by its
+        title instead — an import's id can be one TMDB has since deleted or
+        merged into another."""
+        await self.execute("UPDATE works SET tmdb_id = 0, tmdb_type = '' WHERE id = ?", (work_id,))
+
+    async def tmdb_failed(self, work_id: int) -> None:
+        """Note a lookup that failed for a reason that may pass; the work is
+        skipped until RETRY_AFTER has gone by."""
+        await self.execute(
+            "UPDATE works SET tmdb_checked_at = ? WHERE id = ? AND tmdb_state = ''",
+            (now(), work_id),
+        )
+
     async def reset_tmdb(self, work_id: int) -> None:
         """Look this work up again at the next pass."""
         await self.execute(
-            "UPDATE works SET tmdb_state = '', tmdb_id = 0, tmdb_type = '' WHERE id = ?", (work_id,)
+            """UPDATE works SET tmdb_state = '', tmdb_id = 0, tmdb_type = '', tmdb_checked_at = 0
+               WHERE id = ?""",
+            (work_id,),
         )
 
     async def poster_path(self, work_id: int) -> str:
