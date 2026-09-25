@@ -48,6 +48,10 @@ dev = [
     "tree-sitter-javascript>=0.21",
     "types-PyYAML",
 ]
+# The browser checks in tests/test_browser.py. Separate from dev because
+# Chromium is a large download with system dependencies; without it those
+# tests skip. Then: playwright install --with-deps chromium
+browser = ["playwright>=1.47"]
 
 [project.scripts]
 tm = "tm.cli:main"
@@ -100,3 +104,4 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 filterwarnings = ["error", "ignore::DeprecationWarning"]
+markers = ["browser: drives the pages in headless Chromium (skips without Playwright)"]

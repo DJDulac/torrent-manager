@@ -46,6 +46,9 @@ typecheck: $(STAMP) ## Type-check
 jscheck: $(STAMP) ## Parse the frontend module graph (needs no JS toolchain)
 	$(PY) -m tools.jscheck tm/web/js/main.js
 
+browser: $(STAMP) ## Drive the pages in headless Chromium (needs .[browser] and playwright install)
+	$(VENV)/bin/pytest -m browser -rs tests/test_browser.py
+
 check: lint typecheck test jscheck ## Everything CI would run
 
 clean: ## Remove build artifacts

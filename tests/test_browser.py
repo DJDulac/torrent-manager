@@ -1,0 +1,233 @@
+"""The pages in a real browser: headless Chromium against a real `tm serve`.
+
+The rest of the suite checks the API and parses the JavaScript, and neither
+catches what only happens when a browser runs it. Every bug this file was
+written after passed all of those: a page opened by URL loaded no script, the
+first route of every page load threw, the torrent filter bar showed on every
+page, and every page scrolled sideways on a phone.
+
+Opt-in by nature: it needs Playwright and a Chromium that can start. Without
+them every test here skips and says why, so `make check` stays green on a
+machine that has neither. To run it:
+
+    .venv/bin/pip install -e '.[browser]'
+    .venv/bin/playwright install --with-deps chromium
+    make browser
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+playwright_api = pytest.importorskip(
+    "playwright.sync_api", reason="Playwright is not installed: pip install -e '.[browser]'"
+)
+
+pytestmark = pytest.mark.browser
+
+PASSWORD = "browser-check-123"
+TM = [sys.executable, "-m", "tm"]
+
+#: (name, path, the view that must be showing)
+PAGES = [
+    ("overview", "/overview", "overview"),
+    ("torrents", "/torrents", "torrents"),
+    ("trackers", "/trackers", "trackers"),
+    ("content", "/content", "content"),
+    ("search", "/search", "search"),
+    ("settings", "/settings", "settings"),
+    ("library", "/library", "library"),
+    ("library-category", "/library/video", "library"),
+    ("library-subcategory", "/library/video/movies", "library"),
+    ("library-unsorted", "/library/unsorted", "library"),
+    # A deep link opened directly: the page that loaded no script.
+    ("library-work", "/library/work/{work}", "library"),
+]
+VIEWPORTS = {"desktop": 1280, "phone": 420}
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _tm(env: dict[str, str], *args: str, stdin: str = "") -> None:
+    result = subprocess.run(
+        [*TM, *args], env=env, input=stdin, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, f"tm {' '.join(args)} failed:\n{result.stderr}"
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
+    """A seeded database behind `tm serve --no-poll`: demo instances and
+    torrents, films and tv mapped so the library has titles, music and docs
+    left Unsorted."""
+    root = tmp_path_factory.mktemp("browser")
+    port = _free_port()
+    env = {
+        **os.environ,
+        "TM_DATABASE_PATH": str(root / "tm.db"),
+        "TM_LOG_LEVEL": "warn",
+        "TM_SERVER_LISTEN": f"127.0.0.1:{port}",
+        "TM_SECURITY_COOKIE_SECURE": "false",
+    }
+    _tm(env, "migrate")
+    _tm(env, "--yes", "demo", "seed", "--instances", "2", "--torrents", "30")
+    _tm(env, "user", "set-password", stdin=f"{PASSWORD}\n{PASSWORD}\n")
+    _tm(env, "library", "category", "map", "video/movies", "films")
+    _tm(env, "library", "category", "map", "video/series", "tv")
+    _tm(env, "library", "sync")
+
+    log = (root / "serve.log").open("w")
+    process = subprocess.Popen([*TM, "serve", "--no-poll"], env=env, stdout=log, stderr=log)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                if httpx.get(f"{base}/login", timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() > deadline or process.poll() is not None:
+                pytest.fail(f"tm serve did not start:\n{(root / 'serve.log').read_text()}")
+            time.sleep(0.2)
+
+        with httpx.Client(base_url=base) as client:
+            client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+            works = client.get("/api/v1/library/works", params={"category": "video/movies"}).json()
+        assert works["items"], "the mapping filed nothing; the fixture is not what it claims"
+        yield {"base": base, "work": str(works["items"][0]["id"])}
+    finally:
+        process.terminate()
+        process.wait(timeout=15)
+        log.close()
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[object]:
+    with playwright_api.sync_playwright() as p:
+        try:
+            launched = p.chromium.launch()
+        except playwright_api.Error as err:
+            # The first line is Playwright's generic "browser has been
+            # closed"; the cause — usually a missing system library — is
+            # further down.
+            lines = str(err).strip().splitlines()
+            cause = next((line for line in lines if "shared librar" in line), lines[0])
+            pytest.skip(
+                f"Chromium cannot start here ({cause.split('] ')[-1].strip()}). "
+                "Run: .venv/bin/playwright install --with-deps chromium"
+            )
+        yield launched
+        launched.close()
+
+
+def _signed_in(browser: object, server: dict[str, str], width: int) -> tuple[object, list[str]]:
+    """A page signed in, collecting every problem the browser reports."""
+    context = browser.new_context(viewport={"width": width, "height": 900})  # type: ignore[attr-defined]
+    page = context.new_page()
+    problems: list[str] = []
+    page.on("pageerror", lambda err: problems.append(f"page error: {err}"))
+    page.on(
+        "console",
+        lambda msg: msg.type == "error" and problems.append(f"console error: {msg.text}"),
+    )
+    page.on(
+        "response",
+        lambda r: (
+            "/api/" in r.url and r.status >= 400 and problems.append(f"HTTP {r.status} {r.url}")
+        ),
+    )
+    page.goto(f"{server['base']}/login")
+    page.fill("#username", "admin")
+    page.fill("#password", PASSWORD)
+    page.click("button[type=submit]")
+    page.wait_for_url(lambda url: "login" not in url)
+    return page, problems
+
+
+@pytest.mark.parametrize("viewport", list(VIEWPORTS))
+@pytest.mark.parametrize(("name", "path", "view"), PAGES, ids=[p[0] for p in PAGES])
+def test_the_page_renders(
+    browser: object, server: dict[str, str], name: str, path: str, view: str, viewport: str
+) -> None:
+    page, problems = _signed_in(browser, server, VIEWPORTS[viewport])
+    page.goto(server["base"] + path.format(work=server["work"]))
+    page.wait_for_load_state("networkidle")
+
+    # The right page: a failed route falls back to Overview without a word,
+    # and load failures surface as toasts rather than console errors.
+    shown = page.evaluate(
+        "[...document.querySelectorAll('section.view')].filter(v => !v.hidden).map(v => v.id)"
+    )
+    assert shown == [f"view-{view}"], f"showing {shown}"
+    errors = page.locator(".toast.error").all_inner_texts()
+    assert not errors, f"error toasts: {errors}"
+    assert page.locator("#filterbar").is_visible() == (view == "torrents"), (
+        "the torrent filter bar belongs to the torrent table only"
+    )
+    if viewport == "phone":
+        overflow = page.evaluate(
+            "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+        )
+        assert overflow <= 1, f"the page scrolls sideways by {overflow}px"
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_filing_and_renaming_through_the_ui(browser: object, server: dict[str, str]) -> None:
+    """The handlers only run on interaction: select, file, open, rename."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/library/unsorted?qbit=docs")
+    first = page.locator("#library-root tbody tr").first
+    first.locator("input[type=checkbox]").check()
+    page.locator("select[aria-label='Subcategory to file into']").select_option(
+        label="Documentaries (no qBittorrent name)"
+    )
+    page.get_by_role("button", name="File 1 selected").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Filed 1 release")
+
+    page.goto(f"{server['base']}/library/video/documentaries")
+    page.locator("#library-root tbody a").first.click()
+    page.get_by_role("button", name="Rename").click()
+    page.locator("#dialog-body input[type=text]").fill("Renamed in the browser")
+    page.locator("#dialog-confirm").click()
+    playwright_api.expect(page.locator("#library-root h1")).to_contain_text(
+        "Renamed in the browser"
+    )
+    playwright_api.expect(page.locator(".lib-head .badge")).to_have_text("edited")
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_adding_a_category_in_settings(browser: object, server: dict[str, str]) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings")
+    page.locator("#category-add").click()
+    page.locator("#dialog-body input[type=text]").first.fill("Browser Check")
+    page.locator("#dialog-confirm").click()
+    playwright_api.expect(page.locator("#category-table")).to_contain_text("Browser Check")
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_the_log_stayed_clean(
+    server: dict[str, str], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Nothing the pages did made the server log an error."""
+    logs = list(Path(tmp_path_factory.getbasetemp()).glob("browser*/serve.log"))
+    assert logs
+    text = logs[0].read_text()
+    assert "Traceback" not in text and '"error"' not in text, text[-2000:]
