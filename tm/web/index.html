@@ -261,7 +261,18 @@
 
     <!-- Settings -->
     <section class="view padded" id="view-settings" hidden>
-      <div class="card">
+      <!-- One URL per tab, /settings/<tab>: real links, so a tab can be
+           bookmarked and Back returns to the previous one. The router
+           rewrites each href at startup, as for the main nav. -->
+      <nav class="tabs" aria-label="Settings sections">
+        <a data-tab="instances" data-route href="settings/instances">qBittorrent instances</a>
+        <a data-tab="library" data-route href="settings/library">Library categories</a>
+        <a data-tab="tmdb" data-route href="settings/tmdb">TMDB</a>
+        <a data-tab="prowlarr" data-route href="settings/prowlarr">Prowlarr</a>
+        <a data-tab="account" data-route href="settings/account">Account</a>
+        <a data-tab="audit" data-route href="settings/audit">Recent actions</a>
+      </nav>
+      <div class="card" data-tab-panel="instances" hidden>
         <h2>qBittorrent instances</h2>
         <p class="hint">Saving runs a connectivity check first: login, version probe, torrent
           count. A failing instance is reported here rather than in a log line.</p>
@@ -274,7 +285,7 @@
         </table></div>
         <div class="card-actions"><button class="primary small" id="instance-add">Add instance</button></div>
       </div>
-      <div class="card">
+      <div class="card" data-tab-panel="library" hidden>
         <h2>Library categories</h2>
         <p class="hint">How the library is organised. Content is filed in subcategories; a
           top-level category only groups them. Each subcategory's kind decides what one row of
@@ -290,11 +301,14 @@
         <div class="card-actions"><button class="small" id="category-add">Add category</button></div>
         <h3>qBittorrent categories not mapped yet</h3>
         <div id="qbit-unmapped"></div>
-        <h3>TMDB</h3>
+      </div>
+
+      <div class="card" data-tab-panel="tmdb" hidden>
+        <h2>TMDB</h2>
         <div id="tmdb-settings"></div>
       </div>
 
-      <div class="card">
+      <div class="card" data-tab-panel="prowlarr" hidden>
         <h2>Prowlarr</h2>
         <p class="hint">Optional. Provides tracker names, category taxonomy and search.
           Without it, trackers are still grouped by announce host.</p>
@@ -313,7 +327,7 @@
         </form>
       </div>
 
-      <div class="card">
+      <div class="card" data-tab-panel="account" hidden>
         <h2>Account</h2>
         <form id="password-form">
           <div class="field-row">
@@ -328,7 +342,7 @@
         </form>
       </div>
 
-      <div class="card">
+      <div class="card" data-tab-panel="audit" hidden>
         <h2>Recent actions</h2>
         <p class="hint">Every write is recorded: what, where, and what the instance said back.</p>
         <div class="table-scroll"><table class="grid" id="audit-table">

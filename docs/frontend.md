@@ -186,8 +186,10 @@ browser handles the attachment itself.
 ## Routing
 
 Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>`,
-`/library/video/movies`, `/library/work/<id>` — and Back and Forward work the way a reader
-expects.
+`/library/video/movies`, `/library/work/<id>`, `/settings/prowlarr` — and Back and Forward
+work the way a reader expects. A Settings tab is a page in this sense: each concern
+(instances, library categories, TMDB, Prowlarr, account, recent actions) has its own URL
+and loads only its own data, and `/settings` alone shows the first.
 
 **The path is the page; the query is what you are looking at within it.** That split is
 the whole design:

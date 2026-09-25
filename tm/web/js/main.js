@@ -106,8 +106,12 @@ async function applyRoute(route) {
 
   if (route.view === 'overview') overview.load();
   if (route.view === 'settings') {
-    refreshProwlarr();
-    libraryAdmin.refresh();
+    // Each tab loads what it shows, when it is shown. Instances come with
+    // the shared reference data, already loaded.
+    const tab = settings.showTab(route.param);
+    if (tab === 'prowlarr') refreshProwlarr();
+    if (tab === 'library' || tab === 'tmdb') libraryAdmin.refresh();
+    if (tab === 'audit') refreshAudit();
   }
   if (route.view === 'content') content.load({ open: route.param });
   if (route.view === 'library') library.load(route.param, route.query);

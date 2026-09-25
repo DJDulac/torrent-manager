@@ -15,9 +15,10 @@
 const ROUTES = ['overview', 'torrents', 'library', 'trackers', 'content', 'search', 'settings'];
 const DEFAULT_ROUTE = 'overview';
 
-// Pages that address something within them: /content/<group key>, and
-// /library/<category>/<subcategory>, /library/work/<id>, /library/unsorted.
-const WITH_PARAM = new Set(['content', 'library']);
+// Pages that address something within them: /content/<group key>,
+// /library/<category>/<subcategory>, /library/work/<id>, /library/unsorted,
+// and /settings/<tab>.
+const WITH_PARAM = new Set(['content', 'library', 'settings']);
 
 // import.meta.url is this file at <base>/js/router.js, so its grandparent
 // is the application root.

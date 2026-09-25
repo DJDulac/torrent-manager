@@ -202,3 +202,20 @@ def test_main_declares_its_state_before_init_runs() -> None:
     assert call, "the init() call was not found in main.js"
     late = re.findall(r"^let (\w+)", source[call.end() :], re.M)
     assert not late, f"declared after init() runs: {late}"
+
+
+# ── Settings tabs ────────────────────────────────────────────────────────
+
+
+def test_every_settings_tab_has_one_panel_and_every_panel_a_tab() -> None:
+    """A tab with no panel shows an empty page; a panel with no tab can
+    never be reached — and looks fine in the HTML, which is why it is
+    checked here."""
+    html = read("index.html")
+    tabs = re.findall(r'data-tab="([\w-]+)"', html)
+    panels = re.findall(r'data-tab-panel="([\w-]+)"', html)
+    assert tabs, "no settings tabs found"
+    assert sorted(tabs) == sorted(panels), f"tabs {tabs} vs panels {panels}"
+    assert len(set(tabs)) == len(tabs), "a tab is listed twice"
+    default = re.search(r"DEFAULT_TAB = '([\w-]+)'", read("js", "settings.js"))
+    assert default and default.group(1) in tabs

@@ -45,6 +45,8 @@ PAGES = [
     ("content", "/content", "content"),
     ("search", "/search", "search"),
     ("settings", "/settings", "settings"),
+    ("settings-library", "/settings/library", "settings"),
+    ("settings-tmdb", "/settings/tmdb", "settings"),
     ("library", "/library", "library"),
     ("library-category", "/library/video", "library"),
     ("library-subcategory", "/library/video/movies", "library"),
@@ -214,7 +216,7 @@ def test_filing_and_renaming_through_the_ui(browser: object, server: dict[str, s
 
 def test_adding_a_category_in_settings(browser: object, server: dict[str, str]) -> None:
     page, problems = _signed_in(browser, server, 1280)
-    page.goto(f"{server['base']}/settings")
+    page.goto(f"{server['base']}/settings/library")
     page.locator("#category-add").click()
     page.locator("#dialog-body input[type=text]").first.fill("Browser Check")
     page.locator("#dialog-confirm").click()
@@ -231,3 +233,41 @@ def test_the_log_stayed_clean(
     assert logs
     text = logs[0].read_text()
     assert "Traceback" not in text and '"error"' not in text, text[-2000:]
+
+
+SETTINGS_TABS = ["instances", "library", "tmdb", "prowlarr", "account", "audit"]
+
+
+@pytest.mark.parametrize("tab", [*SETTINGS_TABS, "nonsense", ""])
+def test_a_settings_tab_shows_its_panel_alone(
+    browser: object, server: dict[str, str], tab: str
+) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/{tab}".rstrip("/"))
+    page.wait_for_load_state("networkidle")
+    expected = tab if tab in SETTINGS_TABS else "instances"
+    visible = page.evaluate(
+        "[...document.querySelectorAll('[data-tab-panel]')].filter(p => !p.hidden)"
+        ".map(p => p.dataset.tabPanel)"
+    )
+    assert visible == [expected], f"showing {visible}"
+    current = page.locator("#view-settings .tabs a[aria-current=page]")
+    playwright_api.expect(current).to_have_count(1)
+    assert current.get_attribute("data-tab") == expected
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_clicking_a_tab_is_navigation(browser: object, server: dict[str, str]) -> None:
+    """A tab is a link with its own URL: Back returns to the previous tab."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/instances")
+    page.locator(".tabs a[data-tab=prowlarr]").click()
+    page.wait_for_url("**/settings/prowlarr")
+    playwright_api.expect(page.locator("[data-tab-panel=prowlarr]")).to_be_visible()
+    page.go_back()
+    page.wait_for_url("**/settings/instances")
+    playwright_api.expect(page.locator("[data-tab-panel=instances]")).to_be_visible()
+    playwright_api.expect(page.locator("[data-tab-panel=prowlarr]")).to_be_hidden()
+    assert not problems, "\n".join(problems)
+    page.context.close()

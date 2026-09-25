@@ -2,7 +2,8 @@
 // writes to the database, not to a config file, so a change takes effect
 // without a restart.
 
-import { $, el, fill, on } from './dom.js';
+import { $, $$, el, fill, on } from './dom.js';
+import * as router from './router.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
@@ -10,9 +11,41 @@ import { editTemplate } from './upload.js';
 
 let onChanged = () => {};
 
+// ── Tabs ──────────────────────────────────────────────────────────────────
+
+/** The tab shown at /settings with no tab named. */
+export const DEFAULT_TAB = 'instances';
+
+/** Show one tab and hide the rest; returns the tab actually shown, since an
+ *  unknown one falls back to the default rather than showing nothing. */
+export function showTab(requested) {
+  const tabs = $$('#view-settings [data-tab]').map((a) => a.dataset.tab);
+  const tab = tabs.includes(requested) ? requested : DEFAULT_TAB;
+  for (const panel of $$('#view-settings [data-tab-panel]')) {
+    panel.hidden = panel.dataset.tabPanel !== tab;
+  }
+  let label = '';
+  for (const link of $$('#view-settings [data-tab]')) {
+    if (link.dataset.tab === tab) {
+      link.setAttribute('aria-current', 'page');
+      label = link.textContent;
+      // On a phone the row scrolls within itself; keep the current tab on it.
+      link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  }
+  document.title = `${label} · Settings · Torrent Manager`;
+  return tab;
+}
+
 /** Called after any change that other views depend on. */
 export function bind(handler) {
   onChanged = handler || (() => {});
+  // Only the router knows the application's base, as for the main nav.
+  for (const link of $$('#view-settings [data-tab]')) {
+    link.href = router.href('settings', { param: link.dataset.tab });
+  }
   on($('#instance-add'), 'click', () => editInstance(null));
   on($('#tracker-add'), 'click', addTracker);
   on($('#prowlarr-form'), 'submit', saveProwlarr);
