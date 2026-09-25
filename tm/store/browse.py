@@ -38,6 +38,7 @@ from tm.models import (
     TrackerState,
     WorkDetail,
     WorkRow,
+    WorkText,
 )
 from tm.store.base import InvalidError, NotFoundError, StoreBase, placeholders
 
@@ -486,6 +487,28 @@ class BrowseQueries(StoreBase):
                 entry.trackers = count(entry.releases)
             group.trackers = count([i for e in group.entries for i in e.releases])
         return out
+
+    async def work_texts(self, work_id: int) -> list[WorkText]:
+        """Every text of a work's releases, in one go: the work page shows
+        the descriptions and gathers the images out of all of them.
+
+        Screenshots pasted while preparing an upload are kept against the
+        content (its ``layout_key``), not a release; they belong to each
+        release with that layout."""
+        if await self.fetch_value("SELECT 1 FROM works WHERE id = ?", (work_id,)) is None:
+            raise NotFoundError(f"no work {work_id}")
+        rows = await self.fetch_all(
+            """SELECT t.release_id, t.kind, t.body FROM release_texts t
+               JOIN releases r ON r.id = t.release_id
+               WHERE r.work_id = ? AND t.body != ''
+               UNION ALL
+               SELECT r.id, 'screenshots', d.screenshots FROM content_drafts d
+               JOIN releases r ON r.layout_key = d.layout_key
+               WHERE r.work_id = ? AND r.layout_key != '' AND d.screenshots != ''
+               ORDER BY 1, 2""",
+            (work_id, work_id),
+        )
+        return [WorkText(release=row[0], kind=row[1], body=row[2]) for row in rows]
 
     async def release_text(self, release_id: int, kind: str) -> str:
         body = await self.fetch_value(

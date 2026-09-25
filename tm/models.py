@@ -530,6 +530,16 @@ class ReleasePresence(APIModel):
     seen_at: int = 0
 
 
+class WorkText(APIModel):
+    """One text attached to a work's release: an imported description
+    (``sharewood``, ``lacale``) or NFO (``nfo``), or the screenshots pasted
+    while preparing an upload of it (``screenshots``)."""
+
+    release: int = 0
+    kind: str = ""
+    body: str = ""
+
+
 class LibraryRelease(APIModel):
     """One specific upload, and where it has been filed."""
 

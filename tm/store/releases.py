@@ -539,6 +539,52 @@ class ReleaseQueries(StoreBase):
                     )
         return ids, counts
 
+    async def attach_texts(
+        self,
+        hashes: list[tuple[str, str]],
+        layout_key: str,
+        texts: dict[str, str],
+    ) -> int | None:
+        """Attach texts to the release these infohashes or this layout name,
+        for a description folder whose catalogue row is gone.
+
+        An infohash is exact. A layout is only trusted when one release has
+        it: two releases with the same files and no shared hash are a choice
+        this should not make. Returns the release, or None when nothing (or
+        more than one thing) matched."""
+        async with self.transaction() as conn:
+            release_id: int | None = None
+            for infohash, _ in hashes:
+                async with conn.execute(
+                    "SELECT release_id FROM release_hashes WHERE infohash = ?", (infohash,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                if row is not None:
+                    release_id = int(row[0])
+                    break
+            if release_id is None and layout_key:
+                async with conn.execute(
+                    "SELECT id FROM releases WHERE layout_key = ? LIMIT 2", (layout_key,)
+                ) as cursor:
+                    rows = list(await cursor.fetchall())
+                if len(rows) == 1:
+                    release_id = int(rows[0][0])
+            if release_id is None:
+                return None
+            for infohash, where in hashes:
+                await conn.execute(
+                    """INSERT OR IGNORE INTO release_hashes (infohash, release_id, source)
+                       VALUES (?, ?, ?)""",
+                    (infohash, release_id, where),
+                )
+            for kind, body in texts.items():
+                await conn.execute(
+                    """INSERT INTO release_texts (release_id, kind, body) VALUES (?, ?, ?)
+                       ON CONFLICT(release_id, kind) DO UPDATE SET body = excluded.body""",
+                    (release_id, kind, body),
+                )
+        return release_id
+
     async def _fold(self, conn: aiosqlite.Connection, release_ids: list[int]) -> int:
         """Fold several releases into the one filed with most authority."""
         async with conn.execute(

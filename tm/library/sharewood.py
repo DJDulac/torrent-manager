@@ -146,6 +146,10 @@ class ImportReport:
     merged: int = 0
     texts: int = 0
     torrents: int = 0
+    # Description folders whose catalogue row is gone, attached to a release
+    # by their .torrent files instead — and those that matched nothing.
+    orphans_attached: int = 0
+    orphans_unmatched: list[str] = field(default_factory=list)
     filed: int = 0
     works_created: int = 0
     # Works given the TMDB id the catalogue knew, so the lookup is one
@@ -176,6 +180,39 @@ def _torrent_facts(path: Path) -> tuple[str, int, str] | None:
     # The scan's own count, which leaves out padding files, so a catalogue
     # release and the held one it matches report the same number.
     return keys.layout, keys.file_count, meta.infohash
+
+
+def _folder_texts(folder: Path) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for kind, candidates in TEXT_FILES.items():
+        for candidate in candidates:
+            if (folder / candidate).is_file():
+                texts[kind] = _read_text(folder / candidate)
+                break
+    return texts
+
+
+async def _attach_orphan(store: Store, folder: Path, report: ImportReport) -> None:
+    """A folder whose catalogue row is gone (the row left Calewood's list,
+    say) still has its descriptions and its .torrent files: attach them to
+    the release those name."""
+    texts = _folder_texts(folder)
+    if not texts:
+        return
+    hashes: list[tuple[str, str]] = []
+    layout_key = ""
+    for name, where in (("lacale.torrent", "lacale"), ("sharewood.torrent", "sharewood")):
+        facts = _torrent_facts(folder / name) if (folder / name).is_file() else None
+        if facts is None:
+            continue
+        layout_key = layout_key or facts[0]
+        if _INFOHASH.match(facts[2]):
+            hashes.append((facts[2], where))
+    if await store.attach_texts(hashes, layout_key, texts) is None:
+        report.orphans_unmatched.append(folder.name)
+    else:
+        report.orphans_attached += 1
+        report.texts += len(texts)
 
 
 def _rows(db: sqlite3.Connection) -> Iterator[tuple[int, str, str, str, float, dict[str, Any]]]:
@@ -336,12 +373,8 @@ async def _run(
 
         folder = pres / str(legacy_id)
         if folder.is_dir():
-            for kind, candidates in TEXT_FILES.items():
-                for candidate in candidates:
-                    if (folder / candidate).is_file():
-                        item.texts[kind] = _read_text(folder / candidate)
-                        report.texts += 1
-                        break
+            item.texts = _folder_texts(folder)
+            report.texts += len(item.texts)
             if (folder / "lacale_title.txt").is_file():
                 # Edited by hand after the row was synced: the better hint.
                 item.title_hint = _read_text(folder / "lacale_title.txt").strip() or item.title_hint
@@ -367,6 +400,19 @@ async def _run(
             await flush()
     if batch:
         await flush()
+
+    # ── Description folders with no catalogue row ────────────────────────
+    known = {row[0] for row in db.execute("SELECT CAST(id AS INTEGER) FROM web_torrents")}
+    if pres.is_dir():
+        for folder in sorted(pres.iterdir()):
+            if not folder.is_dir() or not folder.name.isdigit() or int(folder.name) in known:
+                continue
+            await _attach_orphan(store, folder, report)
+        if report.orphans_attached or report.orphans_unmatched:
+            progress(
+                f"{report.orphans_attached} description folders with no catalogue row "
+                f"attached by their .torrent, {len(report.orphans_unmatched)} matched nothing"
+            )
 
     # ── Filing, parsing on every core ────────────────────────────────────
     total = sum(len(v) for v in placement.values())

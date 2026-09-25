@@ -411,6 +411,7 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 | `GET library/qbit-categories` | qBittorrent names in use, with what each maps to. |
 | `GET library/works?category=&q=&sort=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |
 | `GET library/works/{id}` | One title: every tracker's state and why, the season/volume tree, releases. |
+| `GET library/works/{id}/texts` | Every text of its releases: `{release, kind, body}` with kind `lacale`, `sharewood`, `nfo`, or `screenshots` (pasted when preparing an upload). |
 | `PUT library/works/{id}` | `{title, year, subcategory}`. Answers `{id}`, which differs when a move merged it. |
 | `POST library/works/merge` | `{into, works: […]}`. |
 | `PUT library/works/{id}/ignores` | `{trackers: {slug: true \| false \| null}}`. |

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from tm.models import Torrent, Tracker
-from tm.store import InvalidError, Store, WorkFilter
+from tm.store import InvalidError, NotFoundError, Store, WorkFilter
 
 
 async def sub(store: Store, path: str) -> int:
@@ -264,6 +264,38 @@ async def test_a_series_is_a_tree_of_seasons_and_episodes(store: Store, seeded) 
         ("Season 2", [("Season pack", 1)]),
         ("Seasons 1–3", [("Season pack", 1)]),
     ]
+
+
+# ── Texts ────────────────────────────────────────────────────────────────
+
+
+async def test_a_works_texts_come_in_one_go(store: Store, library) -> None:
+    """Imported descriptions and NFOs of every release, and screenshots
+    pasted against the content a release carries — nothing of another work."""
+    work = await work_of(store, "aaaa1111")
+    mine = await release_of(store, "aaaa1111")
+    other = await release_of(store, "cccc3333")
+    await store.execute("UPDATE releases SET layout_key = 'L1' WHERE id = ?", (mine,))
+    await store.execute(
+        """INSERT INTO release_texts (release_id, kind, body) VALUES
+           (?, 'sharewood', '[b]Big[/b]'), (?, 'nfo', 'NFO'), (?, 'lacale', ''),
+           (?, 'sharewood', 'not this one')""",
+        (mine, mine, mine, other),
+    )
+    await store.execute(
+        """INSERT INTO content_drafts (layout_key, screenshots, updated_at)
+           VALUES ('L1', '[img]https://img.example/1.png[/img]', 1),
+                  ('L2', '[img]https://img.example/other.png[/img]', 1)"""
+    )
+    texts = [(t.release, t.kind, t.body) for t in await store.work_texts(work)]
+    assert texts == [
+        (mine, "nfo", "NFO"),
+        (mine, "screenshots", "[img]https://img.example/1.png[/img]"),
+        (mine, "sharewood", "[b]Big[/b]"),
+    ], "empty texts are left out"
+
+    with pytest.raises(NotFoundError):
+        await store.work_texts(999_999)
 
 
 # ── Over HTTP ────────────────────────────────────────────────────────────

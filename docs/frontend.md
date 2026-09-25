@@ -203,7 +203,10 @@ work the way a reader expects. A Settings tab is a page in this sense: each conc
 (instances, trackers, library categories, TMDB, Prowlarr, account, recent actions) has
 its own URL and loads only its own data, and `/settings` alone shows the first. One
 tracker's page is `/settings/trackers/<slug>`, within the Trackers tab; the `/trackers`
-page only reports, and each name on it links there.
+page only reports, and each name on it links there. A library title has tabs the same
+way, `/library/work/<id>/<tab>`; switching among them re-renders nothing and fetches
+nothing, and BBCode descriptions go through `bbcode.js`, which builds nodes rather than
+HTML.
 
 **The path is the page; the query is what you are looking at within it.** That split is
 the whole design:

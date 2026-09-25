@@ -347,6 +347,13 @@ async def get_work(work_id: int, deps: DepsDep) -> dict[str, Any]:
     return (await deps.store.work_detail(work_id)).model_dump()
 
 
+@read.get("/library/works/{work_id}/texts")
+async def work_texts(work_id: int, deps: DepsDep) -> dict[str, Any]:
+    """Every description, NFO and pasted screenshot list of a work's
+    releases, for its Description and Screenshots tabs."""
+    return items([t.model_dump() for t in await deps.store.work_texts(work_id)])
+
+
 @read.get("/library/releases/{release_id}/texts/{kind}")
 async def release_text(release_id: int, kind: str, deps: DepsDep) -> dict[str, str]:
     """A description or NFO carried over from an import."""

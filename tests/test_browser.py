@@ -56,6 +56,10 @@ PAGES = [
     ("library-unsorted", "/library/unsorted", "library"),
     # A deep link opened directly: the page that loaded no script.
     ("library-work", "/library/work/{work}", "library"),
+    ("library-work-screenshots", "/library/work/{work}/screenshots", "library"),
+    ("library-work-releases", "/library/work/{work}/releases", "library"),
+    ("library-work-trackers", "/library/work/{work}/trackers", "library"),
+    ("library-work-actions", "/library/work/{work}/actions", "library"),
 ]
 VIEWPORTS = {"desktop": 1280, "phone": 420}
 
@@ -93,6 +97,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
     _tm(env, "library", "category", "map", "video/movies", "films")
     _tm(env, "library", "category", "map", "video/series", "tv")
     _tm(env, "library", "sync")
+    _describe_a_movie(root / "tm.db")
 
     log = (root / "serve.log").open("w")
     process = subprocess.Popen([*TM, "serve", "--no-poll"], env=env, stdout=log, stderr=log)
@@ -124,6 +129,61 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
         process.terminate()
         process.wait(timeout=15)
         log.close()
+
+
+#: What the described movie's texts hold. The Calewood one is shown first;
+#: it tries a script, a javascript: link and an image URL that is not one.
+CALEWOOD = (
+    "[center][b]Calewood description[/b][/center]\n"
+    "[url=javascript:alert(1)]not a link[/url] <script>alert(2)</script> [BDX][FR]\n"
+    "[img]javascript:alert(3)[/img]\n"
+    "[url=https://img.example/full.png][img]https://img.example/thumb.png[/img][/url]\n"
+    "[img]https://img.example/banner.png[/img]\n"
+    "[table][tr][td][color=#b75ecf]Coloured[/color][/td][td][size=5]Large[/size][/td][/tr][/table]"
+)
+
+
+def _describe_a_movie(db: Path) -> None:
+    """Texts on one movie's release, as the Sharewood import leaves them."""
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    try:
+        (release,) = conn.execute(
+            """SELECT r.id FROM releases r
+               JOIN works w ON w.id = r.work_id
+               JOIN categories c ON c.id = w.subcategory_id
+               WHERE c.slug = 'movies' ORDER BY w.title COLLATE NOCASE, w.id LIMIT 1"""
+        ).fetchone()
+        conn.executemany(
+            "INSERT INTO release_texts (release_id, kind, body) VALUES (?, ?, ?)",
+            [
+                (release, "lacale", CALEWOOD),
+                (release, "sharewood", "[i]The Sharewood description[/i]"),
+                (release, "nfo", "╔══ THE NFO ══╗"),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _png(width: int, height: int) -> bytes:
+    """A plain grey PNG of the given size."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    raw = b"".join(b"\x00" + b"\x80" * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
 
 
 @pytest.fixture(scope="module")
@@ -161,6 +221,7 @@ def _signed_in(browser: object, server: dict[str, str], width: int) -> tuple[obj
             "/api/" in r.url and r.status >= 400 and problems.append(f"HTTP {r.status} {r.url}")
         ),
     )
+    _serve_images(page)
     page.goto(f"{server['base']}/login")
     page.fill("#username", "admin")
     page.fill("#password", PASSWORD)
@@ -212,6 +273,8 @@ def test_filing_and_renaming_through_the_ui(browser: object, server: dict[str, s
 
     page.goto(f"{server['base']}/library/video/documentaries")
     page.locator("#library-root tbody a").first.click()
+    page.locator(".lib-work .tabs a[data-tab=actions]").click()
+    page.wait_for_url("**/actions")
     page.get_by_role("button", name="Rename").click()
     page.locator("#dialog-body input[type=text]").fill("Renamed in the browser")
     page.locator("#dialog-confirm").click()
@@ -219,6 +282,8 @@ def test_filing_and_renaming_through_the_ui(browser: object, server: dict[str, s
         "Renamed in the browser"
     )
     playwright_api.expect(page.locator(".lib-head .badge")).to_have_text("edited")
+    # Reloaded from the server, still on the tab it was done from.
+    playwright_api.expect(page.locator("[data-work-tab=actions]")).to_be_visible()
     assert not problems, "\n".join(problems)
     page.context.close()
 
@@ -229,12 +294,12 @@ def test_a_cancelled_dialog_leaves_the_next_one_usable(
     """The dialogs share one confirm button. Merge disables it until a title
     is picked; cancelling that used to leave Move disabled."""
     page, problems = _signed_in(browser, server, 1280)
-    page.goto(f"{server['base']}/library/work/{server['work']}")
+    page.goto(f"{server['base']}/library/work/{server['work']}/actions")
     page.get_by_role("button", name="Merge another title into this").click()
     playwright_api.expect(page.locator("#dialog-confirm")).to_be_disabled()
     page.locator("#dialog-cancel").click()
 
-    page.locator(".lib-actions").get_by_role("button", name="Move").click()
+    page.locator(".lib-actions-card").get_by_role("button", name="Move").click()
     playwright_api.expect(page.locator("#dialog")).to_be_visible()
     playwright_api.expect(page.locator("#dialog-confirm")).to_be_enabled()
     page.locator("#dialog-cancel").click()
@@ -301,6 +366,92 @@ def test_clicking_a_tab_is_navigation(browser: object, server: dict[str, str]) -
     page.context.close()
 
 
+# ── A title's page ───────────────────────────────────────────────────────
+
+
+def _serve_images(page: object) -> None:
+    """The descriptions' image host, answered here: a picture and a banner."""
+    sizes = {"thumb.png": (320, 200), "full.png": (640, 400), "banner.png": (600, 40)}
+
+    def fulfil(route: object) -> None:
+        name = route.request.url.rsplit("/", 1)[-1]  # type: ignore[attr-defined]
+        route.fulfill(  # type: ignore[attr-defined]
+            status=200, content_type="image/png", body=_png(*sizes.get(name, (1, 1)))
+        )
+
+    page.route("https://img.example/**", fulfil)  # type: ignore[attr-defined]
+
+
+def test_a_title_opens_on_its_calewood_description(browser: object, server: dict[str, str]) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/library/work/{server['work']}")
+    playwright_api.expect(page.locator(".lib-work .tabs a[aria-current=page]")).to_have_attribute(
+        "data-tab", "description"
+    )
+    text = page.locator("[data-work-tab=description] .bbcode")
+    playwright_api.expect(text.locator("strong")).to_have_text("Calewood description")
+    playwright_api.expect(text.locator(".bb-table td").first).to_have_text("Coloured")
+
+    # Nothing it holds runs, and nothing but http(s) becomes a link or image.
+    assert page.evaluate("document.querySelectorAll('.bbcode script').length") == 0
+    playwright_api.expect(text).to_contain_text("<script>alert(2)</script> [BDX][FR]")
+    hrefs = text.locator("a").evaluate_all("as => as.map(a => a.href)")
+    srcs = text.locator("img").evaluate_all("is => is.map(i => i.src)")
+    assert all(h.startswith("https://") for h in hrefs), hrefs
+    assert all(s.startswith("https://") for s in srcs), srcs
+
+    page.locator("select[aria-label='Description shown']").select_option(
+        label="Sharewood description"
+    )
+    playwright_api.expect(text.locator("em")).to_have_text("The Sharewood description")
+
+    page.get_by_role("button", name="View NFO").click()
+    playwright_api.expect(page.locator("#dialog-body pre")).to_have_text("╔══ THE NFO ══╗")
+    page.locator("#dialog-confirm").click()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_screenshots_leave_out_banners(browser: object, server: dict[str, str]) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/library/work/{server['work']}/screenshots")
+    panel = page.locator("[data-work-tab=screenshots]")
+    playwright_api.expect(panel).to_contain_text("1 image")
+    shots = panel.locator(".lib-shot a")
+    playwright_api.expect(shots).to_have_count(1)
+    assert shots.get_attribute("href") == "https://img.example/full.png", (
+        "a thumbnail links to the full size it was wrapped in"
+    )
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_switching_tabs_is_navigation_without_a_refetch(
+    browser: object, server: dict[str, str]
+) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/library/work/{server['work']}")
+    page.wait_for_load_state("networkidle")
+    fetched: list[str] = []
+    page.on("request", lambda r: "/api/v1/library/" in r.url and fetched.append(r.url))
+
+    page.locator(".lib-work .tabs a[data-tab=releases]").click()
+    page.wait_for_url(f"**/library/work/{server['work']}/releases")
+    playwright_api.expect(page.locator("[data-work-tab=releases]")).to_be_visible()
+    playwright_api.expect(page.locator("[data-work-tab=description]")).to_be_hidden()
+    page.locator(".lib-work .tabs a[data-tab=trackers]").click()
+    playwright_api.expect(page.locator("[data-work-tab=trackers] table")).to_be_visible()
+
+    page.go_back()
+    page.wait_for_url(f"**/library/work/{server['work']}/releases")
+    page.go_back()
+    page.wait_for_url(f"**/library/work/{server['work']}")
+    playwright_api.expect(page.locator("[data-work-tab=description]")).to_be_visible()
+    assert fetched == [], f"a tab switch fetched {fetched}"
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 # ── Trackers ─────────────────────────────────────────────────────────────
 
 
@@ -356,7 +507,7 @@ def test_a_tracker_answers_per_subcategory(browser: object, server: dict[str, st
     assert {v for p, v in answers.items() if p.startswith("audios/")} == {"ignored"}
     playwright_api.expect(card).to_contain_text("ignored")
 
-    page.goto(f"{server['base']}/library/work/{server['work']}")
+    page.goto(f"{server['base']}/library/work/{server['work']}/trackers")
     row = page.locator("#library-root tr", has=page.locator(f"a[href$='/trackers/{slug}']"))
     state = row.get_attribute("data-state")
     assert state in {"present", "missing"}, f"an allowed tracker is counted, got {state}"

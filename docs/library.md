@@ -150,12 +150,17 @@ credentials. Each of its ~117,000 rows becomes a release:
 | category / subcategory | one of your subcategories (the table is `SUBCATEGORIES` in `tm/library/sharewood.py`); one with no counterpart is **created**, never dropped |
 | sharewood / calewood / lacale hashes | the release's infohashes — so a torrent you hold joins its catalogue entry |
 | url_sharewood / url_torr9 / url_lacale | presence on those trackers, dated by the sync; the trackers are created if no host matches |
-| `la-cale-pres/<id>/` | the Sharewood and La Cale descriptions and the NFO (UTF-8, or CP437) |
+| `la-cale-pres/<id>/` | the descriptions — `lacale.txt`, the Calewood one written for the re-upload, and `sharewood.txt`, the original — and the NFO (UTF-8, or CP437) |
 | `torrents-lacale/<hash>.torrent` | file count and layout, so a re-upload of the same files joins the release |
 | lacale_tmdb_id (MOVIE, TV) | the work's TMDB id, so looking it up is one request |
 
 `content_hash` is left out: it is never one of a row's infohashes and never matches a
 torrent — Calewood's own fingerprint.
+
+A `la-cale-pres/<id>/` folder can outlive its row, when the row leaves Calewood's list.
+Its texts are then attached through its `.torrent` files: to the release with one of
+their infohashes, or else to the one release with the same files. A folder matching
+nothing, or several releases, is reported and left alone.
 
 It is **idempotent** (a second run fills gaps and changes nothing it knew) and
 **resumable** (stop it and run it again). Name parsing runs on every core; on a copy of
@@ -164,6 +169,23 @@ into 61,595 titles.
 
 Sharewood appears on every imported row. Where it is present it counts as *with*
 whatever its setting; leaving its subcategories unset keeps it out of *without*.
+
+## A title's page
+
+`/library/work/<id>` opens on its **Description**; each tab has its own URL
+(`/library/work/<id>/screenshots`, and so on), and switching tabs fetches nothing.
+
+| Tab | Holds |
+| --- | --- |
+| **Description** | the TMDB synopsis, and the release's description rendered from its BBCode: the Calewood one first, then Sharewood's, with a picker when there are several releases or both. **View NFO** shows the NFO. |
+| **Screenshots** | every picture in the descriptions, and screenshots pasted when preparing an upload; banners and icons (under 120 px either way) are left out. A thumbnail links to the full size it was wrapped in. |
+| **Releases** | the seasons and episodes (or volumes), and the releases with where each is held. |
+| **Trackers** | every tracker's state for this title, and the per-title override. |
+| **Actions** | rename, move, merge, and the TMDB match. |
+
+The BBCode is turned into page elements, never into HTML: a tag it does not know stays
+as text — release names are full of `[BDX]` and `[FR]` — and only an http(s) URL becomes
+a link or an image. Images load from the sites that host them, sent no referrer.
 
 ## TMDB
 

@@ -13,6 +13,7 @@ from tm.library import sharewood
 from tm.models import Instance, Torrent, Tracker
 from tm.store import Store
 from tm.torrentfile.bencode import encode
+from tm.torrentfile.meta import parse_meta
 
 HELD = "a" * 40
 SHOW_TORR9 = "https://torr9.net/torrents/101"
@@ -209,6 +210,68 @@ async def test_texts_the_nfo_and_the_torrent(store: Store, checkout: Path) -> No
     }
     assert LACALE_HASH in hashes
     assert "d" * 40 not in hashes, "content_hash is not an infohash"
+
+
+async def test_a_folder_whose_row_is_gone_is_attached_by_its_torrent(
+    store: Store, checkout: Path
+) -> None:
+    """A description folder outlives its catalogue row when the row leaves
+    Calewood's list. Its .torrent files still name the release: by infohash
+    first, then by a layout only one release has."""
+    druuna = {
+        b"name": b"Druuna",
+        b"piece length": 16384,
+        b"pieces": b"\x00" * 20,
+        b"files": [
+            {b"length": 100, b"path": [b"01.jpg"]},
+            {b"length": 200, b"path": [b"02.jpg"]},
+        ],
+    }
+    pres = checkout / "la-cale-pres"
+
+    # By infohash: a torrent you hold.
+    by_hash = encode(
+        {b"info": {**druuna, b"name": b"Held", b"files": [{b"length": 7, b"path": [b"x"]}]}}
+    )
+    held_hash = parse_meta(by_hash).infohash
+    instance = await store.create_instance(
+        Instance(name="box", base_url="http://box.test", username="u", password="p")
+    )
+    await store.upsert_torrents(instance.id, [Torrent(hash=held_hash, name="Held")])
+    await store.sync_held_releases()
+    (pres / "900").mkdir()
+    (pres / "900" / "lacale.txt").write_text("[b]Calewood description of the held one[/b]")
+    (pres / "900" / "lacale.torrent").write_bytes(by_hash)
+
+    # By layout: Druuna's files again, re-made with another infohash.
+    (pres / "901").mkdir()
+    (pres / "901" / "lacale.txt").write_text("the re-upload's description")
+    (pres / "901" / "sharewood.torrent").write_bytes(
+        encode({b"info": {**druuna, b"source": b"ELSEWHERE"}})
+    )
+
+    # Nothing to go on.
+    (pres / "902").mkdir()
+    (pres / "902" / "lacale.txt").write_text("lost")
+
+    report = await run(store, checkout)
+    assert (report.orphans_attached, report.orphans_unmatched) == (2, ["902"])
+
+    held_release = await store.fetch_value(
+        "SELECT release_id FROM release_hashes WHERE infohash = ?", (held_hash,)
+    )
+    assert await store.release_text(held_release, "lacale") == (
+        "[b]Calewood description of the held one[/b]"
+    )
+    druuna_release = await store.fetch_value("SELECT id FROM releases WHERE legacy_id = 104")
+    assert await store.release_text(druuna_release, "lacale") == "the re-upload's description"
+    assert await store.fetch_value(
+        "SELECT source FROM release_hashes WHERE release_id = ? AND source = 'sharewood'",
+        (druuna_release,),
+    ), "the re-upload's infohash now finds it too"
+
+    again = await run(store, checkout)
+    assert (again.orphans_attached, again.orphans_unmatched) == (2, ["902"]), "re-runnable"
 
 
 async def test_releases_are_filed_by_kind(store: Store, checkout: Path) -> None:

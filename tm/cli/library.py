@@ -515,5 +515,15 @@ def import_sharewood(
         )
         if report.subcategories_created:
             typer.echo("created: " + ", ".join(report.subcategories_created))
+        if report.orphans_attached:
+            typer.echo(
+                f"{report.orphans_attached} description folders with no catalogue row "
+                "attached by their .torrent files"
+            )
+        if report.orphans_unmatched:
+            typer.echo(
+                "description folders matching no release: " + ", ".join(report.orphans_unmatched),
+                err=True,
+            )
 
     run(body)

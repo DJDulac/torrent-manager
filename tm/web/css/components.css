@@ -252,7 +252,6 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .lib-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); margin-bottom: var(--sp-3); }
 .lib-head h1 { margin: 0; font-size: var(--fs-xl); }
 .lib-overview { max-width: 70ch; color: var(--text-muted); }
-.lib-actions { justify-content: flex-start; gap: var(--sp-2); }
 
 /* The home page: one card per category, as many columns as fit. */
 .lib-grid {
@@ -368,3 +367,35 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .segmented [data-value="ignored"] input:checked + span { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
 #tracker-settings-page .card > h3 { margin: var(--sp-4) 0 var(--sp-1); font-size: var(--fs-md); }
 .ts-row .segmented { margin-left: auto; }
+
+/* ── A title's page ──────────────────────────────────────────────────── */
+
+.lib-work .tabs { margin-top: var(--sp-2); }
+.lib-work .lib-hero .hint { margin: 0; }
+.lib-desc-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.lib-desc-head h2 { margin: 0; }
+.lib-desc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.lib-desc-tools select { width: auto; max-width: min(36rem, 100%); }
+.lib-nfo { font-size: 12px; line-height: 1.15; }
+.lib-action { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.lib-action:last-child { border-bottom: none; }
+.lib-action button { flex: none; min-width: 7rem; }
+.lib-action p { margin: 0; }
+
+.lib-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--sp-3); }
+.lib-shot { margin: 0; display: grid; gap: var(--sp-1); }
+.lib-shot img { width: 100%; height: 11rem; object-fit: cover; border-radius: var(--radius); background: var(--bg-sunken); display: block; }
+.lib-shot figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A description, as its BBCode laid it out — within the page's width. */
+.bbcode { margin-top: var(--sp-3); overflow-wrap: anywhere; line-height: 1.5; }
+.bbcode .bb-img { max-width: 100%; height: auto; vertical-align: middle; }
+.bbcode .bb-center { text-align: center; }
+.bbcode .bb-left { text-align: left; }
+.bbcode .bb-right { text-align: right; }
+.bbcode .bb-justify { text-align: justify; }
+.bbcode .bb-quote { margin: var(--sp-2) 0; padding-left: var(--sp-3); border-left: 3px solid var(--border); color: var(--text-muted); }
+.bbcode .bb-code { white-space: pre-wrap; background: var(--bg-sunken); padding: var(--sp-2); border-radius: var(--radius); }
+.bbcode .bb-table { border-collapse: collapse; margin: var(--sp-2) auto; }
+.bbcode .bb-table td, .bbcode .bb-table th { padding: var(--sp-1) var(--sp-2); vertical-align: top; }
+.bbcode hr { border: none; border-top: 1px solid var(--border); margin: var(--sp-3) 0; }

@@ -2,7 +2,8 @@
 //
 //   /library                         the categories, with what each holds
 //   /library/<category>[/<sub>]      the works in them, one row per title
-//   /library/work/<id>               one work: trackers, seasons, releases
+//   /library/work/<id>[/<tab>]       one work, in tabs: description,
+//                                    screenshots, releases, trackers, actions
 //   /library/unsorted                held releases not filed yet
 //
 // Every row carries a PRESENT/IGNORED/MISSING count over the trackers that
@@ -14,6 +15,7 @@ import { api } from './api.js';
 import * as fmt from './format.js';
 import * as router from './router.js';
 import { openDialog, toast, reportError } from './actions.js';
+import * as bbcode from './bbcode.js';
 
 const SORTS = [
   ['title', 'Title'],
@@ -47,13 +49,24 @@ function go(param, query = null, replace = false) {
 /** Render whatever the URL says. */
 export async function load(param, query) {
   const mine = ++generation;
+  // Another tab of the title on screen: no refetch, only a switch.
+  if (param.startsWith('work/') && shownWork && root().contains(shownWork.node)) {
+    const [, id, tab = ''] = param.split('/');
+    if (Number(id) === shownWork.id) {
+      shownWork.select(tab);
+      return;
+    }
+  }
   try {
     const cats = await api.get('library/categories');
     if (mine !== generation) return;
     tree = cats.items || [];
     if (!param) await renderHome(mine);
     else if (param === 'unsorted') await renderUnsorted(mine, query);
-    else if (param.startsWith('work/')) await renderWork(mine, Number(param.slice(5)));
+    else if (param.startsWith('work/')) {
+      const [, id, tab = ''] = param.split('/');
+      await renderWork(mine, Number(id), tab);
+    }
     else await renderList(mine, param, query);
   } catch (err) {
     if (mine === generation) reportError(err, 'Could not load the library');
@@ -221,8 +234,32 @@ function workRow(w, showSub) {
 
 // ── One work ──────────────────────────────────────────────────────────────
 
-async function renderWork(mine, id) {
-  const detail = await api.get(`library/works/${id}`);
+// The tabs of a title's page, each its own URL: /library/work/<id>/<tab>,
+// the first with no suffix.
+const WORK_TABS = [
+  ['description', 'Description'],
+  ['screenshots', 'Screenshots'],
+  ['releases', 'Releases'],
+  ['trackers', 'Trackers'],
+  ['actions', 'Actions'],
+];
+
+// The title on screen: its id, its root node, and how to switch tab.
+let shownWork = null;
+
+// Which description is shown first: Calewood's, the one written for the
+// re-upload, then the original Sharewood one.
+const DESCRIPTION_ORDER = ['lacale', 'sharewood'];
+
+function workTabParam(id, tab) {
+  return !tab || tab === WORK_TABS[0][0] ? `work/${id}` : `work/${id}/${tab}`;
+}
+
+async function renderWork(mine, id, tab) {
+  const [detail, texts] = await Promise.all([
+    api.get(`library/works/${id}`),
+    api.get(`library/works/${id}/texts`).then((r) => r.items || []),
+  ]);
   if (mine !== generation) return;
   const w = detail.work;
   const found = findCategory(w.path);
@@ -240,7 +277,61 @@ async function renderWork(mine, id) {
     })
     : null;
 
-  fill(root(),
+  const facts = [w.subcategory_name, fmt.plural(w.releases, 'release')];
+  if (w.size) facts.push(fmt.bytes(w.size));
+  if (!w.held) facts.push('not on your instances');
+
+  // Each panel is built the first time it is shown: the screenshots come
+  // from other sites, and should not be fetched until asked for.
+  const builders = {
+    description: () => descriptionPanel(detail, texts),
+    screenshots: () => screenshotsPanel(detail, texts),
+    releases: () => [
+      detail.groups.length ? positionsCard(w, detail) : null,
+      releasesCard(w, detail.releases),
+    ],
+    trackers: () => trackerCard(w, detail.trackers),
+    actions: () => actionsPanel(w, detail, described),
+  };
+  const panels = {};
+  const links = {};
+  const labels = {
+    releases: ['Releases ', el('span', { class: 'badge muted' }, String(detail.releases.length))],
+    trackers: ['Trackers ', counts(w.trackers, { label: false })],
+  };
+  const nav = el('nav', { class: 'tabs', 'aria-label': 'Title sections' },
+    WORK_TABS.map(([key, label]) => {
+      links[key] = el('a', {
+        href: router.href('library', { param: workTabParam(w.id, key) }),
+        'data-route': '',
+        'data-tab': key,
+      }, labels[key] || label);
+      return links[key];
+    }));
+  const body = el('div', { class: 'lib-tab-panels' },
+    WORK_TABS.map(([key]) => {
+      panels[key] = el('div', { 'data-work-tab': key, hidden: true });
+      return panels[key];
+    }));
+
+  const select = (requested) => {
+    const key = WORK_TABS.some(([k]) => k === requested) ? requested : WORK_TABS[0][0];
+    for (const [k] of WORK_TABS) {
+      panels[k].hidden = k !== key;
+      if (k === key) links[k].setAttribute('aria-current', 'page');
+      else links[k].removeAttribute('aria-current');
+    }
+    if (!panels[key].dataset.built) {
+      panels[key].dataset.built = 'true';
+      fill(panels[key], builders[key]());
+    }
+    const label = WORK_TABS.find(([k]) => k === key)[1];
+    document.title = key === WORK_TABS[0][0]
+      ? `${w.title} · Library · Torrent Manager`
+      : `${label} · ${w.title} · Library · Torrent Manager`;
+  };
+
+  const node = el('div', { class: 'lib-work' },
     breadcrumb(...crumbs),
     el('div', { class: 'lib-hero' },
       poster,
@@ -249,16 +340,167 @@ async function renderWork(mine, id) {
           el('h1', {}, w.year ? `${w.title} (${w.year})` : w.title),
           counts(w.trackers),
           w.locked ? el('span', { class: 'badge muted', title: 'Edited by hand: never re-derived from release names' }, 'edited') : null),
-        detail.overview ? el('p', { class: 'lib-overview' }, detail.overview) : null)),
+        el('p', { class: 'hint' }, facts.join(' · ')))),
+    nav,
+    body);
+  fill(root(), node);
+  shownWork = { id: w.id, node, select };
+  select(tab);
+}
+
+// ── Description ───────────────────────────────────────────────────────────
+
+function descriptionPanel(detail, texts) {
+  const releases = new Map(detail.releases.map((r) => [r.id, r]));
+  const byRelease = new Map();
+  for (const t of texts) {
+    if (!byRelease.has(t.release)) byRelease.set(t.release, {});
+    byRelease.get(t.release)[t.kind] = t.body;
+  }
+  // Held releases first, then the page's own order.
+  const ordered = [...detail.releases]
+    .sort((a, b) => Number(b.held.length > 0) - Number(a.held.length > 0))
+    .filter((r) => byRelease.has(r.id));
+  const options = ordered.flatMap((r) => DESCRIPTION_ORDER
+    .filter((kind) => byRelease.get(r.id)[kind])
+    .map((kind) => ({ release: r, kind, body: byRelease.get(r.id)[kind] })));
+
+  const synopsis = detail.overview
+    ? el('div', { class: 'card' },
+      el('h2', {}, 'Synopsis'),
+      el('p', { class: 'lib-overview' }, detail.overview),
+      el('p', { class: 'hint' }, 'From TMDB.'))
+    : null;
+
+  if (!options.length) {
+    return [synopsis, el('div', { class: 'card' },
+      el('h2', {}, 'Description'),
+      el('p', { class: 'hint' },
+        'No description for this title: none came with its releases from the Sharewood '
+        + 'catalogue.'),
+      nfoButton(ordered[0], byRelease))];
+  }
+
+  const shown = el('div', { class: 'bbcode' });
+  const tools = el('div', { class: 'lib-desc-tools' });
+  const choose = (option) => {
+    fill(shown, bbcode.render(option.body));
+    fill(tools,
+      options.length > 1
+        ? picker(options, option, choose)
+        : el('span', { class: 'hint' }, TEXT_LABELS[option.kind]),
+      nfoButton(option.release, byRelease));
+  };
+  choose(options[0]);
+  return [synopsis, el('div', { class: 'card' },
+    el('div', { class: 'lib-desc-head' }, el('h2', {}, 'Description'), tools),
+    shown)];
+}
+
+function picker(options, current, choose) {
+  const multipleReleases = new Set(options.map((o) => o.release.id)).size > 1;
+  const select = el('select', { 'aria-label': 'Description shown' },
+    options.map((o, i) => el('option', { value: String(i), selected: o === current },
+      multipleReleases ? `${TEXT_LABELS[o.kind]} — ${o.release.name}` : TEXT_LABELS[o.kind])));
+  select.addEventListener('change', () => choose(options[Number(select.value)]));
+  return select;
+}
+
+function nfoButton(release, byRelease) {
+  const nfo = release && byRelease.get(release.id)?.nfo;
+  if (!nfo) return null;
+  return el('button', {
+    class: 'small',
+    type: 'button',
+    onClick: () => openDialog({
+      title: `NFO — ${release.name}`,
+      confirmLabel: 'Close',
+      build: (body) => {
+        fill(body, el('pre', { class: 'lib-text lib-nfo' }, nfo));
+        return () => ({});
+      },
+    }),
+  }, 'View NFO');
+}
+
+// ── Screenshots ───────────────────────────────────────────────────────────
+
+// Smaller than this on either side is a banner or an icon, not a picture.
+const MIN_IMAGE = 120;
+
+function screenshotsPanel(detail, texts) {
+  const names = new Map(detail.releases.map((r) => [r.id, r.name]));
+  const order = { screenshots: 0, lacale: 1, sharewood: 2 };
+  const seen = new Set();
+  const found = [];
+  for (const t of [...texts].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))) {
+    if (t.kind === 'nfo') continue;
+    for (const image of bbcode.images(t.body)) {
+      if (seen.has(image.src)) continue;
+      seen.add(image.src);
+      found.push({ ...image, release: names.get(t.release) || '' });
+    }
+  }
+
+  const status = el('p', { class: 'hint', 'aria-live': 'polite' });
+  const card = el('div', { class: 'card' },
+    el('h2', {}, 'Screenshots'),
+    el('p', { class: 'hint' },
+      'Pictures from the imported descriptions, and screenshots pasted when preparing an '
+      + 'upload. Small banners and icons are left out. They load from the sites that host them.'),
+    status);
+  if (!found.length) {
+    status.textContent = 'No images in this title\'s descriptions.';
+    return card;
+  }
+
+  let pending = found.length;
+  let kept = 0;
+  const settle = (keep, figure) => {
+    if (!keep) figure.remove();
+    else kept += 1;
+    pending -= 1;
+    status.textContent = pending
+      ? `Loading ${fmt.plural(pending, 'image')}…`
+      : kept ? fmt.plural(kept, 'image') : 'No pictures: only banners and icons, or images no longer online.';
+  };
+  const grid = el('div', { class: 'lib-shots' }, found.map((image) => {
+    const figure = el('figure', { class: 'lib-shot' });
+    const img = el('img', {
+      src: image.src,
+      alt: '',
+      loading: 'lazy',
+      referrerpolicy: 'no-referrer',
+      onLoad: (e) => settle(e.target.naturalWidth >= MIN_IMAGE && e.target.naturalHeight >= MIN_IMAGE, figure),
+      onError: () => settle(false, figure),
+    });
+    fill(figure,
+      el('a', { href: image.href || image.src, target: '_blank', rel: 'noreferrer noopener' }, img),
+      image.release ? el('figcaption', { class: 'hint' }, image.release) : null);
+    return figure;
+  }));
+  status.textContent = `Loading ${fmt.plural(pending, 'image')}…`;
+  card.append(grid);
+  return card;
+}
+
+// ── Actions ───────────────────────────────────────────────────────────────
+
+function actionsPanel(w, detail, described) {
+  const action = (label, onClick, text) => el('div', { class: 'lib-action' },
+    el('button', { class: 'small', onClick }, label),
+    el('p', { class: 'hint' }, text));
+  return [
+    el('div', { class: 'card lib-actions-card' },
+      el('h2', {}, 'This title'),
+      action('Rename', () => renameWork(w),
+        'Change the title or the year. Releases still parsed to the old title keep landing here.'),
+      action('Move', () => moveWork(w),
+        `Move it, with all its releases, to another ${w.kind} subcategory.`),
+      action('Merge another title into this', () => mergeInto(w),
+        'Fold a duplicate into this one: its releases join these, and its names keep finding this title.')),
     described ? tmdbCard(w, detail) : null,
-    el('div', { class: 'card-actions lib-actions' },
-      el('button', { class: 'small', onClick: () => renameWork(w) }, 'Rename'),
-      el('button', { class: 'small', onClick: () => moveWork(w) }, 'Move'),
-      el('button', { class: 'small', onClick: () => mergeInto(w) }, 'Merge another title into this')),
-    trackerCard(w, detail.trackers),
-    detail.groups.length ? positionsCard(w, detail) : null,
-    releasesCard(w, detail.releases));
-  document.title = `${w.title} · Library · Torrent Manager`;
+  ];
 }
 
 // What each state reads as, and why a tracker is in it.
@@ -344,7 +586,7 @@ function releasesCard(w, releases) {
           el('button', { class: 'small', onClick: () => unsort([r.id], w) }, 'Unsort'))))))));
 }
 
-const TEXT_LABELS = { sharewood: 'Sharewood description', lacale: 'La Cale description', nfo: 'NFO' };
+const TEXT_LABELS = { lacale: 'Calewood description', sharewood: 'Sharewood description', nfo: 'NFO' };
 
 function placement(r) {
   const labels = { manual: 'filed by hand', legacy: 'filed by the import', qbit: 'filed by its qBittorrent category' };
@@ -465,7 +707,12 @@ async function resetTmdb(w) {
 
 // ── Editing a work ────────────────────────────────────────────────────────
 
-async function refreshWork(id) { await load(`work/${id}`, new URLSearchParams()); }
+/** Reload a title from the server, staying on the tab shown. */
+async function refreshWork(id) {
+  const [, , tab = ''] = router.route().param.split('/');
+  shownWork = null;
+  await load(workTabParam(id, tab), new URLSearchParams());
+}
 
 async function renameWork(w) {
   const result = await openDialog({
