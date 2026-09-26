@@ -378,7 +378,15 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
     from tm.api import features, library
     from tm.api.routes import public, read, write
 
-    verbs = {"get": "GET", "post": "POST", "put": "PUT", "del": "DELETE", "patch": "PATCH"}
+    # api.upload is a multipart POST: the one that went missing unnoticed.
+    verbs = {
+        "get": "GET",
+        "post": "POST",
+        "put": "PUT",
+        "del": "DELETE",
+        "patch": "PATCH",
+        "upload": "POST",
+    }
 
     registered = {
         (method, re.sub(r"\{[^}]*\}", "{}", route.path).removeprefix("/api/v1"))
@@ -399,7 +407,7 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
         (verbs[m.group(1)], "/" + re.sub(r"\$\{[^}]*\}", "{}", m.group(2)).strip("/"))
         for module in sorted(WEB.glob("*.js"))
         for m in re.finditer(
-            r"api\.(get|post|put|del|patch)\(\s*[`'\"]([^`'\"]+)", module.read_text()
+            r"api\.(get|post|put|del|patch|upload)\(\s*[`'\"]([^`'\"]+)", module.read_text()
         )
     }
     assert called, "no API calls found in the frontend; the extraction regex has rotted"

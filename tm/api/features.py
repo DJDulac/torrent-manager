@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
+from starlette.datastructures import UploadFile
 
 from tm import action as tm_action
 from tm import indexer as tm_indexer
@@ -17,6 +18,7 @@ from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.routes import Body
 from tm.models import INSTANCE_OK, ContentDraft, TorrentRef, UploadTemplate
+from tm.qbit import Limits
 from tm.store import GroupFilter, NotFoundError, ProwlarrConfig
 
 __all__ = ["read", "write"]
@@ -61,6 +63,99 @@ class ActionBody(Body):
     action: str
     targets: list[RefBody]
     params: ParamsBody = Field(default_factory=ParamsBody)
+
+
+#: A .torrent bigger than this is not one anybody means to upload.
+MAX_TORRENT_BYTES = 20 * 1024 * 1024
+
+
+def _flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _number(form: Any, key: str, kind: type) -> Any:
+    raw = str(form.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        return kind(raw)
+    except ValueError as err:
+        raise ValidationError(f"{key}: {raw!r} is not a number") from err
+
+
+@write.post("/torrents")
+async def add_torrents(request: Request, deps: DepsDep) -> dict[str, Any]:
+    """Add .torrent files, magnets, or releases from a recent Prowlarr
+    search to one instance. multipart/form-data, so files and fields travel
+    together. Each source is reported: added, already there, or failed."""
+    dispatcher: tm_action.Dispatcher = _need(deps.actions, "the action dispatcher")
+    # Uploads spool to temporary files: read what is needed, then close.
+    async with request.form() as form:
+        instance = _number(form, "instance", int)
+        add = tm_action.AddRequest(
+            instance=instance or 0,
+            sources=[],
+            category=str(form.get("category") or "").strip(),
+            tags=[t.strip() for t in str(form.get("tags") or "").split(",") if t.strip()],
+            save_path=str(form.get("save_path") or "").strip(),
+            # Absent: the instance's own default. The Add dialog always says.
+            paused=_flag(form.get("paused")) if form.get("paused") is not None else None,
+            skip_checking=_flag(form.get("skip_checking")),
+            sequential_dl=_flag(form.get("seq_download")),
+            first_last_piece=_flag(form.get("first_last_piece")),
+            limits=Limits(
+                upload_bytes=_number(form, "upload_limit", int),
+                download_bytes=_number(form, "download_limit", int),
+                ratio=_number(form, "ratio_limit", float),
+                seeding_time=_number(form, "seeding_time_limit", int),
+            ),
+            actor="ui",
+        )
+        uploads = [u for u in form.getlist("file") if isinstance(u, UploadFile)]
+        files = [
+            (u.filename or "upload.torrent", await u.read(MAX_TORRENT_BYTES + 1)) for u in uploads
+        ]
+        magnets = [m.strip() for m in form.getlist("magnet") if isinstance(m, str) and m.strip()]
+        guids = [g for g in form.getlist("release_guid") if isinstance(g, str) and g]
+    if not instance:
+        raise ValidationError("instance is required")
+
+    sources: list[tm_action.AddSource] = []
+    failed: list[dict[str, str]] = []
+    for name, data in files:
+        if len(data) > MAX_TORRENT_BYTES:
+            failed.append({"source": name, "error": "larger than any .torrent should be"})
+            continue
+        sources.append(tm_action.AddSource(name=name, data=data))
+    for magnet in magnets:
+        sources.append(tm_action.AddSource(name=magnet[:80], magnet=magnet))
+    for guid in guids:
+        indexer = _need(deps.indexer, "Prowlarr")
+        release = indexer.release(guid)
+        if release is None:
+            failed.append({"source": guid, "error": "the search result expired: search again"})
+            continue
+        # Fetched here: the download URL carries a passkey and never
+        # reaches the browser.
+        if release.download_url:
+            try:
+                data = await indexer.download(release)
+            except Exception as err:
+                failed.append({"source": release.title, "error": f"downloading it: {err}"})
+                continue
+            sources.append(tm_action.AddSource(name=release.title, data=data))
+        elif release.magnet_url:
+            sources.append(tm_action.AddSource(name=release.title, magnet=release.magnet_url))
+    if not sources and not failed:
+        raise ValidationError("nothing to add: give a file, a magnet or a release")
+
+    result = tm_action.AddResult()
+    if sources:
+        add.sources = sources
+        add.origin = "prowlarr" if guids else "upload"
+        result = await dispatcher.add(add)
+    result.failed = failed + result.failed
+    return result.as_json()
 
 
 @write.post("/torrents/actions")

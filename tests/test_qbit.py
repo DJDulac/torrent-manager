@@ -175,6 +175,19 @@ async def test_add_paused_uses_the_renamed_field(fake: FakeQbit) -> None:
     assert b"stopped=true" not in body
 
 
+async def test_unchecked_means_started_not_the_instances_default(fake: FakeQbit) -> None:
+    """Left out, the field lets qBittorrent's own "do not start the download
+    automatically" decide: an unchecked "add stopped" box added a torrent
+    stopped on an instance with that preference on. False is sent as false;
+    only None leaves it to the instance."""
+    async with make(fake) as client:
+        await client.add(AddOptions(urls=["magnet:?xt=1"], paused=False))
+        await client.add(AddOptions(urls=["magnet:?xt=2"]))
+    started, default = (fake._form(c) for c in fake.calls_to("torrents/add"))
+    assert started.get("stopped") == "false"
+    assert "stopped" not in default and "paused" not in default
+
+
 # ── Reads ────────────────────────────────────────────────────────────────
 
 

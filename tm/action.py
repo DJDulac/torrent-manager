@@ -8,8 +8,10 @@ bypassed by a handler taking a shortcut.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import posixpath
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,9 +25,14 @@ from tm.qbit import AddOptions, Client, Limits, NamedFile, Pool
 from tm.qbit import Config as QbitConfig
 from tm.sse import EVENT_ACTION, Hub
 from tm.store import NotFoundError, Store
+from tm.torrentfile.bencode import BencodeError
+from tm.torrentfile.meta import parse_meta
 
 __all__ = [
     "ACTIONS",
+    "AddRequest",
+    "AddResult",
+    "AddSource",
     "ConfirmationRequired",
     "Dispatcher",
     "Params",
@@ -175,6 +182,65 @@ class Result:
             "ok": [r.as_json() for r in self.ok],
             "failed": [r.as_json() for r in self.failed],
         }
+
+
+@dataclass(slots=True)
+class AddSource:
+    """One thing to add: a .torrent's bytes, or a magnet link. ``name`` is
+    what it is called in the result — a file name, a release title."""
+
+    name: str = ""
+    data: bytes = b""
+    magnet: str = ""
+
+
+@dataclass(slots=True)
+class AddRequest:
+    instance: int
+    sources: list[AddSource]
+    category: str = ""
+    tags: list[str] = field(default_factory=list)
+    save_path: str = ""
+    # True stopped, False started, None the instance's own default.
+    paused: bool | None = None
+    skip_checking: bool = False
+    sequential_dl: bool = False
+    first_last_piece: bool = False
+    limits: Limits = field(default_factory=Limits)
+    actor: str = "system"
+    #: Where it came from, for the audit log: "upload", "prowlarr",
+    #: "tracker:<slug>#<id>".
+    origin: str = ""
+
+
+@dataclass(slots=True)
+class AddResult:
+    added: list[dict[str, str]] = field(default_factory=list)
+    duplicates: list[dict[str, str]] = field(default_factory=list)
+    failed: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def outcome(self) -> str:
+        if self.failed and (self.added or self.duplicates):
+            return "partial"
+        return "error" if self.failed else "ok"
+
+    def as_json(self) -> dict[str, Any]:
+        return {"added": self.added, "duplicates": self.duplicates, "failed": self.failed}
+
+
+_BTIH = re.compile(r"xt=urn:btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})(?:&|$)")
+
+
+def magnet_infohash(magnet: str) -> str:
+    """The v1 infohash of a magnet link, as lowercase hex; '' if none."""
+    match = _BTIH.search(magnet)
+    if not match:
+        return ""
+    value = match.group(1)
+    if len(value) == 32:
+        return base64.b32decode(value.upper()).hex()
+    return value.lower()
 
 
 @dataclass(slots=True)
@@ -603,6 +669,104 @@ class Dispatcher:
                 )
             if done:
                 result.ok.append(InstanceResult(instance=source_id, name=source_name, count=done))
+        return result
+
+    async def add(self, request: AddRequest) -> AddResult:
+        """Add torrents to one instance, each reported on its own: added,
+        already there (a duplicate, not an error), or failed and why.
+
+        A torrent already on the instance is not sent: qBittorrent would
+        answer "Fails." for the whole request."""
+        started = time.perf_counter()
+        result = AddResult()
+        instance = await self.store.get_instance(request.instance)
+        if request.save_path:
+            await self._check_paths({instance.id: []}, request.save_path)
+        name, client = await self._client_for(instance.id)
+
+        added_refs: list[TorrentRef] = []
+        for source in request.sources:
+            label = source.name or "torrent"
+            if source.magnet:
+                infohash = magnet_infohash(source.magnet)
+                if not infohash:
+                    result.failed.append(
+                        {"source": label, "error": "not a magnet link with an infohash"}
+                    )
+                    continue
+                shown = label
+            else:
+                try:
+                    meta = parse_meta(source.data)
+                except BencodeError as err:
+                    result.failed.append({"source": label, "error": f"not a torrent file: {err}"})
+                    continue
+                infohash, shown = meta.infohash, meta.name or label
+            ref = TorrentRef(instance=instance.id, hash=infohash)
+            try:
+                await self.store.get_torrent(ref)
+            except NotFoundError:
+                pass
+            else:
+                result.duplicates.append({"hash": infohash, "name": shown})
+                continue
+            try:
+                await client.add(
+                    AddOptions(
+                        files=[NamedFile(name=f"{infohash}.torrent", data=source.data)]
+                        if source.data
+                        else [],
+                        urls=[source.magnet] if source.magnet else [],
+                        save_path=request.save_path,
+                        category=request.category,
+                        tags=request.tags,
+                        paused=request.paused,
+                        skip_checking=request.skip_checking,
+                        sequential_dl=request.sequential_dl,
+                        first_last_piece=request.first_last_piece,
+                        limits=request.limits,
+                    )
+                )
+            except Exception as err:
+                result.failed.append({"source": label, "name": shown, "error": str(err)})
+                continue
+            result.added.append({"hash": infohash, "name": shown})
+            added_refs.append(ref)
+
+        duration = time.perf_counter() - started
+        metrics.actions.labels(action="add", outcome=result.outcome).inc()
+        metrics.action_duration.labels(action="add").observe(duration)
+        try:
+            await self.store.write_audit(
+                AuditEntry(
+                    actor=request.actor,
+                    action="add",
+                    instance=instance.id,
+                    targets=added_refs,
+                    params=json.dumps(
+                        {
+                            "origin": request.origin,
+                            "category": request.category,
+                            "save_path": request.save_path,
+                            "paused": request.paused,
+                            "duplicates": len(result.duplicates),
+                        }
+                    ),
+                    outcome=result.outcome,
+                    detail="; ".join(f"{f['source']}: {f['error']}" for f in result.failed),
+                    duration_ms=int(duration * 1000),
+                )
+            )
+        except Exception as err:
+            self._log.error("writing audit entry", error=str(err))
+        self._log.info(
+            "torrents added",
+            instance=name,
+            added=len(result.added),
+            duplicates=len(result.duplicates),
+            failed=len(result.failed),
+            origin=request.origin,
+        )
         return result
 
     async def inspect(self, refs: list[TorrentRef]) -> Preflight:

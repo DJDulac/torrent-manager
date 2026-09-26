@@ -140,7 +140,9 @@ class AddOptions:
     save_path: str = ""
     category: str = ""
     tags: list[str] = field(default_factory=list)
-    paused: bool = False
+    # True adds it stopped, False started; None leaves it to the instance's
+    # own "do not start the download automatically".
+    paused: bool | None = None
     skip_checking: bool = False
     sequential_dl: bool = False
     first_last_piece: bool = False
@@ -608,9 +610,13 @@ class Client:
             fields["category"] = opt.category
         if opt.tags:
             fields["tags"] = ",".join(opt.tags)
-        if opt.paused:
+        if opt.paused is not None:
+            # Sent either way: left out, the instance's preference decides,
+            # and an unchecked "add stopped" would still add it stopped.
             # Renamed alongside pause/resume in 5.0.
-            fields["stopped" if await self._uses_stop_start() else "paused"] = "true"
+            fields["stopped" if await self._uses_stop_start() else "paused"] = (
+                "true" if opt.paused else "false"
+            )
         if opt.skip_checking:
             fields["skip_checking"] = "true"
         if opt.sequential_dl:

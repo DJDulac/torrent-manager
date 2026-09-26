@@ -33,6 +33,8 @@ dependencies = [
     # Release-name parsing for the library: title, year, season, episode.
     # Pure Python, LGPL-3.0, used unmodified as a library.
     "guessit>=3.8",
+    # Parses multipart uploads: .torrent files added from the web UI.
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

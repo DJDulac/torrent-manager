@@ -117,7 +117,9 @@ export async function add({ release, defaults } = {}) {
   if (result.category) form.set('category', result.category);
   if (result.tags) form.set('tags', result.tags);
   if (result.savePath) form.set('save_path', result.savePath);
-  if (result.paused) form.set('paused', 'true');
+  // Always said: left out, the instance's own "do not start" preference
+  // decides, and an unchecked box would still add it stopped.
+  form.set('paused', result.paused ? 'true' : 'false');
   if (result.skipChecking) form.set('skip_checking', 'true');
   for (const file of result.files || []) form.append('file', file, file.name);
   for (const magnet of result.magnets || []) form.append('magnet', magnet);

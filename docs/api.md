@@ -139,7 +139,7 @@ The full URL contains the tracker passkey and never leaves the process.
 | `magnet` | Repeatable magnet URI |
 | `release_guid` | Repeatable Prowlarr release id — server fetches the `.torrent` itself |
 | `category`, `tags`, `save_path` | Optional |
-| `paused` | Add stopped, e.g. to hard-link before starting |
+| `paused` | `true` adds it stopped (e.g. to hard-link before starting), `false` started; absent leaves it to the instance's own "do not start the download automatically" |
 | `skip_checking`, `seq_download`, `first_last_piece` | Optional qBittorrent flags |
 | `upload_limit`, `download_limit`, `ratio_limit`, `seeding_time_limit` | Optional |
 
