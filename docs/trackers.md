@@ -88,6 +88,66 @@ Its badge stays visible — an obligation does not pause because monitoring did.
   verbatim next to the flag, because the phrasing varies by tracker software and the
   heuristic can be wrong.
 
+## Your account on the site
+
+Give tm your account on a tracker's website and it reads your own stats there, once a
+day and on **Refresh now**: ratio, required ratio, uploaded, downloaded, buffer, bonus
+points, seeding and leeching counts, and hit-and-run warnings — each where the site shows
+it; a figure the site does not show is left empty, never zero. Every reading is kept, and
+the latest shows on the Trackers page and on the tracker's own page in **Settings →
+Trackers**, next to its account.
+
+You pick the site's **engine**, which decides how tm logs in and where it reads:
+
+| Engine | Log in with | Reads |
+| --- | --- | --- |
+| **Gazelle** (Orpheus, Redacted…) | an **API key** from your profile (best: no password stored), or **username and password** | `ajax.php?action=index` and `action=user`: upload, download, ratio, required ratio, class, bonus points where the fork reports them, seeding and leeching unless your paranoia hides them |
+| **UNIT3D** | **username and password**, or a **session cookie** pasted from your browser | the ratio bar on every logged-in page: upload, download, ratio, buffer, bonus points, seeding, leeching; active warnings from your profile |
+
+A password login keeps the session it gets and logs in again only when the site ends
+it. It fills the login form in as a browser does — every field, including the ones CSS
+hides, which UNIT3D's invisible captcha requires back empty — and leaves it three
+seconds before sending it back, as a person would:
+UNIT3D's anti-bot check refuses a form returned faster, silently, by showing the login
+page again. When a login is refused, the error quotes the site's own reason ("These
+credentials do not match our records", "Too many login attempts…"); a form sent back
+with no reason is reported as such, not as a wrong password, and a 419 as a session
+cookie that did not come back — usually a site address that differs from the browser's
+(https, www). A login that needs a person — a captcha, a two-factor or two-step code — is not
+attempted, and the error says what to use instead: an API key on Gazelle, a cookie on
+UNIT3D. A cookie lasts as long as that browser session; when it ends, the error asks for
+a fresh one. A failure waits for the next day like a success does, rather than retrying
+a refused password every few minutes.
+
+Buffer is what can still be downloaded before the ratio falls below the required one:
+UNIT3D shows it; for Gazelle it is worked out from the required ratio.
+
+**Browser identity.** Every request to a tracker site carries tm's own User-Agent
+(`torrent-manager/<version>`) unless you set another in **Settings → Trackers → Browser
+identity** — the **Use this browser's** buttons copy the User-Agent and languages of the
+browser you are using. Some login checks bind their token to the browser that loaded
+the form, or distrust an unusual client; `tm tracker browser set --user-agent …
+--accept-language …` does the same from the command line.
+
+The key, password or cookie, and the cookies a login returns, are encrypted at rest
+exactly like an instance password, and never returned by the API. `tm secret rotate`
+re-encrypts them with every other credential.
+
+The readers are written against each engine's stock pages. A site with a heavily changed
+theme may put its figures elsewhere; the error then says the page did not have them
+where the engine keeps them.
+
+```console
+$ tm tracker account set orpheus --engine gazelle --auth api_key          # asks for the key
+$ tm tracker account set blutopia --engine unit3d --auth password -u me   # asks for the password
+$ tm tracker account set blutopia --engine unit3d --auth cookie < cookie.txt
+$ tm tracker account show blutopia
+$ tm tracker account refresh blutopia
+$ tm tracker account refresh blutopia --save-pages ./pages   # every page it saw, to see why
+$ tm tracker stats blutopia -n 30
+$ tm tracker account remove blutopia                                      # readings stay
+```
+
 ## Cross-seeding
 
 Two distinct things share the name, and the UI keeps them separate:

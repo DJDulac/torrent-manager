@@ -17,11 +17,12 @@ from pydantic import BaseModel, ConfigDict
 
 from tm import auth as tm_auth
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
-from tm.api.errors import ValidationError
+from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.params import parse_filter
 from tm.indexer import slugify
-from tm.models import Instance, Policy, TorrentRef, Tracker
+from tm.models import Instance, Policy, SiteIdentity, TorrentRef, Tracker
 from tm.qbit import Config as QbitConfig
+from tm.sites import USER_AGENT
 from tm.sse import parse_last_event_id
 from tm.store import DuplicateError, NotFoundError, normalise_host
 
@@ -459,6 +460,88 @@ async def remove_host(slug: str, host: str, deps: DepsDep) -> dict[str, bool]:
         raise NotFoundError(f"{host!r} is not a host of {slug!r}")
     await deps.store.remove_tracker_host(host)
     return {"ok": True}
+
+
+# ── How tm presents itself to tracker sites ──────────────────────────────
+
+
+@read.get("/site-identity")
+async def get_site_identity(deps: DepsDep) -> dict[str, Any]:
+    """The User-Agent and Accept-Language sent to tracker sites; an empty
+    User-Agent is tm's own, given as ``default_user_agent``."""
+    identity = await deps.store.site_identity()
+    return {**identity.model_dump(), "default_user_agent": USER_AGENT}
+
+
+class SiteIdentityBody(Body):
+    user_agent: str = ""
+    accept_language: str = ""
+
+
+@write.put("/site-identity")
+async def set_site_identity(body: SiteIdentityBody, deps: DepsDep) -> dict[str, Any]:
+    saved = await deps.store.set_site_identity(SiteIdentity(**body.model_dump()))
+    return {**saved.model_dump(), "default_user_agent": USER_AGENT}
+
+
+# ── Your account on the tracker's site ───────────────────────────────────
+
+
+@read.get("/trackers/{slug}/account")
+async def get_account(slug: str, deps: DepsDep) -> dict[str, Any]:
+    """Where and how tm logs in; the secret itself is never returned."""
+    tracker = await deps.store.get_tracker(slug)
+    return (await deps.store.get_tracker_account(tracker.id)).model_dump()
+
+
+class AccountBody(Body):
+    engine: str
+    base_url: str
+    auth: str
+    username: str = ""
+    # The API key, password or cookie; empty keeps the stored one.
+    secret: str = ""
+    enabled: bool = True
+
+
+@write.put("/trackers/{slug}/account")
+async def set_account(slug: str, body: AccountBody, deps: DepsDep) -> dict[str, Any]:
+    tracker = await deps.store.get_tracker(slug)
+    account = await deps.store.set_tracker_account(
+        tracker.id,
+        engine=body.engine,
+        base_url=body.base_url,
+        auth=body.auth,
+        username=body.username,
+        secret_value=body.secret or None,
+        enabled=body.enabled,
+    )
+    return account.model_dump()
+
+
+@write.delete("/trackers/{slug}/account")
+async def delete_account(slug: str, deps: DepsDep) -> dict[str, bool]:
+    tracker = await deps.store.get_tracker(slug)
+    await deps.store.delete_tracker_account(tracker.id)
+    return {"ok": True}
+
+
+@write.post("/trackers/{slug}/account/refresh")
+async def refresh_account(slug: str, deps: DepsDep) -> dict[str, Any]:
+    """Log in and read the stats now. A site that refuses is a 502 whose
+    message says why and what to do."""
+    if deps.sites is None:
+        raise NotImplementedYetError("reading tracker sites is not running")
+    tracker = await deps.store.get_tracker(slug)
+    return (await deps.sites.refresh(tracker.id)).model_dump()
+
+
+@read.get("/trackers/{slug}/stats")
+async def site_stats(slug: str, deps: DepsDep, limit: int = 365) -> dict[str, Any]:
+    """Every reading from the site, newest first."""
+    tracker = await deps.store.get_tracker(slug)
+    history = await deps.store.site_stats_history(tracker.id, max(1, min(limit, 5000)))
+    return items([s.model_dump() for s in history])
 
 
 # ── Which library subcategories a tracker takes ──────────────────────────

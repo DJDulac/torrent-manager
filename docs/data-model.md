@@ -310,6 +310,17 @@ CREATE TABLE content_drafts (
 CREATE TABLE schema_version (version INTEGER NOT NULL);
 ```
 
+### Tracker sites
+
+Your account on a tracker's website, and what was read there. See
+[trackers.md](trackers.md#your-account-on-the-site).
+
+| Table | Holds |
+| --- | --- |
+| `tracker_accounts` | Your account on a tracker's site: engine (`gazelle`, `unit3d`), site, how to log in, username; the secret and the login's session sealed like an instance password. |
+| `tracker_stats` | Every reading from a tracker's site; a figure the site does not show is NULL. |
+| `site_identity` | One row: the User-Agent and Accept-Language sent to tracker sites; none is tm's own. |
+
 ### The library
 
 Owned data: it exists nowhere else. See [library.md](library.md) for what it means.

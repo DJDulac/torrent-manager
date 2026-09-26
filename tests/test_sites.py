@@ -1,0 +1,746 @@
+"""Reading your stats on tracker sites: Gazelle and UNIT3D, against fakes
+shaped like each engine; the account store, the worker, the API and the
+commands."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from tests.conftest import PASSWORD
+from tests.fake_sites import GIB, TIB, TITLED_BAR, FakeGazelle, FakeUnit3d
+from tm import __version__, secret
+from tm import auth as tm_auth
+from tm.action import Dispatcher
+from tm.api import Deps, create_app
+from tm.cli import EXIT_AUTH, EXIT_CONFIG, _register_subcommands, app
+from tm.config import Config
+from tm.models import Tracker
+from tm.qbit import Pool
+from tm.sites import SiteError, parse_number, parse_size
+from tm.sites.unit3d import parse_cookie
+from tm.sites.worker import SiteStats
+from tm.sse import Hub
+from tm.store import InvalidError, NotFoundError, Store
+from tm.store.base import now
+from tm.store.prowlarr import SEALED
+
+_register_subcommands()
+
+#: Longer than the fake UNIT3D's honeypot minimum (0.2 s), as the real
+#: default (3 s) is longer than a real one's.
+DELAY = 0.25
+
+
+# ── Reading numbers as sites print them ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1.5 TiB", int(1.5 * TIB)),
+        ("512 GiB", 512 * GIB),
+        ("512 GB", 512 * GIB),
+        ("0 B", 0),
+        ("1,024.5 MiB", int(1024.5 * 1024**2)),
+        ("1 024,5 MiB", int(1024.5 * 1024**2)),
+        (" 2.00 TiB", 2 * TIB),
+        ("", None),
+        ("n/a", None),
+    ],
+)
+def test_parse_size(text: str, value: int | None) -> None:
+    assert parse_size(text) == value
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("12,345.67", 12345.67),
+        ("12.345,67", 12345.67),
+        ("1,234", 1234.0),
+        ("3.00", 3.0),
+        ("x", None),
+    ],
+)
+def test_parse_number(text: str, value: float | None) -> None:
+    assert parse_number(text) == value
+
+
+def test_a_pasted_cookie() -> None:
+    assert parse_cookie("Cookie: laravel_session=abc; remember_web_59=xyz") == {
+        "laravel_session": "abc",
+        "remember_web_59": "xyz",
+    }
+    assert parse_cookie("abc") == {"laravel_session": "abc"}
+
+
+# ── Accounts in the store ────────────────────────────────────────────────
+
+
+@pytest.fixture
+async def tracker(store: Store) -> int:
+    return await store.upsert_tracker(
+        Tracker(slug="site", name="Site", site_url="https://site.test")
+    )
+
+
+async def test_the_secret_is_sealed_and_never_served(store: Store, tracker: int) -> None:
+    account = await store.set_tracker_account(
+        tracker,
+        engine="gazelle",
+        base_url="https://gz.test/",
+        auth="api_key",
+        secret_value="s3cr3t-key",
+    )
+    assert account.base_url == "https://gz.test", "the trailing slash goes"
+    assert account.has_secret and "s3cr3t" not in json.dumps(account.model_dump())
+    raw = await store.fetch_value("SELECT secret_enc FROM tracker_accounts")
+    assert b"s3cr3t" not in raw, "sealed"
+    opened = await store.get_tracker_account(tracker, open_secrets=True)
+    assert opened.secret == "s3cr3t-key"
+
+
+@pytest.mark.parametrize(
+    ("engine", "auth", "message"),
+    [
+        ("tbdev", "password", "unknown engine"),
+        ("gazelle", "cookie", "logs in with api_key or password"),
+        ("unit3d", "api_key", "logs in with password or cookie"),
+    ],
+)
+async def test_an_engine_takes_its_own_ways_in(
+    store: Store, tracker: int, engine: str, auth: str, message: str
+) -> None:
+    with pytest.raises(InvalidError, match=message):
+        await store.set_tracker_account(
+            tracker,
+            engine=engine,
+            base_url="https://x.test",
+            auth=auth,
+            username="u",
+            secret_value="s",
+        )
+
+
+async def test_what_an_account_needs(store: Store, tracker: int) -> None:
+    with pytest.raises(InvalidError, match="username"):
+        await store.set_tracker_account(
+            tracker, engine="unit3d", base_url="https://x.test", auth="password", secret_value="s"
+        )
+    with pytest.raises(InvalidError, match="api key is needed"):
+        await store.set_tracker_account(
+            tracker, engine="gazelle", base_url="https://x.test", auth="api_key"
+        )
+    with pytest.raises(InvalidError, match="site address"):
+        await store.set_tracker_account(
+            tracker, engine="gazelle", base_url="ftp://x.test", auth="api_key", secret_value="s"
+        )
+
+
+async def test_changing_how_tm_logs_in_drops_the_session(store: Store, tracker: int) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://u.test",
+        auth="password",
+        username="me",
+        secret_value="pw",
+    )
+    await store.save_site_session(tracker, {"laravel_session": "abc"})
+
+    # The same login, secret kept: the session stays.
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://u.test",
+        auth="password",
+        username="me",
+        enabled=False,
+    )
+    assert (await store.get_tracker_account(tracker, open_secrets=True)).session == {
+        "laravel_session": "abc"
+    }
+    # Another user: it goes, and the password is kept.
+    await store.set_tracker_account(
+        tracker, engine="unit3d", base_url="https://u.test", auth="password", username="other"
+    )
+    account = await store.get_tracker_account(tracker, open_secrets=True)
+    assert account.session == {} and account.secret == "pw"
+    # Another way in needs its own secret.
+    with pytest.raises(InvalidError, match="cookie is needed"):
+        await store.set_tracker_account(
+            tracker, engine="unit3d", base_url="https://u.test", auth="cookie"
+        )
+
+
+async def test_rotation_reseals_every_credential(store: Store, tracker: int) -> None:
+    """Every sealed column is rotated; the TMDB key and the announce URLs
+    once were not, and were unreadable after a rotation."""
+    from tm.models import UploadTemplate
+
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://u.test",
+        auth="password",
+        username="me",
+        secret_value="pw",
+    )
+    await store.save_site_session(tracker, {"laravel_session": "abc"})
+    await store.set_tmdb(api_key="tmdb-key")
+    await store.set_upload_template(
+        UploadTemplate(tracker="site", announce_url="https://a/PASSKEY")
+    )
+
+    await store.rotate_secrets(secret.Box(secret.generate_key()))
+
+    account = await store.get_tracker_account(tracker, open_secrets=True)
+    assert (account.secret, account.session) == ("pw", {"laravel_session": "abc"})
+    assert (await store.get_tmdb()).api_key == "tmdb-key"
+    assert (await store.upload_template("site")).announce_url == "https://a/PASSKEY"
+
+
+async def test_every_sealed_column_is_rotated(store: Store) -> None:
+    """A new *_enc column must be added to SEALED, or a rotation leaves it
+    unreadable."""
+    sealed = set()
+    for (table,) in await store.fetch_all("SELECT name FROM sqlite_master WHERE type = 'table'"):
+        for column in await store.fetch_all(f"PRAGMA table_info('{table}')"):
+            if column[1].endswith("_enc"):
+                sealed.add((table, column[1]))
+    assert sealed == {(table, column) for table, _, column, _ in SEALED}
+
+
+# ── Gazelle ──────────────────────────────────────────────────────────────
+
+
+async def gazelle_account(store: Store, tracker: int, auth: str, value: str) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="gazelle",
+        base_url="https://gz.test",
+        auth=auth,
+        username="me",
+        secret_value=value,
+    )
+
+
+async def test_gazelle_with_an_api_key(store: Store, tracker: int) -> None:
+    site = FakeGazelle()
+    await gazelle_account(store, tracker, "api_key", "key-123")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert (stats.uploaded, stats.downloaded, stats.ratio) == (2 * TIB, TIB, 2.0)
+    assert stats.required_ratio == 0.6 and stats.user_class == "Power User"
+    assert stats.buffer == int(2 * TIB / 0.6) - TIB, "what can still be downloaded"
+    assert (stats.bonus, stats.seeding, stats.leeching) == (1234, 120, 2)
+    assert stats.hit_and_runs is None, "Gazelle has none: unknown, not zero"
+    assert site.logins == 0
+
+
+async def test_gazelle_paranoia_hides_only_the_counts(store: Store, tracker: int) -> None:
+    site = FakeGazelle()
+    site.paranoid = True
+    await gazelle_account(store, tracker, "api_key", "key-123")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert stats.ratio == 2.0 and (stats.seeding, stats.leeching) == (None, None)
+
+
+async def test_a_refused_api_key(store: Store, tracker: int) -> None:
+    await gazelle_account(store, tracker, "api_key", "wrong")
+    with pytest.raises(SiteError, match="API key was refused") as caught:
+        await SiteStats(store, transport=FakeGazelle().transport(), login_delay=DELAY).refresh(
+            tracker
+        )
+    assert caught.value.reason == "auth"
+    account = await store.get_tracker_account(tracker)
+    assert account.last_error == "the API key was refused" and account.last_attempt_at
+    assert await store.site_stats_history(tracker) == []
+
+
+async def test_gazelle_logs_in_once_and_reuses_the_session(store: Store, tracker: int) -> None:
+    site = FakeGazelle()
+    worker = SiteStats(store, transport=site.transport(), login_delay=DELAY)
+    await gazelle_account(store, tracker, "password", "pw")
+    await worker.refresh(tracker)
+    await worker.refresh(tracker)
+    assert site.logins == 1, "the second reading used the saved session"
+
+    site.sessions.clear()  # the site ended it
+    await worker.refresh(tracker)
+    assert site.logins == 2, "an ended session is replaced by a new login"
+    assert len(await store.site_stats_history(tracker)) >= 1
+
+
+async def test_gazelle_two_factor_says_what_to_do(store: Store, tracker: int) -> None:
+    site = FakeGazelle()
+    site.two_factor = True
+    await gazelle_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="API key instead") as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert caught.value.reason == "two_factor"
+
+
+async def test_a_wrong_password(store: Store, tracker: int) -> None:
+    await gazelle_account(store, tracker, "password", "nope")
+    with pytest.raises(SiteError, match="refused") as caught:
+        await SiteStats(store, transport=FakeGazelle().transport(), login_delay=DELAY).refresh(
+            tracker
+        )
+    assert caught.value.reason == "auth"
+
+
+# ── UNIT3D ───────────────────────────────────────────────────────────────
+
+
+async def unit3d_account(store: Store, tracker: int, auth: str, value: str) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://unit3d.test",
+        auth=auth,
+        username="me",
+        secret_value=value,
+    )
+
+
+async def test_unit3d_logs_in_through_its_form(store: Store, tracker: int) -> None:
+    site = FakeUnit3d()
+    await unit3d_account(store, tracker, "password", "pw")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert site.posted["_token"] == "csrf-abc", "the CSRF token went back"
+    assert "my_name_x7" in site.posted and site.posted["valid_from"] == "enc-123", (
+        "and the honeypot fields, as the form had them"
+    )
+    assert (stats.uploaded, stats.downloaded) == (int(1.5 * TIB), 512 * GIB)
+    assert (stats.ratio, stats.buffer, stats.bonus) == (3.0, round(1.1 * TIB), 12345.67)
+    assert (stats.seeding, stats.leeching, stats.hit_and_runs) == (321, 1, 1)
+    assert stats.required_ratio is None
+
+    await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert site.logins == 1, "the session is reused"
+
+
+async def test_a_form_sent_back_too_fast_is_not_blamed_on_the_password(
+    store: Store, tracker: int
+) -> None:
+    """UNIT3D's honeypot refuses a form sent back sooner than a person could
+    have, by showing the login page again with no message. That once read
+    as "the username or password was refused"."""
+    site = FakeUnit3d(min_seconds=0.2)
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError) as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    message = str(caught.value)
+    assert "without saying why" in message and "anti-bot" in message
+    assert "password was refused" not in message
+
+    # Left the time a person would take, the same login goes through.
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert stats.ratio == 3.0
+
+
+async def test_a_refusal_quotes_the_site(store: Store, tracker: int) -> None:
+    await unit3d_account(store, tracker, "password", "wrong")
+    with pytest.raises(SiteError, match="These credentials do not match our records") as caught:
+        await SiteStats(store, transport=FakeUnit3d().transport(), login_delay=DELAY).refresh(
+            tracker
+        )
+    assert caught.value.reason == "auth"
+
+    site = FakeUnit3d()
+    site.throttled = True
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="Too many login attempts"):
+        await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+
+
+async def test_a_lost_session_cookie_is_named(store: Store, tracker: int) -> None:
+    """The form's session cookie did not come back — a 419, which is about
+    the address, not the password."""
+
+    site = FakeUnit3d()
+    inner = site.transport()
+
+    async def forgetful(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            request.headers.pop("cookie", None)
+        return await inner.handle_async_request(request)
+
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="HTTP 419") as caught:
+        await SiteStats(store, transport=httpx.MockTransport(forgetful), login_delay=DELAY).refresh(
+            tracker
+        )
+    assert "with or without www" in str(caught.value)
+
+
+def test_the_pages_a_login_saw_can_be_saved(tmp_path, monkeypatch) -> None:
+    """For a login that fails on a real site: every page, to read what it
+    said — and never the password, which only the request carried."""
+    import stat
+
+    runner = CliRunner()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"database:\n  path: {tmp_path / 'tm.db'}\nlog:\n  level: error\n")
+
+    def tm(*args: str, stdin: str = ""):
+        return runner.invoke(app, ["--config", str(config), *args], input=stdin)
+
+    assert tm("migrate").exit_code == 0
+    assert (
+        tm("tracker", "add", "u3", "--name", "U3", "--site-url", "https://unit3d.test").exit_code
+        == 0
+    )
+    assert (
+        tm(
+            "tracker",
+            "account",
+            "set",
+            "u3",
+            "--engine",
+            "unit3d",
+            "--auth",
+            "password",
+            "-u",
+            "me",
+            stdin="wrong-horse-battery\n",
+        ).exit_code
+        == 0
+    )
+
+    site = FakeUnit3d()
+    real = SiteStats.__init__
+
+    def with_fake(self, store, hub=None, *, transport=None, login_delay=None):
+        real(self, store, hub, transport=site.transport(), login_delay=DELAY)
+
+    monkeypatch.setattr(SiteStats, "__init__", with_fake)
+    pages = tmp_path / "pages"
+    failed = tm("tracker", "account", "refresh", "u3", "--save-pages", str(pages))
+    assert failed.exit_code == EXIT_AUTH
+    assert "do not match our records" in failed.stderr
+
+    saved = sorted(pages.iterdir())
+    assert [p.name.split("-", 1)[1] for p in saved] == [
+        "200-login.html",  # the form
+        "302-login.html",  # sent back...
+        "200-login.html",  # ...to the form, with the reason
+    ]
+    assert stat.S_IMODE(pages.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in saved)
+    assert not any("wrong-horse-battery" in p.read_text() for p in saved)
+
+
+def test_a_login_form_is_filled_in_as_a_browser_would() -> None:
+    """Every named field goes back — hidden ones, and text fields CSS
+    hides, which UNIT3D's invisible captcha requires, empty. Only checked
+    boxes, the selected option, and textareas' text."""
+    from tm.sites.unit3d import parse_login_form
+
+    _, fields, captcha = parse_login_form(
+        """<form action="/login">
+             <input type="hidden" name="_token" value="t">
+             <div style="display:none"><input type="text" name="empty_me" value=""></div>
+             <input type="checkbox" name="unchecked" value="1">
+             <input type="checkbox" name="checked" checked>
+             <select name="lang"><option value="en">en</option>
+               <option value="fr" selected>fr</option></select>
+             <textarea name="note">hi</textarea>
+             <input type="submit" name="go" value="Login">
+           </form>"""
+    )
+    assert fields == {"_token": "t", "empty_me": "", "checked": "on", "lang": "fr", "note": "hi"}
+    assert not captcha
+
+
+async def test_the_browser_identity_is_what_the_site_sees(store: Store, tracker: int) -> None:
+    from tm.models import SiteIdentity
+
+    firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0"
+    await store.set_site_identity(
+        SiteIdentity(user_agent=firefox, accept_language="fr-FR,fr;q=0.9")
+    )
+    site = FakeUnit3d()
+    await unit3d_account(store, tracker, "password", "pw")
+    await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert set(site.seen) == {(firefox, "fr-FR,fr;q=0.9")}, "on every request"
+
+    await store.set_site_identity(SiteIdentity())
+    site.seen.clear()
+    await store.save_site_session(tracker, {})
+    await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{__version__}"}
+
+
+async def test_an_identity_is_one_line(store: Store) -> None:
+    from tm.models import SiteIdentity
+
+    with pytest.raises(InvalidError, match="one line"):
+        await store.set_site_identity(SiteIdentity(user_agent="x\r\nX-Evil: 1"))
+
+
+async def test_the_identity_over_http(api: httpx.AsyncClient) -> None:
+    body = (await api.get("/api/v1/site-identity")).json()
+    assert body["user_agent"] == "" and body["default_user_agent"].startswith("torrent-manager/")
+    saved = await api.put(
+        "/api/v1/site-identity",
+        json={"user_agent": " Mozilla/5.0 Firefox ", "accept_language": "fr"},
+    )
+    assert saved.json()["user_agent"] == "Mozilla/5.0 Firefox"
+    assert (await api.get("/api/v1/site-identity")).json()["accept_language"] == "fr"
+
+
+async def test_a_captcha_is_not_attempted(store: Store, tracker: int) -> None:
+    site = FakeUnit3d()
+    site.captcha = True
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="paste a session cookie") as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert caught.value.reason == "captcha" and site.posted == {}, "nothing was posted"
+
+
+async def test_unit3d_two_step(store: Store, tracker: int) -> None:
+    site = FakeUnit3d()
+    site.two_step = True
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError) as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert caught.value.reason == "two_factor"
+
+
+async def test_unit3d_with_a_pasted_cookie(store: Store, tracker: int) -> None:
+    site = FakeUnit3d()
+    site.sessions.add("pasted")
+    await unit3d_account(store, tracker, "cookie", "laravel_session=pasted; other=1")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert stats.ratio == 3.0 and site.logins == 0
+
+    site.sessions.clear()
+    with pytest.raises(SiteError, match="paste a fresh one"):
+        await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+
+
+async def test_a_theme_that_renamed_the_classes(store: Store, tracker: int) -> None:
+    site = FakeUnit3d()
+    site.theme = TITLED_BAR
+    await unit3d_account(store, tracker, "password", "pw")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
+    assert (stats.uploaded, stats.downloaded) == (2 * TIB, 0)
+    assert stats.ratio is None, "infinite: nothing downloaded"
+
+
+async def test_the_wrong_engine_is_said_plainly(store: Store, tracker: int) -> None:
+    """A Gazelle site read as UNIT3D: no login form where UNIT3D has one."""
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://gz.test",
+        auth="password",
+        username="me",
+        secret_value="pw",
+    )
+    with pytest.raises(SiteError, match="is this a UNIT3D site") as caught:
+        await SiteStats(store, transport=FakeGazelle().transport(), login_delay=DELAY).refresh(
+            tracker
+        )
+    assert caught.value.reason == "parse"
+
+
+# ── The daily pass ───────────────────────────────────────────────────────
+
+
+async def test_the_pass_reads_what_is_due_once_a_day(store: Store, tracker: int) -> None:
+    site = FakeGazelle()
+    worker = SiteStats(store, transport=site.transport(), login_delay=DELAY)
+    await gazelle_account(store, tracker, "password", "pw")
+    other = await store.upsert_tracker(Tracker(slug="off", name="Off"))
+    await store.set_tracker_account(
+        other,
+        engine="gazelle",
+        base_url="https://gz.test",
+        auth="api_key",
+        secret_value="k",
+        enabled=False,
+    )
+
+    assert await worker.once() == 1, "the disabled one is skipped"
+    assert await worker.once() == 0, "read today: not due"
+    await store.execute("UPDATE tracker_accounts SET last_attempt_at = ?", (now() - 25 * 3600,))
+    assert await worker.once() == 1
+
+
+async def test_a_failure_waits_a_day_too(store: Store, tracker: int) -> None:
+    """A refused password is not retried every quarter hour."""
+    await gazelle_account(store, tracker, "password", "nope")
+    worker = SiteStats(store, transport=FakeGazelle().transport(), login_delay=DELAY)
+    assert await worker.once() == 1
+    assert await worker.once() == 0
+
+
+async def test_the_tracker_list_carries_the_latest_reading(store: Store, tracker: int) -> None:
+    await gazelle_account(store, tracker, "api_key", "key-123")
+    await SiteStats(store, transport=FakeGazelle().transport(), login_delay=DELAY).refresh(tracker)
+    listed = await store.get_tracker("site")
+    assert listed.site_stats is not None and listed.site_stats.ratio == 2.0
+    assert listed.account is not None and listed.account.engine == "gazelle"
+    assert listed.account.secret == "", "the list never opens secrets"
+
+
+# ── Over HTTP ────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+async def site() -> FakeGazelle:
+    return FakeGazelle()
+
+
+@pytest.fixture
+async def api(store: Store, site: FakeGazelle):
+    cfg = Config()
+    cfg.security.cookie_secure = False
+    cfg.metrics.enabled = False
+    manager = tm_auth.Manager(store, cfg.security)
+    await manager.set_password("admin", PASSWORD)
+    hub, pool = Hub(start_revision=store.revision), Pool()
+    deps = Deps(
+        store=store,
+        auth=manager,
+        hub=hub,
+        clients=pool,
+        config=cfg,
+        version="test",
+        started=datetime.now(),
+        actions=Dispatcher(store, pool, hub, cfg.actions, cfg.poll),
+        sites=SiteStats(store, hub, transport=site.transport(), login_delay=DELAY),
+    )
+    transport = httpx.ASGITransport(app=create_app(deps))
+    async with httpx.AsyncClient(transport=transport, base_url="http://tm.test") as c:
+        await c.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        c.headers["X-CSRF-Token"] = c.cookies[tm_auth.CSRF_COOKIE]
+        yield c
+
+
+async def test_the_account_over_http(api: httpx.AsyncClient, tracker: int) -> None:
+    assert (await api.get("/api/v1/trackers/site/account")).status_code == 404
+    saved = await api.put(
+        "/api/v1/trackers/site/account",
+        json={
+            "engine": "gazelle",
+            "base_url": "https://gz.test",
+            "auth": "api_key",
+            "secret": "key-123",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert "key-123" not in saved.text and saved.json()["has_secret"]
+    assert "key-123" not in (await api.get("/api/v1/trackers/site/account")).text
+    assert "key-123" not in (await api.get("/api/v1/trackers")).text
+
+    read = await api.post("/api/v1/trackers/site/account/refresh")
+    assert read.status_code == 200, read.text
+    assert read.json()["ratio"] == 2.0
+    history = (await api.get("/api/v1/trackers/site/stats")).json()["items"]
+    assert [h["ratio"] for h in history] == [2.0]
+    listed = (await api.get("/api/v1/trackers/site")).json()
+    assert listed["site_stats"]["ratio"] == 2.0 and listed["account"]["last_success_at"]
+
+    # A blank secret keeps the stored one.
+    kept = await api.put(
+        "/api/v1/trackers/site/account",
+        json={"engine": "gazelle", "base_url": "https://gz.test", "auth": "api_key", "secret": ""},
+    )
+    assert kept.status_code == 200
+    assert (await api.post("/api/v1/trackers/site/account/refresh")).status_code == 200
+
+    assert (await api.delete("/api/v1/trackers/site/account")).status_code == 200
+    assert (await api.get("/api/v1/trackers/site/stats")).json()["items"], "readings stay"
+
+
+async def test_a_refusal_over_http_is_a_502_saying_why(
+    api: httpx.AsyncClient, tracker: int
+) -> None:
+    await api.put(
+        "/api/v1/trackers/site/account",
+        json={
+            "engine": "gazelle",
+            "base_url": "https://gz.test",
+            "auth": "api_key",
+            "secret": "bad",
+        },
+    )
+    response = await api.post("/api/v1/trackers/site/account/refresh")
+    assert response.status_code == 502
+    assert response.json()["error"]["message"] == "the API key was refused"
+    assert (await api.get("/api/v1/trackers/site/account")).json()["last_error"]
+
+
+# ── The commands ─────────────────────────────────────────────────────────
+
+
+def test_the_commands(tmp_path, monkeypatch) -> None:
+    runner = CliRunner()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"database:\n  path: {tmp_path / 'tm.db'}\nlog:\n  level: error\n")
+
+    def tm(*args: str, stdin: str = ""):
+        return runner.invoke(app, ["--config", str(config), *args], input=stdin)
+
+    assert tm("migrate").exit_code == 0
+    assert (
+        tm("tracker", "add", "gz", "--name", "GZ", "--site-url", "https://gz.test").exit_code == 0
+    )
+    made = tm(
+        "tracker",
+        "account",
+        "set",
+        "gz",
+        "--engine",
+        "gazelle",
+        "--auth",
+        "api_key",
+        stdin="key-123\n",
+    )
+    assert made.exit_code == 0, made.output
+    assert "https://gz.test" in made.stdout, "the tracker's site is the default"
+    shown = tm("-o", "json", "tracker", "account", "show", "gz")
+    assert "key-123" not in shown.stdout and json.loads(shown.stdout)["engine"] == "gazelle"
+
+    site = FakeGazelle()
+    real = SiteStats.__init__
+
+    def with_fake(self, store, hub=None, *, transport=None, login_delay=None):
+        real(self, store, hub, transport=site.transport(), login_delay=DELAY)
+
+    monkeypatch.setattr(SiteStats, "__init__", with_fake)
+    read = tm("-o", "json", "tracker", "account", "refresh", "gz")
+    assert read.exit_code == 0, read.output
+    assert json.loads(read.stdout)[0]["ratio"] == 2.0
+    assert json.loads(tm("-o", "json", "tracker", "stats", "gz").stdout)[0]["bonus"] == 1234
+
+    assert (
+        tm(
+            "tracker",
+            "account",
+            "set",
+            "gz",
+            "--engine",
+            "gazelle",
+            "--auth",
+            "api_key",
+            stdin="wrong\n",
+        ).exit_code
+        == 0
+    )
+    assert tm("tracker", "account", "refresh", "gz").exit_code == EXIT_AUTH
+    assert tm("tracker", "account", "remove", "gz").exit_code == 0
+    assert tm("tracker", "account", "show", "gz").exit_code == EXIT_CONFIG
+
+
+async def test_forgetting_an_account_that_is_not_there(store: Store, tracker: int) -> None:
+    with pytest.raises(NotFoundError):
+        await store.delete_tracker_account(tracker)

@@ -48,10 +48,11 @@ finish, and each is a separate, mature tool already.
   peers, and never touches torrent data itself. Every byte of file I/O belongs to
   qBittorrent.
 - **Not multi-tenant.** One operator, one account. No roles, no per-user visibility.
-- **Not a tracker scraper.** Ratio, bonus points and upload credit on tracker *websites*
-  are read only insofar as Prowlarr exposes them. No per-site HTML scraping, no
-  bespoke login flows. The tool will *prepare* an upload — title, category, BBCode and a
-  rewritten `.torrent` — but you submit it yourself; see [upload.md](upload.md).
+- **Not an uploader.** It reads your own stats on a tracker's website when you give it
+  an account there — Gazelle and UNIT3D sites, once a day; see
+  [trackers.md](trackers.md#your-account-on-the-site) — but it never acts on the site.
+  It will *prepare* an upload — title, category, BBCode and a rewritten `.torrent` — and
+  you submit it yourself; see [upload.md](upload.md).
 - **Not a replacement Web UI.** Deep per-torrent inspection (peer lists, piece maps,
   tracker message detail) stays a click-through to the instance's own UI.
 

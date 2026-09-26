@@ -10,7 +10,7 @@ import * as router from './router.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
-import { policySummary } from './trackers.js';
+import { policySummary, ratioText, siteRatio } from './trackers.js';
 
 // A tracker's answer for one subcategory, with what each means for the
 // library's WITH / IGNORED / WITHOUT counts.
@@ -57,6 +57,54 @@ export function show(rest) {
   $('#tracker-settings-list').hidden = current !== '';
   $('#tracker-settings-page').hidden = current === '';
   if (current) loadPage(current);
+  else renderIdentity();
+}
+
+// ── Browser identity ──────────────────────────────────────────────────────
+
+/** This browser's languages as an Accept-Language header: the first as
+ *  is, the rest with falling weights. */
+function acceptLanguage() {
+  const langs = navigator.languages && navigator.languages.length
+    ? navigator.languages : [navigator.language || 'en'];
+  return langs.slice(0, 6)
+    .map((lang, i) => (i === 0 ? lang : `${lang};q=${Math.max(0.1, 1 - i / 10).toFixed(1)}`))
+    .join(',');
+}
+
+async function renderIdentity() {
+  const root = $('#site-identity');
+  let identity;
+  try {
+    identity = await api.get('site-identity');
+  } catch (err) {
+    fill(root, el('p', { class: 'error-text' }, `Could not load it: ${err.message}`));
+    return;
+  }
+  const ua = el('input', { type: 'text', value: identity.user_agent, placeholder: identity.default_user_agent,
+    'aria-label': 'User-Agent', class: 'mono' });
+  const lang = el('input', { type: 'text', value: identity.accept_language, placeholder: 'fr-FR,fr;q=0.9,en;q=0.8',
+    'aria-label': 'Accept-Language', class: 'mono' });
+  const form = el('form', {},
+    el('label', {}, 'User-Agent', el('div', { class: 'inline-form' }, ua,
+      el('button', { class: 'small', type: 'button', onClick: () => { ua.value = navigator.userAgent; } },
+        'Use this browser\'s'))),
+    el('label', {}, 'Accept-Language', el('div', { class: 'inline-form' }, lang,
+      el('button', { class: 'small', type: 'button', onClick: () => { lang.value = acceptLanguage(); } },
+        'Use this browser\'s'))),
+    el('p', { class: 'hint' }, 'Empty is tm\'s own: ', el('span', { class: 'mono' }, identity.default_user_agent),
+      '. It applies to every tracker site, from the next login or reading.'),
+    el('div', { class: 'card-actions' }, el('button', { class: 'primary small', type: 'submit' }, 'Save')));
+  on(form, 'submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api.put('site-identity', { user_agent: ua.value.trim(), accept_language: lang.value.trim() });
+      toast('ok', 'Browser identity saved');
+    } catch (err) {
+      reportError(err, 'Could not save it');
+    }
+  });
+  fill(root, form);
 }
 
 function pageHref(slug) {
@@ -172,11 +220,13 @@ async function loadPage(slug) {
   let tracker;
   let upload;
   let subs;
+  let history;
   try {
-    [tracker, upload, subs] = await Promise.all([
+    [tracker, upload, subs, history] = await Promise.all([
       api.get(`trackers/${enc}`),
       api.get(`trackers/${enc}/upload`),
       api.get(`trackers/${enc}/subcategories`),
+      api.get(`trackers/${enc}/stats`, { limit: 10 }).then((r) => r.items || []),
     ]);
   } catch (err) {
     if (current !== slug) return;
@@ -195,6 +245,8 @@ async function loadPage(slug) {
       el('span', { class: 'hint mono' }, tracker.slug),
       tracker.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null),
     identityCard(tracker),
+    // The tracker carries its account, secrets left out; none is null.
+    siteAccountCard(tracker, tracker.account || null, history),
     announceCard(tracker, upload.template),
     policyCard(tracker),
     subcategoriesCard(tracker, subs.items || []),
@@ -302,6 +354,182 @@ async function deleteTracker(tracker) {
   } catch (err) {
     reportError(err, 'Could not delete the tracker');
   }
+}
+
+// ── Your account on the site ──────────────────────────────────────────────
+
+// How each engine can be logged into, best first, and what to enter.
+const ENGINES = {
+  gazelle: {
+    label: 'Gazelle (Orpheus, Redacted…)',
+    auths: {
+      api_key: ['API key', 'An API key from your profile settings on the site. The supported way: '
+        + 'no password is stored, and it survives a password change.'],
+      password: ['Username and password', 'tm logs in like a browser and keeps the session. '
+        + 'A login that asks for a two-factor code cannot be automated: use an API key.'],
+    },
+  },
+  unit3d: {
+    label: 'UNIT3D',
+    auths: {
+      password: ['Username and password', 'tm logs in through the site\'s form and keeps the '
+        + 'session. A login with a captcha or two-step code cannot be automated: use a cookie.'],
+      cookie: ['Session cookie', 'In a browser where you are logged in, open the developer tools, '
+        + 'Network tab, reload, and copy the Cookie header of the page request (or just the '
+        + 'laravel_session and remember_web_… cookies). It lasts as long as that session.'],
+    },
+  },
+};
+
+const SECRET_LABELS = { api_key: 'API key', password: 'Password', cookie: 'Cookie' };
+
+function siteAccountCard(tracker, account, history) {
+  const enc = encodeURIComponent(tracker.slug);
+  const engine = el('select', { 'aria-label': 'Site engine' },
+    Object.entries(ENGINES).map(([key, e]) => el('option', {
+      value: key, selected: account ? account.engine === key : key === 'unit3d',
+    }, e.label)));
+  const auth = el('select', { 'aria-label': 'How tm logs in' });
+  const base = el('input', { type: 'url', value: account?.base_url || tracker.site_url || '',
+    placeholder: 'https://tracker.example' });
+  const username = el('input', { type: 'text', value: account?.username || '', autocomplete: 'off' });
+  const secretInput = el('input', { type: 'password', autocomplete: 'new-password' });
+  const enabled = el('input', { type: 'checkbox', checked: account ? account.enabled : true });
+  const authHint = el('p', { class: 'hint' });
+  const secretLabel = el('span');
+  const userField = el('label', {}, 'Username', username);
+
+  const sync = () => {
+    const auths = ENGINES[engine.value].auths;
+    const keep = auth.value;
+    fill(auth, Object.entries(auths).map(([key, [label]]) => el('option', {
+      value: key,
+      selected: key === (keep && auths[keep] ? keep : account?.auth),
+    }, label)));
+    authHint.textContent = auths[auth.value][1];
+    secretLabel.textContent = SECRET_LABELS[auth.value];
+    userField.hidden = auth.value !== 'password';
+    const stored = account && account.has_secret && account.auth === auth.value
+      && account.engine === engine.value;
+    secretInput.placeholder = stored ? 'stored — leave blank to keep' : '';
+  };
+  engine.addEventListener('change', sync);
+  auth.addEventListener('change', sync);
+  sync();
+
+  const status = el('div', { class: 'site-status' });
+  const showStatus = (acc) => {
+    fill(status,
+      !acc
+        ? el('p', { class: 'hint' }, 'Not set: tm does not log into this site.')
+        : [
+          acc.last_success_at
+            ? el('p', {}, 'Last read ', el('b', {}, fmt.ago(acc.last_success_at)), '.')
+            : el('p', { class: 'hint' }, 'Not read yet.'),
+          acc.undecryptable
+            ? el('p', { class: 'error-text' }, 'The stored credential cannot be decrypted: enter it again.')
+            : null,
+          acc.last_error
+            ? el('p', { class: 'error-text', role: 'status' }, `Last attempt failed: ${acc.last_error}`)
+            : null,
+        ]);
+  };
+  showStatus(account);
+
+  const refresh = el('button', { class: 'small', type: 'button', disabled: !account }, 'Refresh now');
+  refresh.addEventListener('click', async () => {
+    refresh.disabled = true;
+    refresh.textContent = 'Reading…';
+    try {
+      await api.post(`trackers/${enc}/account/refresh`);
+      toast('ok', `${tracker.name} read`);
+      onChanged();
+    } catch (err) {
+      reportError(err, `Could not read ${tracker.name}`);
+    } finally {
+      reload();
+    }
+  });
+
+  const form = el('form', {},
+    el('div', { class: 'field-row' },
+      el('label', {}, 'Engine', engine),
+      el('label', {}, 'Site', base)),
+    el('div', { class: 'field-row' },
+      el('label', {}, 'Log in with', auth),
+      userField),
+    authHint,
+    el('label', {}, secretLabel, secretInput),
+    el('label', { class: 'checkbox' }, enabled, el('span', {}, 'Read my stats once a day')),
+    el('div', { class: 'card-actions' },
+      el('button', { class: 'primary small', type: 'submit' }, 'Save'),
+      refresh,
+      account
+        ? el('button', { class: 'small ghost', type: 'button', onClick: remove }, 'Forget the account')
+        : null));
+  on(form, 'submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api.put(`trackers/${enc}/account`, {
+        engine: engine.value,
+        base_url: base.value.trim(),
+        auth: auth.value,
+        username: auth.value === 'password' ? username.value.trim() : '',
+        secret: secretInput.value,
+        enabled: enabled.checked,
+      });
+      toast('ok', 'Account saved', 'Use Refresh now to check it.');
+      onChanged();
+      reload();
+    } catch (err) {
+      reportError(err, 'Could not save the account');
+    }
+  });
+
+  async function remove() {
+    try {
+      await api.del(`trackers/${enc}/account`);
+      toast('ok', 'Account forgotten', 'Its readings are kept.');
+      onChanged();
+      reload();
+    } catch (err) {
+      reportError(err, 'Could not forget it');
+    }
+  }
+
+  return el('div', { class: 'card', id: 'site-account' },
+    el('h2', {}, 'Site account ', account ? siteRatio({ ...tracker, account }) : null),
+    el('p', { class: 'hint' },
+      'Your account on the tracker\'s website, so tm can read your ratio, buffer, bonus points '
+      + 'and seeding counts there, once a day. The key, password or cookie is encrypted at rest '
+      + 'and never sent back to this page.'),
+    status,
+    history.length ? statsTable(history) : null,
+    form);
+}
+
+function statsTable(history) {
+  const size = (v) => (v === null || v === undefined ? '—' : fmt.bytes(v));
+  const num = (v, digits = 0) => (v === null || v === undefined ? '—'
+    : Number(v).toLocaleString(undefined, { maximumFractionDigits: digits }));
+  return el('div', { class: 'table-scroll' }, el('table', { class: 'grid site-stats' },
+    el('thead', {}, el('tr', {},
+      el('th', {}, 'Read'), el('th', { class: 'num' }, 'Ratio'), el('th', { class: 'num' }, 'Required'),
+      el('th', { class: 'num' }, 'Uploaded'), el('th', { class: 'num' }, 'Downloaded'),
+      el('th', { class: 'num' }, 'Buffer'), el('th', { class: 'num' }, 'Bonus'),
+      el('th', { class: 'num' }, 'Seeding'), el('th', { class: 'num' }, 'Leeching'),
+      el('th', { class: 'num', title: 'Hit-and-run warnings' }, 'H&R'))),
+    el('tbody', {}, history.map((s) => el('tr', {},
+      el('td', { title: fmt.datetime(s.at) }, fmt.ago(s.at)),
+      el('td', { class: 'num' }, ratioText(s)),
+      el('td', { class: 'num' }, s.required_ratio ? String(s.required_ratio) : '—'),
+      el('td', { class: 'num' }, size(s.uploaded)),
+      el('td', { class: 'num' }, size(s.downloaded)),
+      el('td', { class: 'num' }, size(s.buffer)),
+      el('td', { class: 'num' }, num(s.bonus)),
+      el('td', { class: 'num' }, num(s.seeding)),
+      el('td', { class: 'num' }, num(s.leeching)),
+      el('td', { class: 'num' }, num(s.hit_and_runs)))))));
 }
 
 // ── Announce URL ──────────────────────────────────────────────────────────

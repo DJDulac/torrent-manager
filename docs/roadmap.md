@@ -134,7 +134,6 @@ Not planned, with the reason. Revisit only if the reason stops being true.
 | Transmission / Deluge / rTorrent support | The client abstraction would have to be designed against a second implementation to be any good, and speculatively generalising `internal/qbit` before that is how bad abstractions happen. |
 | Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. The piece-hash proof in M6 makes the suggestion much stronger without changing who decides. |
 | RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |
-| Tracker website scraping for ratio/bonus | Per-site login flows and HTML scraping are a permanent maintenance treadmill, and the credentials involved are the ones most worth not holding. |
 | Submitting an upload automatically | Same reason: it needs a stored site login and a hand-written adapter per tracker. M7 prepares everything up to the submit button, which is the part that does not rot. |
 | OpenTelemetry tracing | Histograms plus `request_id`-correlated logs answer the same questions at this scale. |
 | Mobile-native app | The web UI is responsive. A second client is a second project. |

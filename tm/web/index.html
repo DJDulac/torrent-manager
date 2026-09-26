@@ -149,6 +149,8 @@
             <th>Tracker</th><th class="num">Torrents</th><th class="num">Size</th>
             <th class="num">Uploaded</th><th>Policy</th><th class="num">At risk</th>
             <th class="num">Breached</th>
+            <th class="num" title="As the tracker's own site reports it">Site ratio</th>
+            <th class="num" title="What can still be downloaded before the ratio falls below the required one">Buffer</th>
           </tr></thead>
           <tbody></tbody>
         </table></div>
@@ -292,6 +294,15 @@
             <div class="card-actions">
               <button class="small" id="tracker-add">Add tracker manually</button>
             </div>
+          </div>
+
+          <div class="card">
+            <h2>Browser identity</h2>
+            <p class="hint">How tm presents itself when it logs into a tracker's site. Some
+              sites' login checks bind their token to the browser that loaded the form, or
+              treat an unusual client with suspicion; copying your own browser's identity
+              makes tm's requests look like it.</p>
+            <div id="site-identity"></div>
           </div>
 
           <div class="card" id="unattributed-card" hidden>

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import sys
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import typer
 
@@ -11,7 +14,9 @@ from tm.cli import app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.indexer import SearchRequest, Service
-from tm.models import TRACKER_STATES, Policy, Tracker
+from tm.models import ENGINE_AUTHS, TRACKER_STATES, Policy, SiteIdentity, Tracker, TrackerStats
+from tm.sites import USER_AGENT, Trace
+from tm.sites.worker import SiteStats
 from tm.store import ProwlarrConfig
 
 tracker_app = typer.Typer(help="Trackers, their hosts and their policies.", no_args_is_help=True)
@@ -24,6 +29,16 @@ subcategories_app = typer.Typer(
 tracker_app.add_typer(policy_app, name="policy")
 tracker_app.add_typer(hosts_app, name="hosts")
 tracker_app.add_typer(subcategories_app, name="subcategories")
+account_app = typer.Typer(
+    help="Your account on the tracker's site, for reading your ratio and stats there.",
+    no_args_is_help=True,
+)
+tracker_app.add_typer(account_app, name="account")
+browser_app = typer.Typer(
+    help="How tm presents itself to tracker sites: User-Agent and Accept-Language.",
+    no_args_is_help=True,
+)
+tracker_app.add_typer(browser_app, name="browser")
 app.add_typer(tracker_app, name="tracker")
 
 prowlarr_app = typer.Typer(help="The Prowlarr server.", no_args_is_help=True)
@@ -286,6 +301,251 @@ def set_subcategories(
         typer.echo(f"{slug}: {to} for {', '.join(changed) or 'nothing'}")
 
     run(body)
+
+
+# ── How tm presents itself to sites ──────────────────────────────────────
+
+
+@browser_app.command("show")
+def show_browser(ctx: typer.Context) -> None:
+    """The User-Agent and Accept-Language sent to tracker sites."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            identity = await store.site_identity()
+        if state.output == "json":
+            render(state.output, [], [], as_json(identity))
+            return
+        typer.echo(f"user agent:      {identity.user_agent or USER_AGENT + " (tm's own)"}")
+        typer.echo(f"accept language: {identity.accept_language or '-'}")
+
+    run(body)
+
+
+@browser_app.command("set")
+def set_browser(
+    ctx: typer.Context,
+    user_agent: Annotated[
+        str,
+        typer.Option(
+            "--user-agent", help="empty for tm's own; copy your browser's to look like it"
+        ),
+    ] = "",
+    accept_language: Annotated[
+        str, typer.Option("--accept-language", help="e.g. fr-FR,fr;q=0.9,en;q=0.8")
+    ] = "",
+) -> None:
+    """Set how tm presents itself to tracker sites."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            saved = await store.set_site_identity(
+                SiteIdentity(user_agent=user_agent, accept_language=accept_language)
+            )
+        typer.echo(f"user agent: {saved.user_agent or USER_AGENT + " (tm's own)"}")
+
+    run(body)
+
+
+# ── Your account on the site ─────────────────────────────────────────────
+
+
+@account_app.command("show")
+def show_account(ctx: typer.Context, slug: Annotated[str, typer.Argument()]) -> None:
+    """Where and how tm logs in, and how the last reading went."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            account = await store.get_tracker_account(tracker.id)
+        if state.output == "json":
+            render(state.output, [], [], as_json(account))
+            return
+        typer.echo(f"{tracker.name}: {account.engine} at {account.base_url}")
+        typer.echo(
+            f"  login:   {account.auth}"
+            + (f" as {account.username}" if account.username else "")
+            + ("" if account.enabled else " (disabled)")
+        )
+        typer.echo(
+            f"  read:    {format_ago(account.last_success_at) if account.last_success_at else 'never'}"
+        )
+        if account.last_error:
+            typer.echo(f"  error:   {account.last_error}")
+
+    run(body)
+
+
+@account_app.command("set")
+def set_account(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    engine: Annotated[str, typer.Option("--engine", help=" | ".join(ENGINE_AUTHS))],
+    auth: Annotated[
+        str,
+        typer.Option("--auth", help="api_key or password (Gazelle); password or cookie (UNIT3D)"),
+    ],
+    url: Annotated[
+        str, typer.Option("--url", help="the site; defaults to the tracker's site URL")
+    ] = "",
+    username: Annotated[str, typer.Option("--username", "-u")] = "",
+    keep_secret: Annotated[
+        bool, typer.Option("--keep-secret", help="keep the stored key, password or cookie")
+    ] = False,
+    disabled: Annotated[bool, typer.Option("--disabled", help="stored, but not read")] = False,
+) -> None:
+    """Set the account tm logs in with. The API key, password or cookie is
+    asked for — or read from stdin — never taken as an argument, where it
+    would land in the shell history."""
+    state = state_of(ctx)
+    value = None
+    if not keep_secret:
+        label = {"api_key": "API key", "password": "Password", "cookie": "Session cookie"}.get(
+            auth, "Secret"
+        )
+        value = (
+            typer.prompt(label, hide_input=True)
+            if sys.stdin.isatty()
+            else sys.stdin.readline().rstrip("\n")
+        )
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            account = await store.set_tracker_account(
+                tracker.id,
+                engine=engine,
+                base_url=url or tracker.site_url,
+                auth=auth,
+                username=username,
+                secret_value=value,
+                enabled=not disabled,
+            )
+        typer.echo(f"{slug}: {account.engine} at {account.base_url}, {account.auth}")
+
+    run(body)
+
+
+@account_app.command("remove")
+def remove_account(ctx: typer.Context, slug: Annotated[str, typer.Argument()]) -> None:
+    """Forget the account and its session. Readings already taken stay."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            await store.delete_tracker_account(tracker.id)
+        typer.echo(f"{slug}: account removed")
+
+    run(body)
+
+
+@account_app.command("refresh")
+def refresh_account(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    save_pages: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-pages",
+            help="save every page the site answered into this directory, to see why a login "
+            "fails; they can hold your passkey or RSS key, so keep them to yourself",
+        ),
+    ] = None,
+) -> None:
+    """Log in and read the stats now."""
+    state = state_of(ctx)
+    trace: Trace | None = [] if save_pages else None
+
+    async def body() -> None:
+        try:
+            async with open_store(state.cfg) as store:
+                tracker = await store.get_tracker(slug)
+                stats = await SiteStats(store).refresh(tracker.id, trace=trace)
+        finally:
+            if save_pages is not None and trace is not None:
+                _save_pages(save_pages, trace)
+        _print_stats(state, [stats])
+
+    run(body)
+
+
+def _save_pages(directory: Path, trace: Trace) -> None:
+    """Each response as NN-STATUS-path.html, in a directory only you can read."""
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    for i, (url, status, text) in enumerate(trace, 1):
+        path = urlsplit(url).path.strip("/").replace("/", "_") or "home"
+        name = f"{i:02d}-{status}-{re.sub(r'[^A-Za-z0-9._-]', '_', path)[:60]}.html"
+        target = directory / name
+        target.write_text(f"<!-- {url} -->\n{text}", encoding="utf-8")
+        target.chmod(0o600)
+    typer.echo(f"saved {len(trace)} pages in {directory}", err=True)
+
+
+@tracker_app.command("stats")
+def site_stats(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 30,
+) -> None:
+    """Readings from the tracker's site, newest first."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            history = await store.site_stats_history(tracker.id, limit)
+        _print_stats(state, history)
+
+    run(body)
+
+
+def _print_stats(state: Any, history: list[TrackerStats]) -> None:
+    def size(value: int | None) -> str:
+        return "-" if value is None else format_bytes(value)
+
+    def number(value: float | int | None, digits: int = 2) -> str:
+        return (
+            "-"
+            if value is None
+            else f"{value:.{digits}f}"
+            if isinstance(value, float)
+            else str(value)
+        )
+
+    render(
+        state.output,
+        [
+            "WHEN",
+            "RATIO",
+            "UPLOADED",
+            "DOWNLOADED",
+            "BUFFER",
+            "BONUS",
+            "SEEDING",
+            "LEECHING",
+            "H&R",
+        ],
+        [
+            [
+                format_ago(s.at),
+                number(s.ratio),
+                size(s.uploaded),
+                size(s.downloaded),
+                size(s.buffer),
+                number(s.bonus, 0),
+                number(s.seeding),
+                number(s.leeching),
+                number(s.hit_and_runs),
+            ]
+            for s in history
+        ],
+        [as_json(s) for s in history],
+    )
 
 
 # ── Prowlarr ─────────────────────────────────────────────────────────────

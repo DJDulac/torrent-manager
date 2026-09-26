@@ -23,6 +23,7 @@ from tm import indexer as tm_indexer
 from tm import tmdb as tm_tmdb
 from tm import upload as tm_upload
 from tm.qbit import BannedError, UnauthorisedError
+from tm.sites import SiteError
 from tm.store import DuplicateError, InvalidError, NotFoundError, StoreError
 
 __all__ = ["NotImplementedYetError", "ValidationError", "error_response", "install_handlers"]
@@ -67,6 +68,7 @@ _MAPPING: list[tuple[type[Exception], int, str]] = [
     (tm_indexer.NotConfiguredError, 503, "prowlarr_not_configured"),
     (tm_tmdb.TmdbNotConfigured, 503, "tmdb_not_configured"),
     (tm_tmdb.TmdbError, 502, "tmdb_error"),
+    (SiteError, 502, "site_error"),
     (prowlarr.UnauthorisedError, 502, "prowlarr_unauthorised"),
     (prowlarr.ProwlarrError, 502, "prowlarr_error"),
     (DuplicateError, 409, "duplicate"),

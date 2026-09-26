@@ -123,36 +123,50 @@ class ProwlarrQueries(StoreBase):
     async def rotate_secrets(self, new_box: secret.Box) -> int:
         """Re-encrypt every stored credential under a new box, in one
         transaction: a partial rotation would leave some rows unreadable
-        under either key."""
-        instances = await self.list_instances()
-        try:
-            prowlarr = await self.get_prowlarr()
-        except NotFoundError:
-            prowlarr = None
+        under either key.
 
-        undecryptable = [i.name for i in instances if i.undecryptable]
-        if undecryptable or (prowlarr and prowlarr.undecryptable):
+        Every sealed column is listed in SEALED; one left out would be
+        unreadable after a rotation, as the TMDB key and the upload announce
+        URLs once were."""
+        if self.box is None:
+            raise StoreError("refusing to rotate: there is no current key")
+        opened: list[tuple[str, str, str, int, str, str]] = []
+        unreadable: list[str] = []
+        for table, key_column, column, kind in SEALED:
+            for row_id, blob in await self.fetch_all(
+                f"SELECT {key_column}, {column} FROM {table} WHERE {column} IS NOT NULL"
+            ):
+                if not blob:
+                    continue
+                ad = secret.ad(kind, int(row_id))
+                try:
+                    opened.append(
+                        (table, key_column, column, int(row_id), ad, self.box.open(blob, ad))
+                    )
+                except secret.UndecryptableError:
+                    unreadable.append(f"{table} {row_id}")
+        if unreadable:
             raise StoreError(
                 "refusing to rotate: some secrets cannot be read under the current key "
-                f"({', '.join(undecryptable) or 'prowlarr'}); re-enter them first"
+                f"({', '.join(unreadable)}); re-enter them first"
             )
-
-        rotated = 0
         async with self.transaction() as conn:
-            for instance in instances:
+            for table, key_column, column, row_id, ad, plain in opened:
                 await conn.execute(
-                    "UPDATE instances SET password_enc = ? WHERE id = ?",
-                    (
-                        new_box.seal(instance.password, secret.ad("instance", instance.id)),
-                        instance.id,
-                    ),
+                    f"UPDATE {table} SET {column} = ? WHERE {key_column} = ?",
+                    (new_box.seal(plain, ad), row_id),
                 )
-                rotated += 1
-            if prowlarr is not None and prowlarr.api_key:
-                await conn.execute(
-                    "UPDATE prowlarr SET api_key_enc = ? WHERE id = 1",
-                    (new_box.seal(prowlarr.api_key, secret.ad("prowlarr", 1)),),
-                )
-                rotated += 1
         self.box = new_box
-        return rotated
+        return len(opened)
+
+
+#: Every sealed column: (table, its key, the column, the kind its
+#: associated data is bound to).
+SEALED = (
+    ("instances", "id", "password_enc", "instance"),
+    ("prowlarr", "id", "api_key_enc", "prowlarr"),
+    ("tmdb", "id", "api_key_enc", "tmdb"),
+    ("tracker_uploads", "tracker_id", "announce_enc", "upload"),
+    ("tracker_accounts", "tracker_id", "secret_enc", "tracker-account"),
+    ("tracker_accounts", "tracker_id", "session_enc", "tracker-session"),
+)

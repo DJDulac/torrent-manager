@@ -265,6 +265,64 @@ class Policy(APIModel):
         return self.min_seed_time is not None or self.min_ratio is not None
 
 
+ENGINE_GAZELLE = "gazelle"
+ENGINE_UNIT3D = "unit3d"
+AUTH_API_KEY = "api_key"
+AUTH_PASSWORD = "password"
+AUTH_COOKIE = "cookie"
+#: The site engines tm can log into, and how each can be authenticated,
+#: best first.
+ENGINE_AUTHS = {
+    ENGINE_GAZELLE: (AUTH_API_KEY, AUTH_PASSWORD),
+    ENGINE_UNIT3D: (AUTH_PASSWORD, AUTH_COOKIE),
+}
+
+
+class TrackerAccount(APIModel):
+    """Your account on a tracker's site. The secret — API key, password or
+    cookie — and the session a login returned never leave the store."""
+
+    engine: str = ""
+    base_url: str = ""
+    auth: str = ""
+    username: str = ""
+    secret: str = Field(default="", exclude=True)
+    session: dict[str, str] = Field(default_factory=dict, exclude=True)
+    has_secret: bool = False
+    undecryptable: bool = omit_empty(False)
+    enabled: bool = True
+    last_attempt_at: int = omit_empty(0)
+    last_success_at: int = omit_empty(0)
+    last_error: str = omit_empty("")
+
+
+class SiteIdentity(APIModel):
+    """How tm presents itself to tracker sites. Empty is tm's own
+    User-Agent, and no Accept-Language."""
+
+    user_agent: str = ""
+    accept_language: str = ""
+
+
+class TrackerStats(APIModel):
+    """One reading of your stats on a tracker's site. A figure the site does
+    not show is None, not 0."""
+
+    at: int = 0
+    uploaded: int | None = None
+    downloaded: int | None = None
+    ratio: float | None = None
+    required_ratio: float | None = None
+    # How much more can be downloaded before the ratio falls below the
+    # required one; None where there is no requirement or it is not shown.
+    buffer: int | None = None
+    bonus: float | None = None
+    seeding: int | None = None
+    leeching: int | None = None
+    hit_and_runs: int | None = None
+    user_class: str = ""
+
+
 class Tracker(APIModel):
     """A site, identified by its announce hosts. Distinct from an announce URL."""
 
@@ -286,6 +344,9 @@ class Tracker(APIModel):
     # How many library subcategories it has an answer for.
     allowed_subcategories: int = 0
     ignored_subcategories: int = 0
+    # Your account on its site, and the latest reading from it.
+    account: TrackerAccount | None = omit_empty(None)
+    site_stats: TrackerStats | None = omit_empty(None)
 
 
 class Category(APIModel):

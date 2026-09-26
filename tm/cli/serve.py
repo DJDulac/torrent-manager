@@ -26,6 +26,7 @@ from tm.library.worker import LibrarySync
 from tm.logging import get
 from tm.poller import Maintenance, Poller, RiskRunner
 from tm.qbit import Pool
+from tm.sites.worker import SiteStats
 from tm.sse import Hub
 from tm.store import Store
 from tm.upload import Service as UploadService
@@ -150,6 +151,7 @@ def serve(
         maintenance = Maintenance(store, cfg.database)
         library = LibrarySync(store)
         tmdb = TmdbLookup(store, poster_dir(cfg.database.path))
+        sites = SiteStats(store, hub)
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -165,6 +167,7 @@ def serve(
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
             library=library,
             tmdb=tmdb,
+            sites=sites,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
@@ -180,6 +183,8 @@ def serve(
                 # Reaches out to TMDB, so it stops with the other outbound
                 # workers under --no-poll.
                 ("tmdb-lookup", tmdb.run),
+                # Logs into tracker sites: outbound too.
+                ("site-stats", sites.run),
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")

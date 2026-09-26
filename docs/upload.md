@@ -6,15 +6,13 @@ wants.
 
 ## It prepares; it never submits
 
-There is no tracker login anywhere in this tool, no stored site password, and no
-per-site code. That is the *"No per-site HTML scraping, no bespoke login flows"* line in
-[the non-goals](overview.md#non-goals), and it is kept literally: what comes out of a
-preparation is a title, a category, a BBCode description and a `.torrent`, which you
-paste into the tracker's own form yourself.
+Preparing an upload logs into nothing and has no per-site code: what comes out is a
+title, a category, a BBCode description and a `.torrent`, which you paste into the
+tracker's own form yourself. (tm can log into a tracker's site to *read* your stats —
+see [trackers.md](trackers.md#your-account-on-the-site) — but never to submit anything.)
 
 The cost is one manual step. What it buys is that adding a tracker is a form rather than
-a release, no tracker credential is ever held, and nothing here can break because a site
-changed its HTML.
+a release, and nothing here can break because a site changed its upload form.
 
 ## What it can and cannot fill in
 

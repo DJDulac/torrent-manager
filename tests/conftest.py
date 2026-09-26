@@ -6,6 +6,7 @@ from datetime import datetime
 
 import httpx
 import pytest
+import structlog
 
 from tm import auth as tm_auth
 from tm import secret
@@ -21,6 +22,15 @@ from tm.store import Store
 from tm.upload import Service as UploadService
 
 PASSWORD = "hunter2hunter2"
+
+
+@pytest.fixture(autouse=True)
+def _logging_left_as_found():
+    """A command run under CliRunner configures logging onto its captured
+    stderr — cached, and closed once the command returns. Left in place,
+    the next test to log an error writes to a closed file."""
+    yield
+    structlog.reset_defaults()
 
 
 @pytest.fixture

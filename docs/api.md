@@ -215,6 +215,13 @@ PUT    /api/v1/trackers/{slug}           name, site; hosts listed are added
 DELETE /api/v1/trackers/{slug}           torrents keep existing, unattributed
 POST   /api/v1/trackers/{slug}/hosts     {host}: bind an announce host, re-attributing its torrents
 DELETE /api/v1/trackers/{slug}/hosts/{host}  unbind one of this tracker's hosts
+GET    /api/v1/site-identity             the User-Agent and Accept-Language sent to tracker sites, and tm's default
+PUT    /api/v1/site-identity             {user_agent, accept_language}; empty is tm's own
+GET    /api/v1/trackers/{slug}/account   your account on its site: engine, base_url, auth, username, has_secret, last_* — never the secret
+PUT    /api/v1/trackers/{slug}/account   {engine, base_url, auth, username, secret, enabled}; an empty secret keeps the stored one
+DELETE /api/v1/trackers/{slug}/account   forget it (readings stay)
+POST   /api/v1/trackers/{slug}/account/refresh  log in and read now; a refusal is a 502 saying why
+GET    /api/v1/trackers/{slug}/stats     readings from the site, newest first (?limit=)
 GET    /api/v1/trackers/{slug}/subcategories  every library subcategory with this tracker's answer
 PUT    /api/v1/trackers/{slug}/subcategories  {states: {subcategory id: allowed|ignored|unset}}
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …

@@ -8,6 +8,7 @@ connection pool, the transaction helper and the revision counter are shared.
 
 from __future__ import annotations
 
+from tm.store.accounts import AccountQueries, normalise_site_url
 from tm.store.audit import AuditQueries, AuditSummary
 from tm.store.auth import AuthQueries, Session, User
 from tm.store.base import (
@@ -87,6 +88,7 @@ class Store(
     BrowseQueries,
     TmdbQueries,
     ImageDomainQueries,
+    AccountQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -100,6 +102,7 @@ __all__ = [
     "TMDB_KINDS",
     "UNSORTED",
     "WORK_SORTS",
+    "AccountQueries",
     "AssignReport",
     "AuditSummary",
     "BrowseQueries",
@@ -150,6 +153,7 @@ __all__ = [
     "is_unregistered",
     "load_migrations",
     "normalise_host",
+    "normalise_site_url",
     "now",
     "placeholders",
     "registrable_domain",

@@ -124,6 +124,10 @@ $ tm tracker show example-hd
 $ tm tracker policy set example-hd --min-seed-time 72h --min-ratio 1.0 --hnr-window 14d
 $ tm tracker hosts add example-hd announce.example.org
 $ tm tracker unattributed                      # hosts with no tracker, by torrent count
+$ tm tracker account set example-hd --engine unit3d --auth password -u me   # asks for the secret
+$ tm tracker account show | refresh | remove example-hd
+$ tm tracker stats example-hd [-n 30]          # readings from the tracker's own site
+$ tm tracker browser show | set --user-agent "…" --accept-language "…"
 ```
 
 ### `tm content`
@@ -217,7 +221,9 @@ invocation has nothing to resolve a guid against. The CLI equivalent is to downl
 $ tm secret rotate --new-key-file ./new.key
 ```
 
-Re-encrypts every stored credential under a new key in one transaction. Refuses to run
+Re-encrypts every stored credential — instance passwords, the Prowlarr and TMDB keys,
+upload announce URLs, tracker site accounts and their sessions — under a new key in one
+transaction. Refuses to run
 while `serve` holds the database, and prints the new key's fingerprint so the config
 change can be verified.
 

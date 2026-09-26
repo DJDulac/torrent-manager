@@ -15,7 +15,7 @@ const expanded = new Set();
 export function render(list) {
   const tbody = $('#tracker-table tbody');
   if (!list.length) {
-    fill(tbody, el('tr', {}, el('td', { colspan: '8', class: 'empty' },
+    fill(tbody, el('tr', {}, el('td', { colspan: '10', class: 'empty' },
       'No trackers yet. They appear as torrents are attributed, or after a Prowlarr sync.')));
     return;
   }
@@ -24,7 +24,7 @@ export function render(list) {
   for (const k of list) {
     const isOpen = expanded.has(k.slug);
     const panel = el('tr', { hidden: !isOpen },
-      el('td', { colspan: '8' }, el('div', { class: 'tracker-panel' },
+      el('td', { colspan: '10' }, el('div', { class: 'tracker-panel' },
         el('p', { class: 'hint' }, 'Loading…'))));
 
     rows.push(el('tr', {},
@@ -45,7 +45,9 @@ export function render(list) {
       el('td', { class: 'num' }, fmt.bytes(k.uploaded)),
       el('td', {}, policySummary(k.policy)),
       el('td', { class: 'num' }, k.at_risk ? el('span', { class: 'badge warn' }, String(k.at_risk)) : '0'),
-      el('td', { class: 'num' }, k.breached ? el('span', { class: 'badge danger' }, String(k.breached)) : '0')));
+      el('td', { class: 'num' }, k.breached ? el('span', { class: 'badge danger' }, String(k.breached)) : '0'),
+      el('td', { class: 'num' }, siteRatio(k)),
+      el('td', { class: 'num' }, siteBuffer(k))));
     rows.push(panel);
 
     if (isOpen) loadTrackerPanel(k, panel);
@@ -149,6 +151,36 @@ function usageColumn(usage) {
             el('span', {}, t.tag),
             el('span', { class: 'id' }, String(t.torrents)))))
         : el('div', { class: 'hint' }, 'no tags'))));
+}
+
+/** The ratio the tracker's own site reports, with when it was read. */
+export function siteRatio(k) {
+  const s = k.site_stats;
+  if (!s) {
+    return k.account?.last_error
+      ? el('span', { class: 'badge warn', title: k.account.last_error }, 'failed')
+      : el('span', { class: 'hint' }, '—');
+  }
+  const low = s.required_ratio && s.ratio !== null && s.ratio !== undefined && s.ratio < s.required_ratio;
+  return el('span', {
+    class: low ? 'badge danger' : '',
+    title: `Read from the site ${fmt.ago(s.at)}`
+      + (s.required_ratio ? ` · required ${s.required_ratio}` : '')
+      + (k.account?.last_error ? ` · last attempt failed: ${k.account.last_error}` : ''),
+  }, ratioText(s));
+}
+
+/** A reading's ratio: ∞ with nothing downloaded, — when the site did not
+ *  show one. */
+export function ratioText(s) {
+  if (s.ratio !== null && s.ratio !== undefined) return s.ratio.toFixed(2);
+  return s.downloaded === 0 ? '∞' : '—';
+}
+
+export function siteBuffer(k) {
+  const s = k.site_stats;
+  if (!s || s.buffer === null || s.buffer === undefined) return el('span', { class: 'hint' }, '—');
+  return fmt.bytes(s.buffer);
 }
 
 export function policySummary(p) {

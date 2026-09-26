@@ -154,10 +154,14 @@ class TrackerQueries(StoreBase):
                    FROM tracker_subcategories GROUP BY tracker_id"""
             )
         }
+        accounts = await self.tracker_accounts()
+        readings = await self.latest_site_stats()
         for tracker in trackers:
             tracker.allowed_subcategories, tracker.ignored_subcategories = answers.get(
                 tracker.id, (0, 0)
             )
+            tracker.account = accounts.get(tracker.id)
+            tracker.site_stats = readings.get(tracker.id)
 
     async def upsert_tracker(self, tracker: Tracker) -> int:
         """Create or update a tracker by slug and return its id.

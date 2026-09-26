@@ -24,6 +24,7 @@ from tm.config import Config
 from tm.indexer import NotConfiguredError
 from tm.prowlarr import UnauthorisedError as ProwlarrUnauthorised
 from tm.qbit import BannedError, QbitError, UnauthorisedError
+from tm.sites import SiteError
 from tm.store import DuplicateError, InvalidError, NotFoundError, Store, StoreError
 
 __all__ = ["open_store", "run", "state_of"]
@@ -74,6 +75,15 @@ def run[T](body: Callable[[], Coroutine[Any, Any, T]]) -> T:
     except (UnauthorisedError, BannedError, ProwlarrUnauthorised) as err:
         typer.echo(f"tm: {err}", err=True)
         raise typer.Exit(EXIT_AUTH) from err
+    except SiteError as err:
+        # A tracker site: refused credentials are an auth problem, an
+        # unreachable site a reachability one, as for an instance.
+        typer.echo(f"tm: {err}", err=True)
+        if err.reason in ("auth", "captcha", "two_factor"):
+            raise typer.Exit(EXIT_AUTH) from err
+        if err.reason in ("network", "http"):
+            raise typer.Exit(EXIT_UNREACHABLE) from err
+        raise typer.Exit(EXIT_FAILURE) from err
     except QbitError as err:
         # Anything else from an instance is a reachability problem, which is
         # a different thing for a script to retry than a bad password.

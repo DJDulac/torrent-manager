@@ -41,6 +41,8 @@ class Deps:
     risk: Any = None
     library: Any = None
     tmdb: Any = None
+    # Reads your stats on tracker sites; see tm.sites.worker.
+    sites: Any = None
 
     async def aclose(self) -> None:
         """Release everything this owns, in dependency order.

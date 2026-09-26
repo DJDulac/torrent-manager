@@ -612,6 +612,71 @@ def test_a_tracker_answers_per_subcategory(browser: object, server: dict[str, st
     page.context.close()
 
 
+def test_a_site_account_is_saved_without_showing_its_secret(
+    browser: object, server: dict[str, str]
+) -> None:
+    """The engine decides the ways in; the secret goes in and never comes
+    back; a refresh that cannot reach the site says so on the page."""
+    slug = server["tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{slug}")
+    card = page.locator("#site-account")
+    playwright_api.expect(card).to_contain_text("Not set")
+
+    card.locator("select[aria-label='Site engine']").select_option("gazelle")
+    auths = card.locator("select[aria-label='How tm logs in'] option")
+    assert auths.evaluate_all("os => os.map(o => o.value)") == ["api_key", "password"]
+    card.locator("select[aria-label='Site engine']").select_option("unit3d")
+    assert auths.evaluate_all("os => os.map(o => o.value)") == ["password", "cookie"]
+
+    card.locator("select[aria-label='How tm logs in']").select_option("cookie")
+    playwright_api.expect(card.get_by_label("Username")).to_be_hidden()
+    card.get_by_label("Site", exact=True).fill("http://127.0.0.1:1")
+    card.get_by_label("Cookie").fill("laravel_session=very-secret-cookie")
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Account saved")
+    playwright_api.expect(card.get_by_label("Cookie")).to_have_attribute(
+        "placeholder", "stored — leave blank to keep"
+    )
+    assert "very-secret-cookie" not in page.content()
+
+    card.get_by_role("button", name="Refresh now").click()
+    playwright_api.expect(page.locator("#site-account .error-text")).to_contain_text(
+        "Last attempt failed: cannot reach"
+    )
+    # The refresh's own 502 is the point of this test, not a problem.
+    unexpected = [p for p in problems if "account/refresh" not in p and "status of 502" not in p]
+    assert not unexpected, "\n".join(unexpected)
+
+    page.get_by_role("button", name="Forget the account").click()
+    playwright_api.expect(page.locator("#site-account")).to_contain_text("Not set")
+    page.context.close()
+
+
+def test_the_browser_identity_copies_this_browser(
+    browser: object, server: dict[str, str]
+) -> None:
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers")
+    root = page.locator("#site-identity")
+    ua = root.get_by_label("User-Agent", exact=True)
+    playwright_api.expect(ua).to_have_attribute("placeholder", re.compile(r"^torrent-manager/"))
+    root.get_by_role("button", name="Use this browser's").first.click()
+    root.get_by_role("button", name="Use this browser's").last.click()
+    mine = page.evaluate("navigator.userAgent")
+    playwright_api.expect(ua).to_have_value(mine)
+    root.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Browser identity saved")
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        saved = client.get("/api/v1/site-identity").json()
+        assert saved["user_agent"] == mine and saved["accept_language"]
+        client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
+        client.put("/api/v1/site-identity", json={})
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 def test_adding_a_tracker_opens_its_page(browser: object, server: dict[str, str]) -> None:
     page, problems = _signed_in(browser, server, 1280)
     page.goto(f"{server['base']}/settings/trackers")
