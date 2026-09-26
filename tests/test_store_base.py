@@ -178,6 +178,53 @@ async def test_close_is_idempotent(tmp_path) -> None:
     await st.close()
 
 
+async def test_a_failed_commit_leaves_no_transaction_open(store: Store, monkeypatch) -> None:
+    """A COMMIT that fails must roll back. Left open, the connection kept
+    the write lock and every write after it failed until a restart."""
+    failed = False
+
+    async def failing_execute(conn, sql, *args, **kwargs):
+        nonlocal failed
+        if sql == "COMMIT" and not failed:
+            failed = True
+            raise sqlite3.OperationalError("cannot commit transaction - SQL statements in progress")
+        return await original(conn, sql, *args, **kwargs)
+
+    import aiosqlite
+
+    original = aiosqlite.Connection.execute
+    monkeypatch.setattr(aiosqlite.Connection, "execute", failing_execute)
+    with pytest.raises(sqlite3.OperationalError, match="in progress"):
+        await store.execute("CREATE TABLE t (x INTEGER)")
+    assert failed
+
+    # Every connection is usable again, the one that failed included.
+    for _ in range(8):
+        await store.execute("CREATE TABLE IF NOT EXISTS t (x INTEGER)")
+        await store.execute("INSERT INTO t VALUES (1)")
+
+
+async def test_a_new_database_reclaims_space_incrementally(store: Store) -> None:
+    """Set before WAL, or it never takes: the Go build's databases have it,
+    and a database this build creates must too."""
+    assert await store.fetch_value("PRAGMA auto_vacuum") == 2  # INCREMENTAL
+
+
+async def test_pruning_a_large_free_list_leaves_the_store_writable(store: Store) -> None:
+    """The nightly prune reclaims free pages with incremental_vacuum, which
+    frees one page per step. Run inside a transaction and never read to its
+    end, it made COMMIT fail — the night the server stopped writing."""
+    await store.execute("CREATE TABLE ballast (b BLOB)")
+    await store.execute_many("INSERT INTO ballast VALUES (?)", [(b"x" * 4000,) for _ in range(500)])
+    await store.execute("DROP TABLE ballast")
+    assert await store.fetch_value("PRAGMA freelist_count") > 100
+
+    await store.prune(retain_samples=1, retain_rollups=1, retain_audit=1)
+    assert await store.fetch_value("PRAGMA freelist_count") == 0, "the space was reclaimed"
+    for _ in range(8):
+        await store.execute("DELETE FROM sessions WHERE 0")
+
+
 # ── Revision ─────────────────────────────────────────────────────────────
 
 

@@ -314,5 +314,5 @@ class HistoryQueries(StoreBase):
         )
 
         for pragma in ("PRAGMA incremental_vacuum", "PRAGMA optimize"):
-            await self.execute(pragma)
+            await self.run_pragma(pragma)
         return out

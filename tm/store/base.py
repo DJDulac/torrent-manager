@@ -200,10 +200,13 @@ class StoreBase:
         # setting it again is harmless and keeps the code honest.
         await conn.execute(f"PRAGMA busy_timeout = {int(self._busy_timeout * 1000)}")
         if first:
+            # Before WAL: auto_vacuum only takes on a database with nothing
+            # in it yet, and switching to WAL writes the header. On an
+            # existing database it is a no-op, which is what it should be.
+            await conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             await conn.execute("PRAGMA journal_mode = WAL")
         await conn.execute("PRAGMA synchronous = NORMAL")
         await conn.execute("PRAGMA foreign_keys = ON")
-        await conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
 
     async def close(self) -> None:
         """Release the pool, checkpointing the WAL on the way out."""
@@ -259,11 +262,14 @@ class StoreBase:
             await conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
-            except BaseException:
-                await conn.execute("ROLLBACK")
-                raise
-            else:
                 await conn.execute("COMMIT")
+            except BaseException:
+                # The COMMIT itself can fail too. Whatever failed, the
+                # connection goes back to the pool out of any transaction:
+                # left in one, it would hold the write lock for good.
+                if conn.in_transaction:
+                    await conn.execute("ROLLBACK")
+                raise
 
     # ── Query helpers ────────────────────────────────────────────────────
 
@@ -286,6 +292,14 @@ class StoreBase:
         async with self.transaction() as conn:
             cursor = await conn.execute(sql, params)
             return cursor.rowcount
+
+    async def run_pragma(self, pragma: str) -> None:
+        """Run a maintenance pragma to completion, outside any transaction.
+
+        Some — ``incremental_vacuum`` — do their work one step at a time,
+        a row per step, and stop where their result stops being read."""
+        async with self._write_lock, self._conn() as conn, conn.execute(pragma) as cursor:
+            await cursor.fetchall()
 
     async def execute_many(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
         async with self.transaction() as conn:
