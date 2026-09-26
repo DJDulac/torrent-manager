@@ -527,3 +527,75 @@ def import_sharewood(
             )
 
     run(body)
+
+
+# ── Image sites ──────────────────────────────────────────────────────────
+
+images_app = typer.Typer(
+    help="Sites a presentation may load images from; the rest are held back.",
+    no_args_is_help=True,
+)
+library_app.add_typer(images_app, name="images")
+
+
+@images_app.command("list")
+def list_image_domains(ctx: typer.Context) -> None:
+    """Every decided site: allowed, or blocked for good."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            domains = await store.image_domains()
+        render(
+            state.output,
+            ["DOMAIN", "STATE"],
+            [[d.domain, d.state] for d in domains],
+            [d.model_dump() for d in domains],
+        )
+
+    run(body)
+
+
+def _decide(ctx: typer.Context, host: str, decision: str, exact: bool) -> None:
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            saved = await store.set_image_domain(host, decision, exact=exact)
+        typer.echo(f"{saved.domain}: {saved.state}")
+
+    run(body)
+
+
+ExactOption = Annotated[
+    bool, typer.Option("--exact", help="this host only, not the whole site it belongs to")
+]
+
+
+@images_app.command("allow")
+def allow_image_domain(
+    ctx: typer.Context, host: Annotated[str, typer.Argument()], exact: ExactOption = False
+) -> None:
+    """Show images from a site (images2.imgbox.com means imgbox.com)."""
+    _decide(ctx, host, "allowed", exact)
+
+
+@images_app.command("block")
+def block_image_domain(
+    ctx: typer.Context, host: Annotated[str, typer.Argument()], exact: ExactOption = False
+) -> None:
+    """Never show images from a site, and stop asking about it."""
+    _decide(ctx, host, "blocked", exact)
+
+
+@images_app.command("forget")
+def forget_image_domain(ctx: typer.Context, domain: Annotated[str, typer.Argument()]) -> None:
+    """Undecide a site: its images are held back and asked about again."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            await store.forget_image_domain(domain)
+        typer.echo(f"forgot {domain}")
+
+    run(body)

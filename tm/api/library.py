@@ -360,6 +360,33 @@ async def release_text(release_id: int, kind: str, deps: DepsDep) -> dict[str, s
     return {"kind": kind, "body": await deps.store.release_text(release_id, kind)}
 
 
+# ── Image sites ──────────────────────────────────────────────────────────
+
+
+@read.get("/image-domains")
+async def image_domains(deps: DepsDep) -> dict[str, Any]:
+    """The sites a presentation may load images from, and those blocked."""
+    return items([d.model_dump() for d in await deps.store.image_domains()])
+
+
+class ImageDomainBody(Body):
+    # A host or a URL; the site it belongs to is recorded unless exact.
+    host: str
+    state: str
+    exact: bool = False
+
+
+@write.put("/image-domains")
+async def set_image_domain(body: ImageDomainBody, deps: DepsDep) -> dict[str, Any]:
+    return (await deps.store.set_image_domain(body.host, body.state, exact=body.exact)).model_dump()
+
+
+@write.delete("/image-domains/{domain}")
+async def forget_image_domain(domain: str, deps: DepsDep) -> dict[str, bool]:
+    await deps.store.forget_image_domain(domain)
+    return {"ok": True}
+
+
 # ── TMDB ─────────────────────────────────────────────────────────────────
 
 

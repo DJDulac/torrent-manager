@@ -258,6 +258,7 @@
         <a data-tab="trackers" data-route href="settings/trackers">Trackers</a>
         <a data-tab="library" data-route href="settings/library">Library categories</a>
         <a data-tab="tmdb" data-route href="settings/tmdb">TMDB</a>
+        <a data-tab="images" data-route href="settings/images">Images</a>
         <a data-tab="prowlarr" data-route href="settings/prowlarr">Prowlarr</a>
         <a data-tab="account" data-route href="settings/account">Account</a>
         <a data-tab="audit" data-route href="settings/audit">Recent actions</a>
@@ -327,6 +328,16 @@
       <div class="card" data-tab-panel="tmdb" hidden>
         <h2>TMDB</h2>
         <div id="tmdb-settings"></div>
+      </div>
+
+      <div class="card" data-tab-panel="images" hidden>
+        <h2>Image sites</h2>
+        <p class="hint">A title's description embeds images hosted on other sites, and loading
+          one tells that site you are looking. Images are only loaded from sites allowed here.
+          A site not decided yet has its images held back, with a notice on the title's page to
+          allow or block it; a blocked site is not asked about again. A site covers its
+          subdomains, and the most specific entry wins.</p>
+        <div id="image-domains"></div>
       </div>
 
       <div class="card" data-tab-panel="prowlarr" hidden>

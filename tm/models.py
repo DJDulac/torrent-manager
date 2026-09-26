@@ -530,6 +530,19 @@ class ReleasePresence(APIModel):
     seen_at: int = 0
 
 
+IMAGE_ALLOWED = "allowed"
+IMAGE_BLOCKED = "blocked"
+IMAGE_STATES = (IMAGE_ALLOWED, IMAGE_BLOCKED)
+
+
+class ImageDomain(APIModel):
+    """A site a presentation's images may, or may not, be loaded from."""
+
+    domain: str = ""
+    state: str = ""
+    decided_at: int = 0
+
+
 class WorkText(APIModel):
     """One text attached to a work's release: an imported description
     (``sharewood``, ``lacale``) or NFO (``nfo``), or the screenshots pasted

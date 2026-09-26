@@ -16,6 +16,7 @@ import * as fmt from './format.js';
 import * as router from './router.js';
 import { openDialog, toast, reportError } from './actions.js';
 import * as bbcode from './bbcode.js';
+import * as imagePolicy from './image-policy.js';
 
 const SORTS = [
   ['title', 'Title'],
@@ -259,6 +260,7 @@ async function renderWork(mine, id, tab) {
   const [detail, texts] = await Promise.all([
     api.get(`library/works/${id}`),
     api.get(`library/works/${id}/texts`).then((r) => r.items || []),
+    imagePolicy.load(),
   ]);
   if (mine !== generation) return;
   const w = detail.work;
@@ -283,9 +285,17 @@ async function renderWork(mine, id, tab) {
 
   // Each panel is built the first time it is shown: the screenshots come
   // from other sites, and should not be fetched until asked for.
+  // A decision about an image site changes both image tabs: the one shown
+  // is redrawn at once, the other when next shown.
+  let currentTab = '';
+  const view = { choice: 0 };
+  view.imagesDecided = () => {
+    for (const key of ['description', 'screenshots']) delete panels[key].dataset.built;
+    select(currentTab);
+  };
   const builders = {
-    description: () => descriptionPanel(detail, texts),
-    screenshots: () => screenshotsPanel(detail, texts),
+    description: () => descriptionPanel(detail, texts, view),
+    screenshots: () => screenshotsPanel(detail, texts, view),
     releases: () => [
       detail.groups.length ? positionsCard(w, detail) : null,
       releasesCard(w, detail.releases),
@@ -316,6 +326,7 @@ async function renderWork(mine, id, tab) {
 
   const select = (requested) => {
     const key = WORK_TABS.some(([k]) => k === requested) ? requested : WORK_TABS[0][0];
+    currentTab = key;
     for (const [k] of WORK_TABS) {
       panels[k].hidden = k !== key;
       if (k === key) links[k].setAttribute('aria-current', 'page');
@@ -350,7 +361,7 @@ async function renderWork(mine, id, tab) {
 
 // ── Description ───────────────────────────────────────────────────────────
 
-function descriptionPanel(detail, texts) {
+function descriptionPanel(detail, texts, view) {
   const releases = new Map(detail.releases.map((r) => [r.id, r]));
   const byRelease = new Map();
   for (const t of texts) {
@@ -383,17 +394,26 @@ function descriptionPanel(detail, texts) {
 
   const shown = el('div', { class: 'bbcode' });
   const tools = el('div', { class: 'lib-desc-tools' });
+  const held = el('div');
   const choose = (option) => {
-    fill(shown, bbcode.render(option.body));
+    // Kept across a redraw after an image site is decided.
+    view.choice = options.indexOf(option);
+    const hosts = new Set();
+    fill(shown, bbcode.render(option.body, {
+      decide: imagePolicy.decide,
+      onHeld: (host) => hosts.add(host),
+    }));
+    fill(held, imagePolicy.notice([...hosts], view.imagesDecided));
     fill(tools,
       options.length > 1
         ? picker(options, option, choose)
         : el('span', { class: 'hint' }, TEXT_LABELS[option.kind]),
       nfoButton(option.release, byRelease));
   };
-  choose(options[0]);
+  choose(options[view.choice] || options[0]);
   return [synopsis, el('div', { class: 'card' },
     el('div', { class: 'lib-desc-head' }, el('h2', {}, 'Description'), tools),
+    held,
     shown)];
 }
 
@@ -428,16 +448,21 @@ function nfoButton(release, byRelease) {
 // Smaller than this on either side is a banner or an icon, not a picture.
 const MIN_IMAGE = 120;
 
-function screenshotsPanel(detail, texts) {
+function screenshotsPanel(detail, texts, view) {
   const names = new Map(detail.releases.map((r) => [r.id, r.name]));
   const order = { screenshots: 0, lacale: 1, sharewood: 2 };
   const seen = new Set();
   const found = [];
+  const held = new Set();
   for (const t of [...texts].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))) {
     if (t.kind === 'nfo') continue;
     for (const image of bbcode.images(t.body)) {
       if (seen.has(image.src)) continue;
       seen.add(image.src);
+      // Only images from allowed sites are requested at all.
+      const decision = imagePolicy.decide(image.src);
+      if (decision === imagePolicy.UNKNOWN) held.add(imagePolicy.hostOf(image.src));
+      if (decision !== imagePolicy.ALLOWED) continue;
       found.push({ ...image, release: names.get(t.release) || '' });
     }
   }
@@ -447,10 +472,14 @@ function screenshotsPanel(detail, texts) {
     el('h2', {}, 'Screenshots'),
     el('p', { class: 'hint' },
       'Pictures from the imported descriptions, and screenshots pasted when preparing an '
-      + 'upload. Small banners and icons are left out. They load from the sites that host them.'),
+      + 'upload. Small banners and icons are left out. They load from the sites that host '
+      + 'them, and only from sites you allowed.'),
+    imagePolicy.notice([...held], view.imagesDecided),
     status);
   if (!found.length) {
-    status.textContent = 'No images in this title\'s descriptions.';
+    status.textContent = held.size
+      ? 'No images from allowed sites.'
+      : 'No images in this title\'s descriptions.';
     return card;
   }
 

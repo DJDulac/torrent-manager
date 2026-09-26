@@ -412,6 +412,9 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 | `GET library/works?category=&q=&sort=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |
 | `GET library/works/{id}` | One title: every tracker's state and why, the season/volume tree, releases. |
 | `GET library/works/{id}/texts` | Every text of its releases: `{release, kind, body}` with kind `lacale`, `sharewood`, `nfo`, or `screenshots` (pasted when preparing an upload). |
+| `GET image-domains` | The decided image sites: `{domain, state, decided_at}`, state `allowed` or `blocked`. |
+| `PUT image-domains` | `{host, state, exact}`: decide a site. `host` may be a URL; it records its registrable domain unless `exact`. |
+| `DELETE image-domains/{domain}` | Undecide it: its images are held back and asked about again. |
 | `PUT library/works/{id}` | `{title, year, subcategory}`. Answers `{id}`, which differs when a move merged it. |
 | `POST library/works/merge` | `{into, works: […]}`. |
 | `PUT library/works/{id}/ignores` | `{trackers: {slug: true \| false \| null}}`. |

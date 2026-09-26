@@ -45,6 +45,7 @@ from tm.store.filter import (
 )
 from tm.store.history import SAMPLE_BUCKET, HistoryQueries, RollupPoint, Stats
 from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, registrable_domain
+from tm.store.images import ImageDomainQueries
 from tm.store.instances import InstanceQueries
 from tm.store.library import UNSORTED, LibraryQueries, slugify
 from tm.store.prowlarr import ProwlarrConfig, ProwlarrQueries
@@ -85,6 +86,7 @@ class Store(
     ReleaseQueries,
     BrowseQueries,
     TmdbQueries,
+    ImageDomainQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 

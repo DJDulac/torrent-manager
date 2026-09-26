@@ -185,7 +185,28 @@ whatever its setting; leaving its subcategories unset keeps it out of *without*.
 
 The BBCode is turned into page elements, never into HTML: a tag it does not know stays
 as text — release names are full of `[BDX]` and `[FR]` — and only an http(s) URL becomes
-a link or an image. Images load from the sites that host them, sent no referrer.
+a link or an image.
+
+### Image sites
+
+A description embeds images hosted elsewhere, and loading one tells that site you are
+looking. So images are only loaded from sites you allowed, in **Settings → Images**:
+
+- a site not decided yet has its images **held back** — nothing is requested from it —
+  and the Description and Screenshots tabs show a notice with **Allow** and **Block**;
+- **allowed** shows its images from then on, sent no referrer;
+- **blocked** leaves them out and the notice stops asking.
+
+A decision from the notice is about the whole site: allowing `images2.imgbox.com` records
+`imgbox.com`, which covers `thumbs2.imgbox.com` too. Settings can also record an exact
+host; the most specific entry wins. From the command line:
+
+```console
+$ tm library images list
+$ tm library images allow images2.imgbox.com      # imgbox.com
+$ tm library images block ads.imgbox.com --exact
+$ tm library images forget imgbox.com
+```
 
 ## TMDB
 

@@ -160,6 +160,7 @@ $ tm library unsort <ids…>
 $ tm library apply-mapping [video/movies]
 $ tm library work rename | move | merge
 $ tm library import-sharewood ./sync-sharewood [--dry-run] [--workers N]
+$ tm library images list | allow | block | forget
 ```
 
 A category is named by its path (`video/movies`) or id. `assign` exits **2** when setting

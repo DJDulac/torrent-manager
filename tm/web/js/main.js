@@ -18,6 +18,7 @@ import * as overview from './overview.js';
 import * as content from './content.js';
 import * as libraryAdmin from './library-admin.js';
 import * as library from './library.js';
+import * as imagePolicy from './image-policy.js';
 import * as fmt from './format.js';
 
 let table = null;
@@ -118,6 +119,7 @@ async function applyRoute(route) {
     if (tab === 'prowlarr') refreshProwlarr();
     if (tab === 'library' || tab === 'tmdb') libraryAdmin.refresh();
     if (tab === 'audit') refreshAudit();
+    if (tab === 'images') imagePolicy.renderSettings();
     if (tab === 'trackers') trackerSettings.show(route.param.split('/').slice(1).join('/'));
   }
   if (route.view === 'content') content.load({ open: route.param });

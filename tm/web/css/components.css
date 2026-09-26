@@ -399,3 +399,20 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .bbcode .bb-table { border-collapse: collapse; margin: var(--sp-2) auto; }
 .bbcode .bb-table td, .bbcode .bb-table th { padding: var(--sp-1) var(--sp-2); vertical-align: top; }
 .bbcode hr { border: none; border-top: 1px solid var(--border); margin: var(--sp-3) 0; }
+
+/* ── Image sites ─────────────────────────────────────────────────────── */
+
+.img-notice { margin: var(--sp-3) 0; padding: var(--sp-3); border: 1px solid var(--warn);
+  background: var(--warn-soft); border-radius: var(--radius); }
+.img-notice p { margin: 0 0 var(--sp-2); }
+.img-notice .hint { margin: var(--sp-2) 0 0; }
+.img-notice ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-1); }
+.img-notice li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.img-notice .mono { overflow-wrap: anywhere; }
+.img-notice-actions { display: flex; gap: var(--sp-1); }
+.bbcode .bb-img-held { display: inline-block; padding: var(--sp-1) var(--sp-2); font-size: var(--fs-sm);
+  color: var(--text-muted); border: 1px dashed var(--border); border-radius: var(--radius); }
+#image-domains .inline-form select { width: auto; flex: none; }
+#image-domains .inline-form label.checkbox { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; margin: 0; }
+#image-domains .inline-form label.checkbox input { width: auto; }
+#image-domains td select { width: auto; }

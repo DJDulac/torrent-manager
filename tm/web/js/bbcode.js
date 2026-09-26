@@ -108,10 +108,23 @@ export function parse(text) {
   return root;
 }
 
-/** Render BBCode into a fragment of DOM nodes. */
-export function render(text) {
+// How an image is treated: shown, left out, or held back with a note.
+// Set for the length of one render().
+let policy = { decide: () => 'allowed', onHeld: () => {} };
+
+/** Render BBCode into a fragment of DOM nodes.
+ *
+ *  ``decide(url)`` says what to do with each image — ``allowed`` loads it,
+ *  ``blocked`` leaves it out, anything else holds it back, unrequested, and
+ *  reports its host to ``onHeld``. By default every image is allowed. */
+export function render(text, { decide, onHeld } = {}) {
   const fragment = document.createDocumentFragment();
-  append(fragment, parse(text).children, '');
+  policy = { decide: decide || (() => 'allowed'), onHeld: onHeld || (() => {}) };
+  try {
+    append(fragment, parse(text).children, '');
+  } finally {
+    policy = { decide: () => 'allowed', onHeld: () => {} };
+  }
   return fragment;
 }
 
@@ -138,7 +151,14 @@ function build(node) {
   if (tag === 'hr') return el('hr');
   if (tag === 'img') {
     const src = safeURL(children[0]);
-    return src ? image(src) : null;
+    if (!src) return null;
+    const decision = policy.decide(src);
+    if (decision === 'allowed') return image(src);
+    if (decision === 'blocked') return null;
+    const host = new URL(src).hostname;
+    policy.onHeld(host);
+    // Nothing is requested from the site: a note in the image's place.
+    return el('span', { class: 'bb-img-held', title: src }, `image from ${host} not loaded`);
   }
   if (tag === 'code') return el('pre', { class: 'bb-code' }, children[0] || '');
   if (tag === '*') {

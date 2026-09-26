@@ -18,6 +18,7 @@ machine that has neither. To run it:
 from __future__ import annotations
 
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -48,6 +49,7 @@ PAGES = [
     ("settings", "/settings", "settings"),
     ("settings-library", "/settings/library", "settings"),
     ("settings-tmdb", "/settings/tmdb", "settings"),
+    ("settings-images", "/settings/images", "settings"),
     ("settings-trackers", "/settings/trackers", "settings"),
     ("settings-tracker", "/settings/trackers/{tracker}", "settings"),
     ("library", "/library", "library"),
@@ -98,6 +100,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
     _tm(env, "library", "category", "map", "video/series", "tv")
     _tm(env, "library", "sync")
     _describe_a_movie(root / "tm.db")
+    _tm(env, "library", "images", "allow", "img.example")
 
     log = (root / "serve.log").open("w")
     process = subprocess.Popen([*TM, "serve", "--no-poll"], env=env, stdout=log, stderr=log)
@@ -139,6 +142,7 @@ CALEWOOD = (
     "[img]javascript:alert(3)[/img]\n"
     "[url=https://img.example/full.png][img]https://img.example/thumb.png[/img][/url]\n"
     "[img]https://img.example/banner.png[/img]\n"
+    "[img]https://pics.held.example/held.png[/img] [img]https://cdn.spam.example/spam.png[/img]\n"
     "[table][tr][td][color=#b75ecf]Coloured[/color][/td][td][size=5]Large[/size][/td][/tr][/table]"
 )
 
@@ -328,7 +332,16 @@ def test_the_log_stayed_clean(
     assert "Traceback" not in text and '"error"' not in text, text[-2000:]
 
 
-SETTINGS_TABS = ["instances", "trackers", "library", "tmdb", "prowlarr", "account", "audit"]
+SETTINGS_TABS = [
+    "instances",
+    "trackers",
+    "library",
+    "tmdb",
+    "images",
+    "prowlarr",
+    "account",
+    "audit",
+]
 
 
 @pytest.mark.parametrize("tab", [*SETTINGS_TABS, "nonsense", ""])
@@ -411,7 +424,7 @@ def _serve_images(page: object) -> None:
             status=200, content_type="image/png", body=_png(*sizes.get(name, (1, 1)))
         )
 
-    page.route("https://img.example/**", fulfil)  # type: ignore[attr-defined]
+    page.route(re.compile(r"^https://[^/]*\.example/"), fulfil)  # type: ignore[attr-defined]
 
 
 def test_a_title_opens_on_its_calewood_description(browser: object, server: dict[str, str]) -> None:
@@ -440,6 +453,58 @@ def test_a_title_opens_on_its_calewood_description(browser: object, server: dict
     page.get_by_role("button", name="View NFO").click()
     playwright_api.expect(page.locator("#dialog-body pre")).to_have_text("╔══ THE NFO ══╗")
     page.locator("#dialog-confirm").click()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_images_wait_for_their_site_to_be_allowed(browser: object, server: dict[str, str]) -> None:
+    """An image from a site not decided yet is never requested: a notice
+    offers to allow or block the site. Allowing shows it; blocking hides it
+    and the notice stops asking."""
+    page, problems = _signed_in(browser, server, 1280)
+    asked: list[str] = []
+    page.on(
+        "request",
+        lambda r: (
+            re.match(r"https://(pics\.held|cdn\.spam)\.example/", r.url) and asked.append(r.url)
+        ),
+    )
+    page.goto(f"{server['base']}/library/work/{server['work']}")
+    panel = page.locator("[data-work-tab=description]")
+    notice = panel.locator(".img-notice")
+    playwright_api.expect(notice.locator("li")).to_have_count(2)
+    playwright_api.expect(panel.locator(".bb-img-held")).to_have_count(2)
+    assert asked == [], "nothing is loaded from an undecided site"
+
+    notice.locator("li", has_text="pics.held.example").get_by_role("button", name="Allow").click()
+    playwright_api.expect(
+        panel.locator("img[src='https://pics.held.example/held.png']")
+    ).to_have_count(1)
+    playwright_api.expect(notice.locator("li")).to_have_count(1)
+
+    notice.locator("li", has_text="cdn.spam.example").get_by_role("button", name="Block").click()
+    playwright_api.expect(panel.locator(".img-notice")).to_have_count(0)
+    playwright_api.expect(panel.locator(".bb-img-held")).to_have_count(0)
+
+    page.reload()
+    playwright_api.expect(
+        page.locator("[data-work-tab=description] .bbcode strong")
+    ).to_be_visible()
+    playwright_api.expect(page.locator(".img-notice")).to_have_count(0)
+    assert not any("spam" in url for url in asked), "a blocked site is never asked"
+
+    # Both decisions are listed in Settings, and can be undone there.
+    page.goto(f"{server['base']}/settings/images")
+    table = page.locator("#image-domain-table")
+    playwright_api.expect(table.locator("tr[data-domain='held.example'] select")).to_have_value(
+        "allowed"
+    )
+    playwright_api.expect(table.locator("tr[data-domain='spam.example'] select")).to_have_value(
+        "blocked"
+    )
+    for domain in ("held.example", "spam.example"):
+        page.get_by_role("button", name=f"Forget {domain}").click()
+        playwright_api.expect(table.locator(f"tr[data-domain='{domain}']")).to_have_count(0)
     assert not problems, "\n".join(problems)
     page.context.close()
 

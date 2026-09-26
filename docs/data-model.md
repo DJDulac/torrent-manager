@@ -327,6 +327,7 @@ Owned data: it exists nowhere else. See [library.md](library.md) for what it mea
 | `release_presence` | Presence known from an import, with the page and the date it was seen. |
 | `release_texts` | Descriptions and NFOs carried over from an import. |
 | `tmdb` | The TMDB key, sealed like an instance password, and the language. |
+| `image_domains` | Sites a presentation may load images from (`allowed`) or never (`blocked`); a site covers its subdomains. |
 | `tmdb_candidates` | Search results that were not a confident match, awaiting a pick. |
 
 ## Notes on specific decisions
