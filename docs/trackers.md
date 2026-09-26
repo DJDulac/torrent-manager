@@ -156,6 +156,27 @@ $ tm tracker stats blutopia -n 30
 $ tm tracker account remove blutopia                                      # readings stay
 ```
 
+## Downloading from the site
+
+A tracker with a site account can download a torrent by its id — the number in
+`https://tracker.example/torrents/<id>` — and add it to an instance, from its **Download**
+tab (`/settings/trackers/<slug>/download`) or the command line. UNIT3D sites for now;
+Gazelle says it is not supported yet.
+
+**Look up** downloads the `.torrent` with your account (the saved session, or a fresh
+login) and shows its name, size, file count, whether it is private, and which instances
+already hold it. You pick the instance, the category (read from that instance's
+qBittorrent), tags, and whether to add it stopped; **Add** sends it. The `.torrent` never
+reaches the browser — its announce URL carries your passkey — it waits on the server, for
+fifteen minutes, for the Add that uses it up. A page instead of a file (rules to accept
+first, a download ban) is reported with what it said. The add is audited with where it
+came from (`tracker:<slug>#<id>`), and a torrent already on the instance is reported as
+such rather than sent again.
+
+```console
+$ tm tracker download blutopia https://blutopia.cc/torrents/123 -i seedbox -c films [--paused]
+```
+
 ## Cross-seeding
 
 Two distinct things share the name, and the UI keeps them separate:

@@ -34,7 +34,15 @@ from tm.sites import (
     parse_size,
 )
 
-__all__ = ["login_message", "parse_cookie", "parse_login_form", "parse_ratio_bar", "read"]
+__all__ = [
+    "download",
+    "login_message",
+    "parse_cookie",
+    "parse_login_form",
+    "parse_ratio_bar",
+    "read",
+    "torrent_id",
+]
 
 _VOID = {
     "area",
@@ -397,3 +405,79 @@ async def read(
         if stats is None:
             raise SiteError("logged in, but the site still shows the login page", "auth")
         return Reading(stats, session=cookie_dict(http.cookies))
+
+
+# ── Downloading a .torrent ───────────────────────────────────────────────
+
+_TORRENT_ID = re.compile(r"(?:^|/torrents?/(?:download/)?)(\d+)(?:[/?#.]|$)")
+
+
+def torrent_id(text: str) -> int:
+    """The id in "123", or in a torrent's URL: …/torrents/123."""
+    value = text.strip()
+    match = re.fullmatch(r"\d+", value) or _TORRENT_ID.search(value)
+    if not match:
+        raise SiteError(f"{text!r} is not a torrent id or a …/torrents/<id> address", "parse")
+    return int(match.group(1) if match.lastindex else match.group(0))
+
+
+def _is_torrent(response: httpx.Response) -> bool:
+    kind = response.headers.get("content-type", "")
+    return "bittorrent" in kind or response.content[:1] == b"d"
+
+
+async def _fetch(http: httpx.AsyncClient, torrent: int) -> bytes | None:
+    """The .torrent, or None when the session is not logged in."""
+    response = await http.get(f"/torrents/download/{torrent}", follow_redirects=True)
+    if _logged_out(response):
+        return None
+    if response.status_code == 404:
+        raise SiteError(f"the site has no torrent {torrent}", "http")
+    if response.status_code >= 400:
+        raise SiteError(f"the download answered HTTP {response.status_code}", "http")
+    if not _is_torrent(response):
+        # A page instead of a file: rules to accept, a download ban, a
+        # torrent pending moderation. Say what it said.
+        message = login_message(response.text)
+        raise SiteError(
+            f"the site sent a page instead of the .torrent: {message}"
+            if message
+            else "the site sent a page instead of the .torrent",
+            "http",
+        )
+    return response.content
+
+
+async def download(
+    account: TrackerAccount,
+    torrent: int,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    login_delay: float = LOGIN_DELAY,
+    identity: SiteIdentity | None = None,
+) -> tuple[bytes, dict[str, str] | None]:
+    """(.torrent bytes, the session to keep, or None to leave it)."""
+    if account.auth == AUTH_COOKIE:
+        async with client(
+            account, transport=transport, cookies=parse_cookie(account.secret), identity=identity
+        ) as http:
+            data = await _fetch(http, torrent)
+            if data is None:
+                raise SiteError(
+                    "the session cookie is no longer logged in: paste a fresh one", "auth"
+                )
+            return data, None
+
+    async with client(
+        account, transport=transport, cookies=account.session, identity=identity
+    ) as http:
+        if account.session:
+            data = await _fetch(http, torrent)
+            if data is not None:
+                return data, cookie_dict(http.cookies)
+            http.cookies.clear()
+        await _login(http, account, login_delay)
+        data = await _fetch(http, torrent)
+        if data is None:
+            raise SiteError("logged in, but the site still shows the login page", "auth")
+        return data, cookie_dict(http.cookies)

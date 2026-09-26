@@ -4,17 +4,56 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import secrets
+import time
+from dataclasses import dataclass
 
 import httpx
 
 from tm import logging as tm_logging
-from tm.models import AUTH_PASSWORD, TrackerStats
-from tm.sites import LOGIN_DELAY, SiteError, Trace, read_stats
+from tm.models import AUTH_PASSWORD, ENGINE_UNIT3D, TrackerStats
+from tm.sites import LOGIN_DELAY, SiteError, Trace, read_stats, unit3d
 from tm.sse import EVENT_TRACKER, Hub
-from tm.store import Store
+from tm.store import NotFoundError, Store
 from tm.store.base import now
+from tm.torrentfile.bencode import BencodeError
+from tm.torrentfile.meta import parse_meta
 
-__all__ = ["EVERY", "SiteStats"]
+__all__ = ["DOWNLOADABLE", "EVERY", "Fetched", "SiteStats"]
+
+#: The engines a .torrent can be downloaded from, by id.
+DOWNLOADABLE = (ENGINE_UNIT3D,)
+#: How long a looked-up .torrent waits for its Add; then look it up again.
+FETCHED_TTL = 15 * 60
+
+
+@dataclass(slots=True)
+class Fetched:
+    """A .torrent downloaded from a site and held for its Add. The bytes
+    stay here: its announce URL carries your passkey."""
+
+    token: str
+    tracker_id: int
+    torrent_id: int
+    infohash: str
+    name: str
+    size: int
+    files: int
+    private: bool
+    data: bytes = b""
+    at: float = 0.0
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "token": self.token,
+            "torrent_id": self.torrent_id,
+            "infohash": self.infohash,
+            "name": self.name,
+            "size": self.size,
+            "files": self.files,
+            "private": self.private,
+        }
+
 
 #: How often each account is read.
 EVERY = 24 * 3600
@@ -43,6 +82,7 @@ class SiteStats:
         # One login at a time per tracker: the button and the daily pass
         # must not both log in with the same session.
         self._locks: dict[int, asyncio.Lock] = {}
+        self._fetched: dict[str, Fetched] = {}
 
     def trigger(self) -> None:
         self._wake.set()
@@ -104,6 +144,73 @@ class SiteStats:
             self._log.info("site stats read", tracker=tracker_id, ratio=stats.ratio)
             self._publish()
             return stats
+
+    async def fetch_torrent(self, tracker_id: int, text: str) -> Fetched:
+        """Download a torrent by its id on the site — or its address — and
+        hold it for :meth:`take`."""
+        lock = self._locks.setdefault(tracker_id, asyncio.Lock())
+        async with lock:
+            account = await self.store.get_tracker_account(tracker_id, open_secrets=True)
+            if account.engine not in DOWNLOADABLE:
+                raise SiteError(
+                    f"downloading from {account.engine} sites is not supported yet", "parse"
+                )
+            if account.undecryptable:
+                raise SiteError("the stored credential cannot be decrypted: enter it again", "auth")
+            number = unit3d.torrent_id(text)
+            try:
+                data, session = await unit3d.download(
+                    account,
+                    number,
+                    transport=self.transport,
+                    login_delay=self.login_delay,
+                    identity=await self.store.site_identity(),
+                )
+            except httpx.HTTPError as err:
+                raise SiteError(f"cannot reach {account.base_url}: {err}", "network") from err
+            except SiteError as err:
+                if err.reason == "auth" and account.auth == AUTH_PASSWORD:
+                    await self.store.save_site_session(tracker_id, {})
+                raise
+            if session is not None:
+                await self.store.save_site_session(tracker_id, session)
+        try:
+            meta = parse_meta(data)
+        except BencodeError as err:
+            raise SiteError(f"the site's file is not a .torrent: {err}", "parse") from err
+        self._prune()
+        fetched = Fetched(
+            token=secrets.token_urlsafe(18),
+            tracker_id=tracker_id,
+            torrent_id=number,
+            infohash=meta.infohash,
+            name=meta.name,
+            size=meta.total_length,
+            files=len(meta.content_files),
+            private=meta.private,
+            data=data,
+            at=time.monotonic(),
+        )
+        self._fetched[fetched.token] = fetched
+        self._log.info("torrent fetched", tracker=tracker_id, torrent=number)
+        return fetched
+
+    def take(self, token: str, tracker_id: int) -> Fetched:
+        """The torrent a look-up held, once: an Add uses it up."""
+        self._prune()
+        fetched = self._fetched.get(token)
+        if fetched is None or fetched.tracker_id != tracker_id:
+            raise NotFoundError("that look-up has expired: look the torrent up again")
+        del self._fetched[token]
+        return fetched
+
+    def _prune(self) -> None:
+        cutoff = time.monotonic() - FETCHED_TTL
+        for token in [t for t, f in self._fetched.items() if f.at < cutoff]:
+            del self._fetched[token]
+        # A handful at most is ever waiting; this bounds a flood.
+        while len(self._fetched) > 32:
+            del self._fetched[next(iter(self._fetched))]
 
     def _publish(self) -> None:
         if self.hub is not None:

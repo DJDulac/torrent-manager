@@ -232,6 +232,15 @@ class TorrentQueries(StoreBase):
         for item in items:
             item.cross_seed_count = counts.get(item.hash, 0)
 
+    async def holders(self, infohash: str) -> list[tuple[int, str]]:
+        """(instance id, name) of every instance holding this infohash."""
+        rows = await self.fetch_all(
+            """SELECT i.id, i.name FROM torrents t JOIN instances i ON i.id = t.instance_id
+               WHERE t.infohash = ? ORDER BY i.name""",
+            (infohash.lower(),),
+        )
+        return [(int(r[0]), str(r[1])) for r in rows]
+
     async def get_torrent(self, ref: TorrentRef) -> Torrent:
         """Read one torrent by its identity."""
         row = await self.fetch_one(

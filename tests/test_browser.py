@@ -17,6 +17,7 @@ machine that has neither. To run it:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -53,6 +54,7 @@ PAGES = [
     ("settings-trackers", "/settings/trackers", "settings"),
     ("settings-tracker", "/settings/trackers/{tracker}", "settings"),
     ("settings-tracker-account", "/settings/trackers/{read_tracker}/account", "settings"),
+    ("settings-tracker-download", "/settings/trackers/{unit3d_tracker}/download", "settings"),
     ("library", "/library", "library"),
     ("library-category", "/library/video", "library"),
     ("library-subcategory", "/library/video/movies", "library"),
@@ -102,6 +104,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
     _tm(env, "library", "sync")
     _describe_a_movie(root / "tm.db")
     read_tracker = _read_a_tracker(root / "tm.db")
+    unit3d_tracker = _a_unit3d_account(root / "tm.db")
     _tm(env, "library", "images", "allow", "img.example")
 
     log = (root / "serve.log").open("w")
@@ -130,6 +133,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
             "work": str(works["items"][0]["id"]),
             "tracker": trackers[0]["slug"],
             "read_tracker": read_tracker,
+            "unit3d_tracker": unit3d_tracker,
         }
     finally:
         process.terminate()
@@ -204,6 +208,27 @@ def _read_a_tracker(db: Path) -> str:
                 )
                 for i in range(6)
             ],
+        )
+        conn.commit()
+        return str(slug)
+    finally:
+        conn.close()
+
+
+def _a_unit3d_account(db: Path) -> str:
+    """A UNIT3D account on the third tracker, disabled: for the Download
+    tab, whose calls the test answers itself."""
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    try:
+        tracker_id, slug = conn.execute(
+            "SELECT id, slug FROM trackers ORDER BY name LIMIT 1 OFFSET 2"
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO tracker_accounts (tracker_id, engine, base_url, auth, username, enabled)
+               VALUES (?, 'unit3d', 'https://unit3d.example', 'password', 'me', 0)""",
+            (tracker_id,),
         )
         conn.commit()
         return str(slug)
@@ -781,6 +806,85 @@ def test_a_trackers_page_is_in_tabs(browser: object, server: dict[str, str]) -> 
     page.locator(f"#library-root a[href$='/trackers/{slug}/library']").click()
     page.wait_for_url(f"**/settings/trackers/{slug}/library")
     playwright_api.expect(page.locator("#tracker-subcategories")).to_be_visible()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_the_download_tab(browser: object, server: dict[str, str]) -> None:
+    """No account, an engine that cannot download, and the UNIT3D flow:
+    look up, choose instance and category, add. tm's own lookup and add
+    calls are answered here — they reach a real site otherwise."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{server['tracker']}/download")
+    playwright_api.expect(page.locator("#site-download")).to_contain_text(
+        "set it up in Site account"
+    )
+    page.goto(f"{server['base']}/settings/trackers/{server['read_tracker']}/download")
+    playwright_api.expect(page.locator("#site-download")).to_contain_text("not supported yet")
+
+    slug = server["unit3d_tracker"]
+    sent: list[dict] = []
+
+    def lookup(route: object) -> None:
+        body = json.loads(route.request.post_data)  # type: ignore[attr-defined]
+        assert body == {"torrent": "https://unit3d.example/torrents/123"}
+        route.fulfill(  # type: ignore[attr-defined]
+            json={
+                "token": "tok-1",
+                "torrent_id": 123,
+                "infohash": "ab" * 20,
+                "name": "Some.Movie.2024.1080p",
+                "size": 8 * 1024**3,
+                "files": 3,
+                "private": True,
+                "held": [{"instance": 2, "name": "elsewhere"}],
+            }
+        )
+
+    def add(route: object) -> None:
+        sent.append(json.loads(route.request.post_data))  # type: ignore[attr-defined]
+        route.fulfill(  # type: ignore[attr-defined]
+            json={
+                "added": [{"hash": "ab" * 20, "name": "Some.Movie.2024.1080p"}],
+                "duplicates": [],
+                "failed": [],
+            }
+        )
+
+    page.route(f"**/api/v1/trackers/{slug}/download/lookup", lookup)
+    page.route(f"**/api/v1/trackers/{slug}/download", add)
+    page.route(
+        "**/api/v1/instances/*/preferences",
+        lambda route: route.fulfill(
+            json={
+                "save_path": "/data",
+                "categories": {"films": "/data/films", "tv": ""},
+                "tags": [],
+                "allowed_paths": [],
+            }
+        ),
+    )
+    page.goto(f"{server['base']}/settings/trackers/{slug}/download")
+    card = page.locator("#site-download")
+    card.get_by_label("Torrent id or address").fill("https://unit3d.example/torrents/123")
+    card.get_by_role("button", name="Look up").click()
+    preview = card.locator(".download-preview")
+    playwright_api.expect(preview.locator("h3")).to_have_text("Some.Movie.2024.1080p")
+    playwright_api.expect(preview).to_contain_text("8.0 GiB · 3 files · #123")
+    playwright_api.expect(preview).to_contain_text("Already on elsewhere")
+    playwright_api.expect(preview.get_by_label("Category").locator("option")).to_have_count(3)
+    preview.get_by_label("Category").select_option("films")
+    preview.get_by_label("Tags").fill("new, fr")
+    preview.get_by_role("button", name="Add").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Added to")
+    assert sent and sent[0]["token"] == "tok-1" and sent[0]["category"] == "films"
+    assert sent[0]["tags"] == ["new", "fr"] and sent[0]["paused"] is False
+    playwright_api.expect(card.locator(".download-preview")).to_have_count(0)
+
+    # The instance and category are remembered for this tracker.
+    card.get_by_label("Torrent id or address").fill("https://unit3d.example/torrents/123")
+    card.get_by_role("button", name="Look up").click()
+    playwright_api.expect(card.get_by_label("Category")).to_have_value("films")
     assert not problems, "\n".join(problems)
     page.context.close()
 

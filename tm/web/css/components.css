@@ -417,3 +417,8 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 #image-domains .inline-form label.checkbox input { width: auto; }
 #image-domains td select { width: auto; }
 #tracker-settings-page .site-history h3 { margin: var(--sp-4) 0 var(--sp-1); font-size: var(--fs-md); }
+.download-result { margin-top: var(--sp-3); }
+.download-preview { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.download-preview h3 { margin: 0 0 var(--sp-1); overflow-wrap: anywhere; font-size: var(--fs-md); }
+.download-preview .mono { overflow-wrap: anywhere; }
+.download-preview .field-row select { width: 100%; }

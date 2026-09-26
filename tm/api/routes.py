@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from tm import action as tm_action
 from tm import auth as tm_auth
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
@@ -547,6 +548,58 @@ async def refresh_account(slug: str, deps: DepsDep) -> dict[str, Any]:
         raise NotImplementedYetError("reading tracker sites is not running")
     tracker = await deps.store.get_tracker(slug)
     return (await deps.sites.refresh(tracker.id)).model_dump()
+
+
+# ── Downloading from the site ────────────────────────────────────────────
+
+
+class LookupBody(Body):
+    # The id on the site, or the torrent's address there.
+    torrent: str
+
+
+@write.post("/trackers/{slug}/download/lookup")
+async def lookup_torrent(slug: str, body: LookupBody, deps: DepsDep) -> dict[str, Any]:
+    """Download a torrent from the site with your account and describe it.
+    The file stays on the server, under the returned token, for the Add:
+    its announce URL carries your passkey."""
+    if deps.sites is None:
+        raise NotImplementedYetError("reading tracker sites is not running")
+    tracker = await deps.store.get_tracker(slug)
+    fetched = await deps.sites.fetch_torrent(tracker.id, body.torrent)
+    held = await deps.store.holders(fetched.infohash)
+    return {**fetched.as_json(), "held": [{"instance": i, "name": n} for i, n in held]}
+
+
+class DownloadBody(Body):
+    token: str
+    instance: int
+    category: str = ""
+    tags: list[str] = []
+    save_path: str = ""
+    paused: bool = False
+
+
+@write.post("/trackers/{slug}/download")
+async def download_torrent(slug: str, body: DownloadBody, deps: DepsDep) -> dict[str, Any]:
+    """Add a looked-up torrent to an instance."""
+    if deps.sites is None or deps.actions is None:
+        raise NotImplementedYetError("adding torrents is not available in this process")
+    tracker = await deps.store.get_tracker(slug)
+    fetched = deps.sites.take(body.token, tracker.id)
+    result = await deps.actions.add(
+        tm_action.AddRequest(
+            instance=body.instance,
+            sources=[tm_action.AddSource(name=fetched.name, data=fetched.data)],
+            category=body.category.strip(),
+            tags=[t.strip() for t in body.tags if t.strip()],
+            save_path=body.save_path.strip(),
+            paused=body.paused,
+            actor="ui",
+            origin=f"tracker:{slug}#{fetched.torrent_id}",
+        )
+    )
+    return result.as_json()
 
 
 @read.get("/trackers/{slug}/stats")

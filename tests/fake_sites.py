@@ -18,6 +18,31 @@ TIB = 1024**4
 GIB = 1024**3
 
 
+def make_torrent(name: str, *, passkey: str = "PASSKEY123", size: int = 1000) -> bytes:
+    """A small single-file .torrent announcing with a passkey, as a private
+    tracker's download is."""
+    from tm.torrentfile.bencode import encode
+
+    return encode(
+        {
+            b"announce": f"https://unit3d.test/announce/{passkey}".encode(),
+            b"info": {
+                b"name": name.encode(),
+                b"length": size,
+                b"piece length": 16384,
+                b"pieces": b"\x01" * 20,
+                b"private": 1,
+            },
+        }
+    )
+
+
+#: What the fake UNIT3D serves at /torrents/download/<id>.
+DOWNLOADS = {123: make_torrent("Some.Movie.2024.1080p"), 124: make_torrent("Another.Show.S01")}
+#: A torrent the site answers with a page instead: rules to accept first.
+RULES_FIRST = 666
+
+
 class FakeGazelle:
     def __init__(self, *, api_key: str = "key-123", password: str = "pw") -> None:
         self.api_key = api_key
@@ -141,6 +166,7 @@ class FakeUnit3d:
         self.flash = ""
         # Every request's User-Agent and Accept-Language.
         self.seen: list[tuple[str, str]] = []
+        self.downloads: list[int] = []
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -228,6 +254,22 @@ class FakeUnit3d:
         if path == "/":
             return httpx.Response(
                 200, text=f"<html><body>{self.theme}<main>Home</main></body></html>"
+            )
+        if path.startswith("/torrents/download/"):
+            number = int(path.rsplit("/", 1)[1])
+            if number == RULES_FIRST:
+                return httpx.Response(
+                    200,
+                    text='<div class="alert alert-warning">You must accept the rules before '
+                    "downloading.</div>",
+                )
+            if number not in DOWNLOADS:
+                return httpx.Response(404, text="Not Found")
+            self.downloads.append(number)
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/x-bittorrent"},
+                content=DOWNLOADS[number],
             )
         if path == "/users/me":
             return httpx.Response(

@@ -162,6 +162,7 @@ async function refreshReference() {
     search.setTrackers(trackers);
     settings.renderInstances(instances);
     trackersPage.render(trackers);
+    trackerSettings.setInstances(instances);
     trackerSettings.setTrackers(trackers);
     overview.refresh(instances, trackers);
     content.setTrackers(trackers);

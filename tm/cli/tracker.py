@@ -10,13 +10,16 @@ from urllib.parse import urlsplit
 
 import typer
 
-from tm.cli import app
+from tm.action import AddRequest, AddSource, Dispatcher
+from tm.cli import EXIT_FAILURE, app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.indexer import SearchRequest, Service
 from tm.models import ENGINE_AUTHS, TRACKER_STATES, Policy, SiteIdentity, Tracker, TrackerStats
+from tm.qbit import Pool
 from tm.sites import USER_AGENT, Trace
 from tm.sites.worker import SiteStats
+from tm.sse import Hub
 from tm.store import ProwlarrConfig
 
 tracker_app = typer.Typer(help="Trackers, their hosts and their policies.", no_args_is_help=True)
@@ -484,6 +487,60 @@ def _save_pages(directory: Path, trace: Trace) -> None:
         target.write_text(f"<!-- {url} -->\n{text}", encoding="utf-8")
         target.chmod(0o600)
     typer.echo(f"saved {len(trace)} pages in {directory}", err=True)
+
+
+@tracker_app.command("download")
+def download_torrent(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    torrent: Annotated[
+        str, typer.Argument(help="its id on the site, or its …/torrents/<id> address")
+    ],
+    instance: Annotated[str, typer.Option("--instance", "-i", help="instance name or id")],
+    category: Annotated[str, typer.Option("--category", "-c")] = "",
+    tags: Annotated[str, typer.Option("--tags", help="comma separated")] = "",
+    save_path: Annotated[str, typer.Option("--save-path")] = "",
+    paused: Annotated[bool, typer.Option("--paused", help="add it stopped")] = False,
+) -> None:
+    """Download a torrent from the tracker's site with your account there,
+    and add it to an instance. UNIT3D sites for now."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            target = await store.resolve_instance(instance)
+            sites = SiteStats(store)
+            fetched = await sites.fetch_torrent(tracker.id, torrent)
+            pool = Pool()
+            try:
+                dispatcher = Dispatcher(store, pool, Hub(), state.cfg.actions, state.cfg.poll)
+                result = await dispatcher.add(
+                    AddRequest(
+                        instance=target.id,
+                        sources=[AddSource(name=fetched.name, data=fetched.data)],
+                        category=category,
+                        tags=[t.strip() for t in tags.split(",") if t.strip()],
+                        save_path=save_path,
+                        paused=paused,
+                        actor="cli",
+                        origin=f"tracker:{slug}#{fetched.torrent_id}",
+                    )
+                )
+            finally:
+                await pool.aclose()
+        if state.output == "json":
+            render(state.output, [], [], result.as_json())
+        for item in result.added:
+            typer.echo(f"added {item['name']} to {target.name}")
+        for item in result.duplicates:
+            typer.echo(f"already on {target.name}: {item['name']}")
+        for item in result.failed:
+            typer.echo(f"tm: {item['source']}: {item['error']}", err=True)
+        if result.failed:
+            raise typer.Exit(EXIT_FAILURE)
+
+    run(body)
 
 
 @tracker_app.command("stats")

@@ -37,10 +37,15 @@ const PAGE_TABS = [
   ['policy', 'Policy'],
   ['library', 'Library'],
   ['upload', 'Upload'],
+  ['download', 'Download'],
 ];
+
+// The engines a torrent can be downloaded from by id; see tm/sites/worker.py.
+const DOWNLOADABLE = ['unit3d'];
 
 let onChanged = () => {};
 let trackers = [];
+let instances = [];
 let unattributed = [];
 // What follows /settings/trackers/ — "<slug>" or "<slug>/<tab>" — or ''
 // for the list.
@@ -66,6 +71,10 @@ export function bind(handler) {
 export function setTrackers(list) {
   trackers = list || [];
   renderList();
+}
+
+export function setInstances(list) {
+  instances = list || [];
 }
 
 export function setUnattributed(list) {
@@ -277,6 +286,7 @@ async function loadPage(slug, tab) {
     policy: [policyCard(tracker)],
     library: [subcategoriesCard(tracker, subs.items || [])],
     upload: [announceCard(tracker, upload.template), uploadCard(tracker, upload.template, upload.defaults)],
+    download: [downloadCard(tracker)],
   };
   const answered = tracker.allowed_subcategories + tracker.ignored_subcategories;
   const labels = {
@@ -620,6 +630,133 @@ function statsTable(history) {
       el('td', { class: 'num' }, num(s.seeding)),
       el('td', { class: 'num' }, num(s.leeching)),
       el('td', { class: 'num' }, num(s.hit_and_runs)))))));
+}
+
+// ── Downloading from the site ─────────────────────────────────────────────
+
+// The instance and category last used for a tracker, remembered in this
+// browser only: a convenience, not a setting.
+function remembered(slug) {
+  try {
+    return JSON.parse(localStorage.getItem(`tm-download-${slug}`) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function remember(slug, value) {
+  try {
+    localStorage.setItem(`tm-download-${slug}`, JSON.stringify(value));
+  } catch {
+    // Private windows and blocked storage: nothing to remember.
+  }
+}
+
+function downloadCard(tracker) {
+  const card = el('div', { class: 'card', id: 'site-download' }, el('h2', {}, 'Download'));
+  const account = tracker.account;
+  if (!account) {
+    card.append(el('p', { class: 'hint' }, 'tm downloads with your account on the site: set it up in ',
+      el('a', { href: pageHref(tracker.slug, 'account'), 'data-route': '' }, 'Site account'), ' first.'));
+    return card;
+  }
+  if (!DOWNLOADABLE.includes(account.engine)) {
+    card.append(el('p', { class: 'hint' },
+      `Downloading from ${ENGINES[account.engine]?.label || account.engine} sites is not supported yet: UNIT3D only.`));
+    return card;
+  }
+  const enc = encodeURIComponent(tracker.slug);
+  const input = el('input', { type: 'text', placeholder: `123, or ${account.base_url}/torrents/123`,
+    'aria-label': 'Torrent id or address', autocomplete: 'off' });
+  const result = el('div', { class: 'download-result' });
+  const lookup = el('form', { class: 'inline-form' }, input,
+    el('button', { class: 'primary small', type: 'submit' }, 'Look up'));
+  on(lookup, 'submit', async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    fill(result, el('p', { class: 'hint' }, 'Downloading the .torrent…'));
+    try {
+      const found = await api.post(`trackers/${enc}/download/lookup`, { torrent: input.value.trim() });
+      fill(result, preview(tracker, found, () => { fill(result); input.value = ''; input.focus(); }));
+    } catch (err) {
+      fill(result, el('p', { class: 'error-text', role: 'status' }, err.message));
+    }
+  });
+  card.append(
+    el('p', { class: 'hint' },
+      'A torrent\'s id is the number in its address on the site: ',
+      el('span', { class: 'mono' }, `${account.base_url}/torrents/`, el('b', {}, 'id')),
+      '. tm downloads it with your account and adds it to an instance.'),
+    lookup,
+    result);
+  return card;
+}
+
+function preview(tracker, found, done) {
+  const enc = encodeURIComponent(tracker.slug);
+  const last = remembered(tracker.slug);
+  const instance = el('select', { 'aria-label': 'Instance' },
+    instances.map((i) => el('option', { value: String(i.id), selected: i.id === last.instance }, i.name)));
+  const category = el('select', { 'aria-label': 'Category' });
+  const tags = el('input', { type: 'text', placeholder: 'comma separated', 'aria-label': 'Tags' });
+  const paused = el('input', { type: 'checkbox' });
+
+  const loadCategories = async () => {
+    fill(category, el('option', { value: '' }, '(no category)'));
+    try {
+      const prefs = await api.get(`instances/${instance.value}/preferences`);
+      for (const name of Object.keys(prefs.categories || {}).sort()) {
+        category.append(el('option', { value: name, selected: name === last.category }, name));
+      }
+    } catch (err) {
+      reportError(err, 'Could not read the instance\'s categories');
+    }
+  };
+  instance.addEventListener('change', loadCategories);
+  if (instances.length) loadCategories();
+
+  const held = found.held || [];
+  const add = el('form', {},
+    el('div', { class: 'field-row' },
+      el('label', {}, 'Instance', instance),
+      el('label', {}, 'Category', category)),
+    el('label', {}, 'Tags', tags),
+    el('label', { class: 'checkbox' }, paused, el('span', {}, 'Add it stopped')),
+    el('div', { class: 'card-actions' },
+      el('button', { class: 'primary small', type: 'submit', disabled: !instances.length }, 'Add'),
+      el('button', { class: 'small ghost', type: 'button', onClick: done }, 'Cancel')));
+  on(add, 'submit', async (e) => {
+    e.preventDefault();
+    remember(tracker.slug, { instance: Number(instance.value), category: category.value });
+    try {
+      const res = await api.post(`trackers/${enc}/download`, {
+        token: found.token,
+        instance: Number(instance.value),
+        category: category.value,
+        tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean),
+        paused: paused.checked,
+      });
+      const where = instance.options[instance.selectedIndex]?.text || 'the instance';
+      if (res.added?.length) toast('ok', `Added to ${where}`, found.name);
+      else if (res.duplicates?.length) toast('warn', `Already on ${where}`, found.name);
+      else toast('error', 'Not added', (res.failed || []).map((f) => f.error).join('; '));
+      done();
+    } catch (err) {
+      reportError(err, 'Could not add it');
+    }
+  });
+
+  return el('div', { class: 'download-preview' },
+    el('h3', {}, found.name),
+    el('p', { class: 'hint' },
+      `${fmt.bytes(found.size)} · ${fmt.plural(found.files, 'file')} · #${found.torrent_id}`,
+      found.private ? '' : ' · not private',
+      el('br'), el('span', { class: 'mono' }, found.infohash)),
+    held.length
+      ? el('p', { class: 'badge warn' }, `Already on ${held.map((h) => h.name).join(', ')}`)
+      : null,
+    instances.length ? null : el('p', { class: 'error-text' }, 'No qBittorrent instance to add it to.'),
+    add);
 }
 
 // ── Announce URL ──────────────────────────────────────────────────────────
