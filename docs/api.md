@@ -222,6 +222,7 @@ PUT    /api/v1/trackers/{slug}/account   {engine, base_url, auth, username, secr
 DELETE /api/v1/trackers/{slug}/account   forget it (readings stay)
 POST   /api/v1/trackers/{slug}/account/refresh  log in and read now; a refusal is a 502 saying why
 GET    /api/v1/trackers/{slug}/stats     readings from the site, newest first (?limit=)
+GET    /api/v1/site-stats                every tracker's readings over the last ?days= (90), oldest first: [{slug, name, readings}]
 GET    /api/v1/trackers/{slug}/subcategories  every library subcategory with this tracker's answer
 PUT    /api/v1/trackers/{slug}/subcategories  {states: {subcategory id: allowed|ignored|unset}}
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …

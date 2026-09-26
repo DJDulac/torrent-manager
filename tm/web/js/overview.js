@@ -16,7 +16,8 @@
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import { distribution, meter, tableView, tile, timeSeries } from './viz.js';
+import * as router from './router.js';
+import { distribution, meter, ratioChart, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -47,6 +48,10 @@ const RISK_SLOTS = [
 let range = '24h';
 let onFilter = () => {};
 let lastData = null;
+// Every tracker's readings from its site over RATIO_DAYS, for the ratio
+// charts. Daily readings: the overview's hour ranges do not apply.
+let lastRatios = [];
+const RATIO_DAYS = 90;
 
 export function bind(handlers = {}) {
   onFilter = handlers.onFilter || (() => {});
@@ -59,8 +64,12 @@ export async function load() {
   const view = $('#view-overview');
   if (lastData) view.classList.add('viz-stale');
   try {
-    const data = await api.get('overview', { range });
+    const [data, ratios] = await Promise.all([
+      api.get('overview', { range }),
+      api.get('site-stats', { days: RATIO_DAYS }).then((r) => r.items || []).catch(() => []),
+    ]);
     lastData = data;
+    lastRatios = ratios;
     render(data);
   } catch (err) {
     reportError(err, 'Could not load the overview');
@@ -107,6 +116,7 @@ function render(data) {
     attentionCard(totals),
     instancesCard(data),
     trackersCard(),
+    ratiosCard(),
     systemCard(data));
 }
 
@@ -343,6 +353,38 @@ function trackersCard() {
         el('td', { class: 'num' }, fmt.bytes(k.size_bytes)),
         el('td', { class: 'num' }, fmt.bytes(k.uploaded)),
         el('td', {}, obligationChip(k))))))));
+}
+
+// ── Ratio on tracker sites ────────────────────────────────────────────────
+
+/** One small chart per tracker, each on its own scale: ratios run from
+ *  below 1 to the hundreds, and one axis for all would flatten most of
+ *  them against the floor. */
+function ratiosCard() {
+  if (!cached.trackers.some((k) => k.account)) return null;
+  const card = el('div', { class: 'card viz', id: 'ratio-history' },
+    el('h2', {}, 'Ratio on tracker sites'),
+    el('p', { class: 'hint' },
+      `As each tracker's site reports it, read once a day; the last ${RATIO_DAYS} days. `
+      + 'The dashed line is the ratio the site requires, where it says.'));
+  if (!lastRatios.length) {
+    card.append(el('p', { class: 'hint' }, 'No reading yet: the first comes within a day, '
+      + 'or use Refresh now on a tracker\'s page.'));
+    return card;
+  }
+  card.append(el('div', { class: 'ratio-multiples' }, lastRatios.map((k) => {
+    const latest = k.readings[k.readings.length - 1];
+    const below = latest.required_ratio && latest.ratio !== null && latest.ratio < latest.required_ratio;
+    return el('section', { class: 'ratio-multiple', 'data-tracker': k.slug },
+      el('h3', {},
+        el('a', { href: router.href('settings', { param: `trackers/${k.slug}` }), 'data-route': '' }, k.name),
+        el('span', { class: below ? 'now badge danger' : 'now' },
+          latest.ratio === null || latest.ratio === undefined ? '—' : latest.ratio.toFixed(2))),
+      ratioChart(k.readings.map((s) => ({ t: s.at, value: s.ratio, required: s.required_ratio })), {
+        compact: true, height: 110, timeLabel: fmt.day, name: `${k.name} ratio`,
+      }));
+  })));
+  return card;
 }
 
 function obligationChip(tracker) {

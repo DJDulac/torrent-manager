@@ -285,3 +285,16 @@
   cursor: pointer;
 }
 .expand-btn:hover { color: var(--text); background: transparent; }
+
+/* The required ratio: a reference, not a series — dashed, in the warning
+   status colour, with its value written on it. */
+.chart .reference line { stroke: var(--status-warning); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.chart .reference text { fill: var(--status-warning); font-size: 10px; font-weight: 600; }
+.chart .end-dot.below { fill: var(--status-critical); }
+
+/* Small multiples: one chart per tracker, each on its own scale. */
+.ratio-multiples { display: grid; gap: var(--sp-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); }
+.ratio-multiple h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2);
+  margin: 0 0 var(--sp-1); font-size: var(--fs-md); }
+.ratio-multiple h3 .now { font-variant-numeric: tabular-nums; }
+.ratio-multiple .table-view { font-size: var(--fs-sm); }

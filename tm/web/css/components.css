@@ -416,3 +416,4 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 #image-domains .inline-form label.checkbox { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; margin: 0; }
 #image-domains .inline-form label.checkbox input { width: auto; }
 #image-domains td select { width: auto; }
+#tracker-settings-page .site-history h3 { margin: var(--sp-4) 0 var(--sp-1); font-size: var(--fs-md); }

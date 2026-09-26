@@ -356,3 +356,143 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
     tableView(tableLabel, ['Hour', 'Uploaded'],
       points.slice().reverse().map((p) => [timeLabel(p.t, true), valueLabel(p.value)])));
 }
+
+// ── Ratio over time ───────────────────────────────────────────────────────
+
+const RATIO_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+
+/** Linear ticks from 0 to a clean value above ``max``. */
+export function ratioAxis(max, targetLines = 4) {
+  const top = Math.max(max, 0.1);
+  const step = RATIO_STEPS.find((s) => top / s <= targetLines) || RATIO_STEPS[RATIO_STEPS.length - 1];
+  const ticks = [];
+  for (let v = 0; v <= top + step * 0.001; v += step) ticks.push(Number(v.toFixed(4)));
+  if (ticks[ticks.length - 1] < top) ticks.push(Number((ticks[ticks.length - 1] + step).toFixed(4)));
+  const digits = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  return { ticks, top: ticks[ticks.length - 1], label: (v) => v.toFixed(digits) };
+}
+
+/** One tracker's ratio over time, as its site reported it: a line on a
+    real time axis (readings are daily, and a missed day is a gap in time,
+    not a skipped step), with the required ratio as a dashed reference.
+    `points` is [{ t, value, required }] with t in unix seconds, oldest
+    first. `compact` is the small-multiple form: shorter, fewer ticks. */
+export function ratioChart(points, {
+  height = 190, compact = false, timeLabel, name = 'Ratio', tableLabel = 'Show as a table',
+} = {}) {
+  const data = points.filter((p) => p.value !== null && p.value !== undefined);
+  if (data.length < 2) {
+    return el('p', { class: 'hint' }, data.length
+      ? `One reading so far (${data[0].value.toFixed(2)}): the line starts with the next one.`
+      : 'No reading with a ratio yet.');
+  }
+  const required = [...data].reverse().find((p) => p.required)?.required || 0;
+  const margin = compact
+    ? { top: 8, right: 44, bottom: 16, left: 34 }
+    : { top: 12, right: 60, bottom: 22, left: 44 };
+  const root = el('div', { class: 'chart' });
+  const tooltip = el('div', { class: 'chart-tooltip', hidden: true });
+
+  const draw = (width) => {
+    const plotW = Math.max(80, width - margin.left - margin.right);
+    const plotH = height - margin.top - margin.bottom;
+    const axis = ratioAxis(Math.max(...data.map((p) => p.value), required) * 1.05, compact ? 2 : 4);
+    const t0 = data[0].t;
+    const span = Math.max(1, data[data.length - 1].t - t0);
+    const x = (t) => margin.left + ((t - t0) / span) * plotW;
+    const y = (v) => margin.top + plotH - (v / axis.top) * plotH;
+    const base = margin.top + plotH;
+
+    const coords = data.map((p) => [x(p.t), y(p.value)]);
+    const line = coords.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+    const area = `M${coords[0][0].toFixed(1)},${base} ${line.slice(1)} L${coords[coords.length - 1][0].toFixed(1)},${base} Z`;
+    const [endX, endY] = coords[coords.length - 1];
+    const latest = data[data.length - 1].value;
+    const below = required && latest < required;
+
+    const xIndexes = compact ? [0, data.length - 1] : [0, Math.floor((data.length - 1) / 2), data.length - 1];
+    const crosshair = svg('line', { class: 'crosshair', y1: margin.top, y2: base, x1: 0, x2: 0, opacity: 0 });
+    const cursor = svg('circle', { class: 'end-dot', r: 4, cx: 0, cy: 0, opacity: 0 });
+    const chart = svg('svg', {
+      viewBox: `0 0 ${width} ${height}`, width: '100%', height,
+      role: 'img',
+      'aria-label': `${name}: ${latest.toFixed(2)} now, from ${data[0].value.toFixed(2)} `
+        + `${timeLabel(data[0].t, true)}${required ? `; ${required} required` : ''}.`,
+    },
+      svg('g', { class: 'grid' }, axis.ticks.map((t) => svg('line', {
+        x1: margin.left, x2: margin.left + plotW, y1: y(t), y2: y(t),
+      }))),
+      svg('g', {}, axis.ticks.map((t) => svg('text', {
+        class: 'tick', x: margin.left - 6, y: y(t) + 3, 'text-anchor': 'end',
+      }, axis.label(t)))),
+      svg('g', {}, [...new Set(xIndexes)].map((i, n, all) => svg('text', {
+        class: 'tick', x: coords[i][0], y: height - 4,
+        'text-anchor': n === 0 ? 'start' : n === all.length - 1 ? 'end' : 'middle',
+      }, timeLabel(data[i].t)))),
+      svg('g', { class: 'axis' }, svg('line', { x1: margin.left, x2: margin.left + plotW, y1: base, y2: base })),
+      required
+        ? svg('g', { class: 'reference' },
+          svg('line', { x1: margin.left, x2: margin.left + plotW, y1: y(required), y2: y(required) }),
+          compact ? null : svg('text', { x: margin.left + 4, y: y(required) - 4 }, `required ${required}`))
+        : null,
+      svg('path', { class: 'area', d: area }),
+      svg('path', { class: 'line', d: line }),
+      crosshair,
+      svg('circle', { class: below ? 'end-dot below' : 'end-dot', cx: endX, cy: endY, r: 4 }),
+      svg('text', { class: 'end-label', x: endX + 8, y: endY + 4 }, latest.toFixed(2)),
+      cursor,
+      svg('rect', { class: 'hit', x: margin.left, y: margin.top, width: plotW, height: plotH }));
+
+    const nearest = (clientX) => {
+      const box = chart.getBoundingClientRect();
+      const px = ((clientX - box.left) / box.width) * width;
+      let best = 0;
+      coords.forEach(([cx], i) => { if (Math.abs(cx - px) < Math.abs(coords[best][0] - px)) best = i; });
+      return best;
+    };
+    const show = (i) => {
+      const [cx, cy] = coords[i];
+      for (const [k, v] of [['x1', cx], ['x2', cx], ['opacity', 1]]) crosshair.setAttribute(k, v);
+      for (const [k, v] of [['cx', cx], ['cy', cy], ['opacity', 1]]) cursor.setAttribute(k, v);
+      fill(tooltip,
+        el('div', { class: 'value' }, data[i].value.toFixed(2)),
+        el('div', { class: 'when' }, timeLabel(data[i].t, true)));
+      tooltip.hidden = false;
+      const box = chart.getBoundingClientRect();
+      tooltip.style.left = `${Math.min(Math.max((cx / width) * box.width + 12, 0), box.width - 140)}px`;
+      tooltip.style.top = `${Math.max((cy / height) * box.height - 12, 0)}px`;
+      root.dataset.index = String(i);
+    };
+    const hide = () => {
+      crosshair.setAttribute('opacity', 0);
+      cursor.setAttribute('opacity', 0);
+      tooltip.hidden = true;
+    };
+    chart.addEventListener('pointermove', (e) => show(nearest(e.clientX)));
+    chart.addEventListener('pointerleave', hide);
+    root.onfocus = () => show(data.length - 1);
+    root.onblur = hide;
+    root.onkeydown = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const current = Number(root.dataset.index || data.length - 1);
+      show(Math.max(0, Math.min(data.length - 1, current + (e.key === 'ArrowRight' ? 1 : -1))));
+    };
+    return chart;
+  };
+
+  root.tabIndex = 0;
+  root.appendChild(draw(compact ? 320 : 720));
+  root.appendChild(tooltip);
+  const observer = new ResizeObserver((entries) => {
+    const width = Math.round(entries[0].contentRect.width);
+    if (width < 80 || String(width) === root.dataset.width) return;
+    root.dataset.width = String(width);
+    root.replaceChildren(draw(width), tooltip);
+  });
+  observer.observe(root);
+
+  return el('div', { class: 'viz' }, root,
+    tableView(tableLabel, ['Read', 'Ratio', 'Required'],
+      data.slice().reverse().map((p) => [timeLabel(p.t, true), p.value.toFixed(2), p.required ? String(p.required) : '—'])));
+}

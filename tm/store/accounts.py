@@ -244,6 +244,23 @@ class AccountQueries(StoreBase):
         )
         return [_stats(r) for r in rows]
 
+    async def site_stats_since(self, since: int) -> list[tuple[str, str, list[TrackerStats]]]:
+        """Every tracker's readings since ``since``, oldest first:
+        (slug, name, readings), by name — for charts across trackers."""
+        rows = await self.fetch_all(
+            f"""SELECT k.slug, k.name, {", ".join(f"s.{c.strip()}" for c in _STATS.split(","))}
+                FROM tracker_stats s JOIN trackers k ON k.id = s.tracker_id
+                WHERE s.at >= ?
+                ORDER BY k.name COLLATE NOCASE, k.slug, s.at""",
+            (since,),
+        )
+        out: list[tuple[str, str, list[TrackerStats]]] = []
+        for row in rows:
+            if not out or out[-1][0] != row[0]:
+                out.append((row[0], row[1], []))
+            out[-1][2].append(_stats(row[2:]))
+        return out
+
     async def latest_site_stats(self) -> dict[int, TrackerStats]:
         """The newest reading of every tracker that has one."""
         rows = await self.fetch_all(

@@ -484,6 +484,19 @@ async def set_site_identity(body: SiteIdentityBody, deps: DepsDep) -> dict[str, 
     return {**saved.model_dump(), "default_user_agent": USER_AGENT}
 
 
+@read.get("/site-stats")
+async def all_site_stats(deps: DepsDep, days: int = 90) -> dict[str, Any]:
+    """Every tracker's readings over the last ``days``, oldest first, for
+    the homepage's ratio charts. Trackers with no reading are left out."""
+    since = int(time.time()) - max(1, min(days, 3650)) * 86400
+    return items(
+        [
+            {"slug": slug, "name": name, "readings": [r.model_dump() for r in readings]}
+            for slug, name, readings in await deps.store.site_stats_since(since)
+        ]
+    )
+
+
 # ── Your account on the tracker's site ───────────────────────────────────
 
 

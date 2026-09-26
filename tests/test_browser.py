@@ -100,6 +100,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
     _tm(env, "library", "category", "map", "video/series", "tv")
     _tm(env, "library", "sync")
     _describe_a_movie(root / "tm.db")
+    read_tracker = _read_a_tracker(root / "tm.db")
     _tm(env, "library", "images", "allow", "img.example")
 
     log = (root / "serve.log").open("w")
@@ -127,6 +128,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]
             "base": base,
             "work": str(works["items"][0]["id"]),
             "tracker": trackers[0]["slug"],
+            "read_tracker": read_tracker,
         }
     finally:
         process.terminate()
@@ -168,6 +170,42 @@ def _describe_a_movie(db: Path) -> None:
             ],
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def _read_a_tracker(db: Path) -> str:
+    """A site account on the second tracker, disabled so nothing is fetched,
+    and six daily readings of its ratio: 0.4 climbing to 1.4, 0.6 required."""
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    try:
+        tracker_id, slug = conn.execute(
+            "SELECT id, slug FROM trackers ORDER BY name LIMIT 1 OFFSET 1"
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO tracker_accounts (tracker_id, engine, base_url, auth, enabled)
+               VALUES (?, 'gazelle', 'https://site.example', 'api_key', 0)""",
+            (tracker_id,),
+        )
+        now = int(time.time())
+        conn.executemany(
+            """INSERT INTO tracker_stats (tracker_id, at, ratio, required_ratio, uploaded, downloaded)
+               VALUES (?, ?, ?, 0.6, ?, ?)""",
+            [
+                (
+                    tracker_id,
+                    now - (5 - i) * 86400,
+                    0.4 + 0.2 * i,
+                    (4 + 2 * i) * 1024**3,
+                    10 * 1024**3,
+                )
+                for i in range(6)
+            ],
+        )
+        conn.commit()
+        return str(slug)
     finally:
         conn.close()
 
@@ -653,9 +691,7 @@ def test_a_site_account_is_saved_without_showing_its_secret(
     page.context.close()
 
 
-def test_the_browser_identity_copies_this_browser(
-    browser: object, server: dict[str, str]
-) -> None:
+def test_the_browser_identity_copies_this_browser(browser: object, server: dict[str, str]) -> None:
     page, problems = _signed_in(browser, server, 1280)
     page.goto(f"{server['base']}/settings/trackers")
     root = page.locator("#site-identity")
@@ -673,6 +709,35 @@ def test_the_browser_identity_copies_this_browser(
         assert saved["user_agent"] == mine and saved["accept_language"]
         client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
         client.put("/api/v1/site-identity", json={})
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_ratio_history_on_the_homepage_and_the_tracker_page(
+    browser: object, server: dict[str, str]
+) -> None:
+    slug = server["read_tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/overview")
+    card = page.locator("#ratio-history")
+    mine = card.locator(f"section[data-tracker='{slug}']")
+    playwright_api.expect(mine.locator("svg path.line")).to_have_count(1)
+    playwright_api.expect(mine.locator("h3 .now")).to_have_text("1.40")
+    playwright_api.expect(mine.locator(".reference line")).to_have_count(1)
+    assert (
+        mine.locator("svg")
+        .get_attribute("aria-label")
+        .startswith(f"{mine.locator('h3 a').inner_text()} ratio: 1.40 now, from 0.40")
+    )
+    assert card.locator("section").count() == 1, "only trackers with readings"
+
+    mine.locator("h3 a").click()
+    page.wait_for_url(f"**/settings/trackers/{slug}")
+    history = page.locator("#site-account .site-history")
+    playwright_api.expect(history.locator("svg path.line")).to_have_count(1)
+    playwright_api.expect(history.locator(".reference text")).to_have_text("required 0.6")
+    history.locator("details.table-view summary").first.click()
+    playwright_api.expect(history.locator("details.table-view tbody tr")).to_have_count(6)
     assert not problems, "\n".join(problems)
     page.context.close()
 

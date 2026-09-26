@@ -6,6 +6,15 @@ const KIB = 1024;
 const UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
 /** Format a byte count. */
+/** A day, short ("12 Sep") or long (date and time), for chart axes and
+ *  tooltips. */
+export function day(t, long = false) {
+  const date = new Date(t * 1000);
+  return long
+    ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 export function bytes(n, digits) {
   if (!Number.isFinite(n) || n <= 0) return '0 B';
   let i = 0;

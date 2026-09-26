@@ -11,6 +11,7 @@ import { api } from './api.js';
 import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
 import { policySummary, ratioText, siteRatio } from './trackers.js';
+import { ratioChart } from './viz.js';
 
 // A tracker's answer for one subcategory, with what each means for the
 // library's WITH / IGNORED / WITHOUT counts.
@@ -226,7 +227,7 @@ async function loadPage(slug) {
       api.get(`trackers/${enc}`),
       api.get(`trackers/${enc}/upload`),
       api.get(`trackers/${enc}/subcategories`),
-      api.get(`trackers/${enc}/stats`, { limit: 10 }).then((r) => r.items || []),
+      api.get(`trackers/${enc}/stats`, { limit: 365 }).then((r) => r.items || []),
     ]);
   } catch (err) {
     if (current !== slug) return;
@@ -504,7 +505,15 @@ function siteAccountCard(tracker, account, history) {
       + 'and seeding counts there, once a day. The key, password or cookie is encrypted at rest '
       + 'and never sent back to this page.'),
     status,
-    history.length ? statsTable(history) : null,
+    history.length
+      ? el('div', { class: 'site-history' },
+        el('h3', {}, 'Ratio over time'),
+        ratioChart(history.slice().reverse().map((s) => ({
+          t: s.at, value: s.ratio, required: s.required_ratio,
+        })), { timeLabel: fmt.day, name: `${tracker.name} ratio` }),
+        el('h3', {}, 'Latest readings'),
+        statsTable(history.slice(0, 10)))
+      : null,
     form);
 }
 

@@ -591,6 +591,23 @@ async def test_the_tracker_list_carries_the_latest_reading(store: Store, tracker
     assert listed.account.secret == "", "the list never opens secrets"
 
 
+async def test_every_trackers_readings_for_the_charts(store: Store, tracker: int) -> None:
+    from tm.models import TrackerStats
+
+    other = await store.upsert_tracker(Tracker(slug="another", name="Another"))
+    day = 86400
+    t = now()
+    for at, ratio in ((t - 100 * day, 0.5), (t - 2 * day, 1.0), (t - day, 1.5)):
+        await store.record_site_stats(tracker, TrackerStats(at=at, ratio=ratio, required_ratio=0.6))
+    await store.record_site_stats(other, TrackerStats(at=t, ratio=3.0))
+
+    series = await store.site_stats_since(t - 90 * day)
+    assert [(slug, [r.ratio for r in readings]) for slug, _, readings in series] == [
+        ("another", [3.0]),
+        ("site", [1.0, 1.5]),
+    ], "by name, oldest first, within the window"
+
+
 # ── Over HTTP ────────────────────────────────────────────────────────────
 
 
@@ -659,6 +676,19 @@ async def test_the_account_over_http(api: httpx.AsyncClient, tracker: int) -> No
 
     assert (await api.delete("/api/v1/trackers/site/account")).status_code == 200
     assert (await api.get("/api/v1/trackers/site/stats")).json()["items"], "readings stay"
+
+
+async def test_every_trackers_readings_over_http(
+    api: httpx.AsyncClient, store: Store, tracker: int
+) -> None:
+    from tm.models import TrackerStats
+
+    await store.record_site_stats(tracker, TrackerStats(at=now() - 86400, ratio=1.25))
+    await store.record_site_stats(tracker, TrackerStats(at=now() - 200 * 86400, ratio=0.1))
+    body = (await api.get("/api/v1/site-stats", params={"days": 30})).json()
+    assert [(k["slug"], [r["ratio"] for r in k["readings"]]) for k in body["items"]] == [
+        ("site", [1.25])
+    ]
 
 
 async def test_a_refusal_over_http_is_a_502_saying_why(
