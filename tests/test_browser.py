@@ -366,6 +366,38 @@ def test_clicking_a_tab_is_navigation(browser: object, server: dict[str, str]) -
     page.context.close()
 
 
+# ── The torrent table ────────────────────────────────────────────────────
+
+_FIRST_VISIBLE = """() => {
+  const wrap = document.querySelector('#table-wrap').getBoundingClientRect();
+  const head = document.querySelector('#torrent-table thead').getBoundingClientRect();
+  const hit = document.elementFromPoint(wrap.left + wrap.width / 2, head.bottom + 10);
+  const row = hit && hit.closest('#torrent-body tr');
+  return row ? Number(row.getAttribute('aria-rowindex')) : null;
+}"""
+
+
+def test_the_torrent_rows_are_on_screen(browser: object, server: dict[str, str]) -> None:
+    """Rows are absolutely positioned after the spacer that gives the table
+    its height. Without top: 0 each sat below it — in the DOM, scrolled a
+    whole table's height out of sight."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/torrents")
+    page.wait_for_load_state("networkidle")
+    assert page.evaluate(_FIRST_VISIBLE) == 1, "the first row is right under the header"
+
+    rows = page.evaluate("document.querySelector('#torrent-body').children.length - 1")
+    target = min(rows, 20)
+    page.evaluate(
+        f"document.querySelector('#table-wrap').scrollTop = {target} * "
+        "parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--row-height'))"
+    )
+    page.wait_for_timeout(200)
+    assert page.evaluate(_FIRST_VISIBLE) == target + 1, "scrolled rows line up with the scroll"
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 # ── A title's page ───────────────────────────────────────────────────────
 
 

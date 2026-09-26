@@ -83,6 +83,10 @@ table.torrents th.num, table.torrents td.num { text-align: right; }
 
 table.torrents tbody tr {
   position: absolute;
+  /* Pinned to the top, so translateY is a row's only offset. Without it a
+     row sits at its static position — after the spacer, a whole table's
+     height down — and every row renders out of sight. */
+  top: 0;
   left: 0;
   right: 0;
   height: var(--row-height);
