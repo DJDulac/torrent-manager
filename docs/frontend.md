@@ -202,7 +202,10 @@ Every page has a real URL — `/overview`, `/trackers`, `/content/<group key>`,
 work the way a reader expects. A Settings tab is a page in this sense: each concern
 (instances, trackers, library categories, TMDB, Prowlarr, account, recent actions) has
 its own URL and loads only its own data, and `/settings` alone shows the first. One
-tracker's page is `/settings/trackers/<slug>`, within the Trackers tab; the `/trackers`
+tracker's page is `/settings/trackers/<slug>`, within the Trackers tab, in tabs of its
+own — `/account`, `/policy`, `/library`, `/upload` after the slug, the tracker itself with
+none; switching among them fetches nothing, and a save reloads on the tab it was made
+from; the `/trackers`
 page only reports, and each name on it links there. A library title has tabs the same
 way, `/library/work/<id>/<tab>`; switching among them re-renders nothing and fetches
 nothing, and BBCode descriptions go through `bbcode.js`, which builds nodes rather than

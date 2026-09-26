@@ -377,7 +377,7 @@ function ratiosCard() {
     const below = latest.required_ratio && latest.ratio !== null && latest.ratio < latest.required_ratio;
     return el('section', { class: 'ratio-multiple', 'data-tracker': k.slug },
       el('h3', {},
-        el('a', { href: router.href('settings', { param: `trackers/${k.slug}` }), 'data-route': '' }, k.name),
+        el('a', { href: router.href('settings', { param: `trackers/${k.slug}/account` }), 'data-route': '' }, k.name),
         el('span', { class: below ? 'now badge danger' : 'now' },
           latest.ratio === null || latest.ratio === undefined ? '—' : latest.ratio.toFixed(2))),
       ratioChart(k.readings.map((s) => ({ t: s.at, value: s.ratio, required: s.required_ratio })), {

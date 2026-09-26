@@ -52,6 +52,7 @@ PAGES = [
     ("settings-images", "/settings/images", "settings"),
     ("settings-trackers", "/settings/trackers", "settings"),
     ("settings-tracker", "/settings/trackers/{tracker}", "settings"),
+    ("settings-tracker-account", "/settings/trackers/{read_tracker}/account", "settings"),
     ("library", "/library", "library"),
     ("library-category", "/library/video", "library"),
     ("library-subcategory", "/library/video/movies", "library"),
@@ -603,9 +604,9 @@ def test_the_trackers_page_only_reports(browser: object, server: dict[str, str])
     page.wait_for_url("**/settings/trackers/*")
     playwright_api.expect(page.locator("#tracker-settings-page h1")).to_be_visible()
     playwright_api.expect(page.locator("#tracker-settings-list")).to_be_hidden()
-    playwright_api.expect(page.locator(".tabs a[aria-current=page]")).to_have_attribute(
-        "data-tab", "trackers"
-    )
+    playwright_api.expect(
+        page.locator("nav[aria-label='Settings sections'] a[aria-current=page]")
+    ).to_have_attribute("data-tab", "trackers")
     assert not problems, "\n".join(problems)
     page.context.close()
 
@@ -622,7 +623,7 @@ def test_a_tracker_answers_per_subcategory(browser: object, server: dict[str, st
     subcategories; the work page then counts the tracker."""
     slug = server["tracker"]
     page, problems = _signed_in(browser, server, 1280)
-    page.goto(f"{server['base']}/settings/trackers/{slug}")
+    page.goto(f"{server['base']}/settings/trackers/{slug}/library")
     card = page.locator("#tracker-subcategories")
     movies = card.locator(".ts-row[data-path='video/movies']")
 
@@ -643,7 +644,7 @@ def test_a_tracker_answers_per_subcategory(browser: object, server: dict[str, st
     playwright_api.expect(card).to_contain_text("ignored")
 
     page.goto(f"{server['base']}/library/work/{server['work']}/trackers")
-    row = page.locator("#library-root tr", has=page.locator(f"a[href$='/trackers/{slug}']"))
+    row = page.locator("#library-root tr", has=page.locator(f"a[href$='/trackers/{slug}/library']"))
     state = row.get_attribute("data-state")
     assert state in {"present", "missing"}, f"an allowed tracker is counted, got {state}"
     assert not problems, "\n".join(problems)
@@ -657,7 +658,7 @@ def test_a_site_account_is_saved_without_showing_its_secret(
     back; a refresh that cannot reach the site says so on the page."""
     slug = server["tracker"]
     page, problems = _signed_in(browser, server, 1280)
-    page.goto(f"{server['base']}/settings/trackers/{slug}")
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
     card = page.locator("#site-account")
     playwright_api.expect(card).to_contain_text("Not set")
 
@@ -732,12 +733,54 @@ def test_ratio_history_on_the_homepage_and_the_tracker_page(
     assert card.locator("section").count() == 1, "only trackers with readings"
 
     mine.locator("h3 a").click()
-    page.wait_for_url(f"**/settings/trackers/{slug}")
+    page.wait_for_url(f"**/settings/trackers/{slug}/account")
     history = page.locator("#site-account .site-history")
     playwright_api.expect(history.locator("svg path.line")).to_have_count(1)
     playwright_api.expect(history.locator(".reference text")).to_have_text("required 0.6")
     history.locator("details.table-view summary").first.click()
     playwright_api.expect(history.locator("details.table-view tbody tr")).to_have_count(6)
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_a_trackers_page_is_in_tabs(browser: object, server: dict[str, str]) -> None:
+    """One URL per tab; switching fetches nothing and Back steps through
+    them; a save reloads the page on the tab it was made from."""
+    slug = server["tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{slug}")
+    shown = "() => [...document.querySelectorAll('[data-page-panel]')].filter(p => !p.hidden).map(p => p.dataset.pagePanel)"
+    playwright_api.expect(page.locator("[data-page-tab][aria-current=page]")).to_have_attribute(
+        "data-page-tab", "tracker"
+    )
+    assert page.evaluate(shown) == ["tracker"]
+
+    fetched: list[str] = []
+    page.on("request", lambda r: f"/api/v1/trackers/{slug}" in r.url and fetched.append(r.url))
+    for tab in ("account", "policy", "library", "upload"):
+        page.locator(f"[data-page-tab={tab}]").click()
+        page.wait_for_url(f"**/settings/trackers/{slug}/{tab}")
+        assert page.evaluate(shown) == [tab]
+    assert fetched == [], f"a tab switch fetched {fetched}"
+    assert page.title().startswith("Upload · ")
+    page.go_back()
+    page.wait_for_url(f"**/settings/trackers/{slug}/library")
+    assert page.evaluate(shown) == ["library"]
+
+    page.goto(f"{server['base']}/settings/trackers/{slug}/policy")
+    page.get_by_role("button", name="Save policy").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Policy saved")
+    assert page.evaluate(shown) == ["policy"], "still on the tab it was saved from"
+
+    # An unknown tab is the first one, not an empty page.
+    page.goto(f"{server['base']}/settings/trackers/{slug}/nonsense")
+    playwright_api.expect(page.locator("[data-page-panel=tracker]")).to_be_visible()
+
+    # A title's tracker links to what the tracker takes.
+    page.goto(f"{server['base']}/library/work/{server['work']}/trackers")
+    page.locator(f"#library-root a[href$='/trackers/{slug}/library']").click()
+    page.wait_for_url(f"**/settings/trackers/{slug}/library")
+    playwright_api.expect(page.locator("#tracker-subcategories")).to_be_visible()
     assert not problems, "\n".join(problems)
     page.context.close()
 
@@ -759,6 +802,7 @@ def test_adding_a_tracker_opens_its_page(browser: object, server: dict[str, str]
     page.get_by_role("button", name="Remove t.browser.example").click()
     playwright_api.expect(page.locator("#tracker-settings-page")).to_contain_text("No hosts")
 
+    page.locator("[data-page-tab=policy]").click()
     page.get_by_label("Minimum ratio").fill("1.5")
     page.get_by_role("button", name="Save policy").click()
     playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Policy saved")
@@ -767,6 +811,7 @@ def test_adding_a_tracker_opens_its_page(browser: object, server: dict[str, str]
         saved = client.get("/api/v1/trackers/browser-tracker").json()
     assert saved["policy"]["min_ratio"] == 1.5
 
+    page.locator("[data-page-tab=tracker]").click()
     page.get_by_role("button", name="Delete tracker").click()
     page.locator("#dialog-confirm").click()
     page.wait_for_url("**/settings/trackers")

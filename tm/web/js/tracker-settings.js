@@ -1,7 +1,8 @@
 // Settings → Trackers: the list of trackers, and one page per tracker at
-// /settings/trackers/<slug> holding everything that describes it — name,
-// site and announce hosts, your announce URL, its policy, which library
-// subcategories it takes, and its upload rules.
+// /settings/trackers/<slug>[/<tab>] holding everything that describes it,
+// in tabs: the tracker (name, site, announce hosts), your account on its
+// site, its policy, the library subcategories it takes, and uploads
+// (your announce URL and its rules).
 //
 // The Trackers page itself only reports; every edit is made here.
 
@@ -29,11 +30,32 @@ const TEMPLATE_FIELDS = [
   'min_description', 'default_category', 'upload_url', 'rules',
 ];
 
+// The tabs of a tracker's page, each its own URL; the first has no suffix.
+const PAGE_TABS = [
+  ['tracker', 'Tracker'],
+  ['account', 'Site account'],
+  ['policy', 'Policy'],
+  ['library', 'Library'],
+  ['upload', 'Upload'],
+];
+
 let onChanged = () => {};
 let trackers = [];
 let unattributed = [];
-// The slug of the page shown, or '' for the list.
+// What follows /settings/trackers/ — "<slug>" or "<slug>/<tab>" — or ''
+// for the list.
 let current = '';
+// The tracker page on screen: its slug, its root node, and how to switch
+// tab without fetching it again.
+let shownPage = null;
+
+const currentSlug = () => current.split('/')[0];
+const currentTab = () => current.split('/')[1] || '';
+
+/** The URL param of a tracker page's tab. */
+export function pageParam(slug, tab = '') {
+  return !tab || tab === PAGE_TABS[0][0] ? `trackers/${slug}` : `trackers/${slug}/${tab}`;
+}
 
 export function bind(handler) {
   onChanged = handler || (() => {});
@@ -57,8 +79,17 @@ export function show(rest) {
   current = rest || '';
   $('#tracker-settings-list').hidden = current !== '';
   $('#tracker-settings-page').hidden = current === '';
-  if (current) loadPage(current);
-  else renderIdentity();
+  if (!current) {
+    renderIdentity();
+    return;
+  }
+  // Another tab of the tracker on screen: a switch, not a refetch.
+  if (shownPage && shownPage.slug === currentSlug()
+    && $('#tracker-settings-page').contains(shownPage.node)) {
+    shownPage.select(currentTab());
+    return;
+  }
+  loadPage(currentSlug(), currentTab());
 }
 
 // ── Browser identity ──────────────────────────────────────────────────────
@@ -108,8 +139,8 @@ async function renderIdentity() {
   fill(root, form);
 }
 
-function pageHref(slug) {
-  return router.href('settings', { param: `trackers/${slug}` });
+function pageHref(slug, tab = '') {
+  return router.href('settings', { param: pageParam(slug, tab) });
 }
 
 // ── The list ──────────────────────────────────────────────────────────────
@@ -214,8 +245,9 @@ async function addTracker() {
 
 // ── One tracker ───────────────────────────────────────────────────────────
 
-async function loadPage(slug) {
+async function loadPage(slug, tab) {
   const root = $('#tracker-settings-page');
+  shownPage = null;
   fill(root, backLink(), el('p', { class: 'hint' }, 'Loading…'));
   const enc = encodeURIComponent(slug);
   let tracker;
@@ -230,28 +262,69 @@ async function loadPage(slug) {
       api.get(`trackers/${enc}/stats`, { limit: 365 }).then((r) => r.items || []),
     ]);
   } catch (err) {
-    if (current !== slug) return;
+    if (currentSlug() !== slug) return;
     fill(root, backLink(), el('div', { class: 'card' }, el('p', { class: 'error-text' },
       err.status === 404 ? `No tracker “${slug}”.` : `Could not load ${slug}: ${err.message}`)));
     return;
   }
   // Moved on while this loaded: the newer page owns the container.
-  if (current !== slug) return;
+  if (currentSlug() !== slug) return;
 
-  document.title = `${tracker.name} · Trackers · Settings · Torrent Manager`;
-  fill(root,
+  const panels = {
+    tracker: [identityCard(tracker)],
+    // The tracker carries its account, secrets left out; none is null.
+    account: [siteAccountCard(tracker, tracker.account || null, history)],
+    policy: [policyCard(tracker)],
+    library: [subcategoriesCard(tracker, subs.items || [])],
+    upload: [announceCard(tracker, upload.template), uploadCard(tracker, upload.template, upload.defaults)],
+  };
+  const answered = tracker.allowed_subcategories + tracker.ignored_subcategories;
+  const labels = {
+    account: ['Site account ', tracker.site_stats ? ratioBadge(tracker.site_stats) : null],
+    library: ['Library ', answered
+      ? el('span', { class: 'badge muted', title: `${tracker.allowed_subcategories} allowed, ${tracker.ignored_subcategories} ignored` },
+        `${tracker.allowed_subcategories} / ${tracker.ignored_subcategories}`)
+      : null],
+    policy: ['Policy ', tracker.policy ? null : el('span', { class: 'badge muted' }, 'none')],
+  };
+  const links = {};
+  const boxes = {};
+  const nav = el('nav', { class: 'tabs', 'aria-label': `${tracker.name} sections` },
+    PAGE_TABS.map(([key, label]) => {
+      links[key] = el('a', {
+        href: router.href('settings', { param: pageParam(slug, key) }),
+        'data-route': '',
+        'data-page-tab': key,
+      }, labels[key] || label);
+      return links[key];
+    }));
+  const body = el('div', {}, PAGE_TABS.map(([key]) => {
+    boxes[key] = el('div', { 'data-page-panel': key, hidden: true }, panels[key]);
+    return boxes[key];
+  }));
+
+  const select = (requested) => {
+    const key = PAGE_TABS.some(([k]) => k === requested) ? requested : PAGE_TABS[0][0];
+    for (const [k] of PAGE_TABS) {
+      boxes[k].hidden = k !== key;
+      if (k === key) links[k].setAttribute('aria-current', 'page');
+      else links[k].removeAttribute('aria-current');
+    }
+    const label = PAGE_TABS.find(([k]) => k === key)[1];
+    document.title = `${key === PAGE_TABS[0][0] ? '' : `${label} · `}${tracker.name} · Trackers · Settings · Torrent Manager`;
+  };
+
+  const node = el('div', { class: 'tracker-page' },
     backLink(),
     el('div', { class: 'lib-head' },
       el('h1', {}, tracker.name),
       el('span', { class: 'hint mono' }, tracker.slug),
       tracker.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null),
-    identityCard(tracker),
-    // The tracker carries its account, secrets left out; none is null.
-    siteAccountCard(tracker, tracker.account || null, history),
-    announceCard(tracker, upload.template),
-    policyCard(tracker),
-    subcategoriesCard(tracker, subs.items || []),
-    uploadCard(tracker, upload.template, upload.defaults));
+    nav,
+    body);
+  fill(root, node);
+  shownPage = { slug, node, select };
+  select(tab);
 }
 
 function backLink() {
@@ -259,8 +332,15 @@ function backLink() {
     el('a', { href: router.href('settings', { param: 'trackers' }), 'data-route': '' }, '← All trackers'));
 }
 
+/** The latest ratio as a badge: red when below the required one. */
+function ratioBadge(s) {
+  const low = s.required_ratio && s.ratio !== null && s.ratio !== undefined && s.ratio < s.required_ratio;
+  return el('span', { class: `badge ${low ? 'danger' : 'muted'}`, title: 'Ratio on the site' }, ratioText(s));
+}
+
+/** Fetch the tracker again after a change, staying on the tab shown. */
 function reload() {
-  if (current) loadPage(current);
+  if (current) loadPage(currentSlug(), currentTab());
 }
 
 // ── Name, site and hosts ──────────────────────────────────────────────────
@@ -514,6 +594,7 @@ function siteAccountCard(tracker, account, history) {
         el('h3', {}, 'Latest readings'),
         statsTable(history.slice(0, 10)))
       : null,
+    el('h3', {}, 'Account'),
     form);
 }
 

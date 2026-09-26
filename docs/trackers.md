@@ -97,7 +97,8 @@ it; a figure the site does not show is left empty, never zero. Every reading is 
 the latest shows on the Trackers page and on the tracker's own page in **Settings →
 Trackers**, next to its account.
 
-The ratio is charted over time on the tracker's page, and on the homepage for every
+The ratio is charted over time on the tracker's page (its **Site account** tab, which
+also holds the account itself), and on the homepage for every
 tracker with readings — one small chart each, over the last 90 days, each on its own
 scale (ratios run from below 1 into the hundreds, and one axis for all would flatten
 most of them). The dashed line is the ratio the site requires, where it says; a latest

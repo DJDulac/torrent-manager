@@ -566,7 +566,8 @@ function trackerCard(w, states) {
           const [tone, label] = TRACKER_STATE[t.state] || ['muted', t.state];
           return el('tr', { 'data-state': t.state },
             el('td', {}, el('a', {
-              href: router.href('settings', { param: `trackers/${t.slug}` }), 'data-route': '',
+              // Its library tab: what it takes is what this row is about.
+              href: router.href('settings', { param: `trackers/${t.slug}/library` }), 'data-route': '',
             }, t.name)),
             el('td', {},
               el('span', { class: `badge ${tone}` }, label),
