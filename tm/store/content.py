@@ -508,7 +508,7 @@ class ContentQueries(StoreBase):
             """SELECT k.slug, k.name FROM trackers k
                WHERE EXISTS (SELECT 1 FROM torrents t WHERE t.tracker_id = k.id)
                   OR EXISTS (SELECT 1 FROM tracker_policies p WHERE p.tracker_id = k.id)
-               ORDER BY k.name"""
+               ORDER BY k.name COLLATE NOCASE, k.slug"""
         )
         return [TrackerRef(slug=row[0], name=row[1]) for row in rows]
 

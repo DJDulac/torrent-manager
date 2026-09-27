@@ -139,7 +139,8 @@
     <section class="view padded" id="view-trackers" hidden>
       <div class="card">
         <h2>Trackers</h2>
-        <p class="hint">What you hold on each tracker, and how it stands against its policy.
+        <p class="hint">What you hold on each tracker, how it stands against its policy, and your
+          figures on its site.
           To edit a tracker — its hosts, policy, upload rules, and the library subcategories it
           takes — open it, or go to <a data-route data-settings-tab="trackers"
           href="settings/trackers">Settings → Trackers</a>.</p>
@@ -147,9 +148,11 @@
           <thead><tr>
             <th><span class="visually-hidden">Expand</span></th>
             <th>Tracker</th><th class="num">Torrents</th><th class="num">Size</th>
-            <th class="num">Uploaded</th><th>Policy</th><th class="num">At risk</th>
-            <th class="num">Breached</th>
+            <th class="num" title="What your instances uploaded, as tm observes it">Uploaded</th>
+            <th class="num">At risk</th><th class="num">Breached</th>
             <th class="num" title="As the tracker's own site reports it">Site ratio</th>
+            <th class="num" title="Your download volume, as the tracker's own site reports it">Site downloaded</th>
+            <th class="num" title="Your upload volume, as the tracker's own site reports it">Site uploaded</th>
             <th class="num" title="What can still be downloaded before the ratio falls below the required one">Buffer</th>
           </tr></thead>
           <tbody></tbody>
@@ -286,7 +289,7 @@
               upload rules, and which library subcategories it takes.</p>
             <div class="table-scroll"><table class="grid" id="tracker-settings-table">
               <thead><tr>
-                <th>Tracker</th><th>Announce hosts</th><th>Policy</th>
+                <th>Tracker</th><th>Engine</th><th>Policy</th>
                 <th>Library subcategories</th><th class="num">Torrents</th>
               </tr></thead>
               <tbody></tbody>

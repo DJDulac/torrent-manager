@@ -162,16 +162,21 @@ function renderList() {
     return;
   }
   fill(tbody, trackers.map((k) => el('tr', {},
-    el('td', {},
-      el('a', { href: pageHref(k.slug), 'data-route': '' }, k.name),
-      el('div', { class: 'hint mono' }, k.slug),
-      k.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null),
-    el('td', {}, k.hosts && k.hosts.length
-      ? el('div', { class: 'cat-chips' }, k.hosts.map((h) => el('span', { class: 'cat-chip mono' }, h)))
-      : el('span', { class: 'hint' }, 'none')),
+    el('td', {}, el('a', { href: pageHref(k.slug), 'data-route': '' }, k.name)),
+    el('td', { class: 'engine' }, engineSummary(k)),
     el('td', {}, policySummary(k.policy)),
     el('td', {}, librarySummary(k)),
     el('td', { class: 'num' }, String(k.torrents)))));
+}
+
+// Short engine names, for the list; the account form says more.
+const ENGINE_NAMES = { gazelle: 'Gazelle', unit3d: 'UNIT3D' };
+
+/** The site engine, from the tracker's site account; none without one. */
+function engineSummary(k) {
+  if (!k.account) return el('span', { class: 'hint', title: 'No site account' }, '—');
+  return el('a', { href: pageHref(k.slug, 'account'), 'data-route': '', title: 'Its site account' },
+    ENGINE_NAMES[k.account.engine] || k.account.engine);
 }
 
 function librarySummary(k) {

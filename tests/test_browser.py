@@ -187,7 +187,7 @@ def _read_a_tracker(db: Path) -> str:
     conn = sqlite3.connect(db)
     try:
         tracker_id, slug = conn.execute(
-            "SELECT id, slug FROM trackers ORDER BY name LIMIT 1 OFFSET 1"
+            "SELECT id, slug FROM trackers ORDER BY name COLLATE NOCASE, slug LIMIT 1 OFFSET 1"
         ).fetchone()
         conn.execute(
             """INSERT INTO tracker_accounts (tracker_id, engine, base_url, auth, enabled)
@@ -223,7 +223,7 @@ def _a_unit3d_account(db: Path) -> str:
     conn = sqlite3.connect(db)
     try:
         tracker_id, slug = conn.execute(
-            "SELECT id, slug FROM trackers ORDER BY name LIMIT 1 OFFSET 2"
+            "SELECT id, slug FROM trackers ORDER BY name COLLATE NOCASE, slug LIMIT 1 OFFSET 2"
         ).fetchone()
         conn.execute(
             """INSERT INTO tracker_accounts (tracker_id, engine, base_url, auth, username, enabled)
@@ -636,6 +636,31 @@ def test_the_trackers_page_only_reports(browser: object, server: dict[str, str])
     page.context.close()
 
 
+def test_the_trackers_page_shows_site_volumes(browser: object, server: dict[str, str]) -> None:
+    """No Policy column and no Prowlarr badge; the site's download and
+    upload volumes between Site ratio and Buffer, a dash where there are
+    none."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/trackers")
+    table = page.locator("#tracker-table")
+    headers = [h.strip() for h in table.locator("thead th").all_inner_texts()]
+    assert "Policy" not in headers
+    at = headers.index("Site ratio")
+    assert headers[at : at + 4] == ["Site ratio", "Site downloaded", "Site uploaded", "Buffer"]
+    playwright_api.expect(table.locator("tbody tr").first).to_be_visible()
+    assert table.locator("tbody .badge", has_text="prowlarr").count() == 0
+
+    def row(slug: str) -> object:
+        return table.locator("tbody tr", has=page.locator(f"a[href$='/trackers/{slug}']"))
+
+    read = row(server["read_tracker"])
+    playwright_api.expect(read.locator("td.site-downloaded")).to_have_text("10 GiB")
+    playwright_api.expect(read.locator("td.site-uploaded")).to_have_text("14 GiB")
+    playwright_api.expect(row(server["tracker"]).locator("td.site-uploaded")).to_have_text("—")
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 def _answers(server: dict[str, str], slug: str) -> dict[str, str]:
     with httpx.Client(base_url=server["base"]) as client:
         client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
@@ -885,6 +910,35 @@ def test_the_download_tab(browser: object, server: dict[str, str]) -> None:
     card.get_by_label("Torrent id or address").fill("https://unit3d.example/torrents/123")
     card.get_by_role("button", name="Look up").click()
     playwright_api.expect(card.get_by_label("Category")).to_have_value("films")
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_the_tracker_list_shows_each_engine(browser: object, server: dict[str, str]) -> None:
+    """The engine of each tracker's site account, where there is one, in
+    place of the announce hosts."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers")
+    table = page.locator("#tracker-settings-table")
+    playwright_api.expect(table.locator("thead")).to_contain_text("Engine")
+    playwright_api.expect(table.locator("thead")).not_to_contain_text("Announce hosts")
+
+    def engine(slug: str) -> object:
+        return table.locator("tbody tr", has=page.locator(f"a[href$='/trackers/{slug}']")).locator(
+            "td.engine"
+        )
+
+    # The name alone: no slug under it, no Prowlarr badge beside it.
+    first = table.locator("tbody tr td:first-child")
+    names = first.all_inner_texts()
+    assert names and all("\n" not in n.strip() for n in names), names
+    assert table.locator("tbody .badge", has_text="prowlarr").count() == 0
+    assert not any(server["tracker"] == n.strip() for n in names), "the slug is not shown"
+    playwright_api.expect(engine(server["unit3d_tracker"])).to_have_text("UNIT3D")
+    playwright_api.expect(engine(server["read_tracker"])).to_have_text("Gazelle")
+    playwright_api.expect(engine(server["tracker"])).to_have_text("—")
+    engine(server["unit3d_tracker"]).locator("a").click()
+    page.wait_for_url(f"**/settings/trackers/{server['unit3d_tracker']}/account")
     assert not problems, "\n".join(problems)
     page.context.close()
 

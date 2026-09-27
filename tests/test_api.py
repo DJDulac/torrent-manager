@@ -372,6 +372,15 @@ async def test_editing_a_tracker_keeps_its_prowlarr_link(
     assert (tracker.name, tracker.prowlarr_id, tracker.prowlarr_synced) == ("HD renamed", 12, True)
 
 
+async def test_trackers_are_listed_by_name_whatever_the_case(
+    signed_in: httpx.AsyncClient,
+) -> None:
+    for name in ("Zeta", "alpha", "Beta"):
+        await signed_in.post("/api/v1/trackers", json={"name": name})
+    listed = (await signed_in.get("/api/v1/trackers")).json()["items"]
+    assert [t["name"] for t in listed] == ["alpha", "Beta", "Zeta"]
+
+
 async def test_policy_distinguishes_zero_from_unset(signed_in: httpx.AsyncClient) -> None:
     """`min_ratio: 0` means "zero is enough"; absent means "not tracked"."""
     await signed_in.post("/api/v1/trackers", json={"slug": "hd", "name": "HD"})

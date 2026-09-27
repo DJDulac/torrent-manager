@@ -131,7 +131,7 @@ class BrowseQueries(StoreBase):
     async def library_universe(self) -> Universe:
         trackers = {
             row[0]: (row[1], row[2])
-            for row in await self.fetch_all("SELECT id, slug, name FROM trackers ORDER BY name")
+            for row in await self.fetch_all("SELECT id, slug, name FROM trackers ORDER BY name COLLATE NOCASE, slug")
         }
         states: dict[int, dict[int, str]] = {}
         for tracker, subcategory, state in await self.fetch_all(

@@ -107,7 +107,8 @@ class TrackerQueries(StoreBase):
 
     async def list_trackers(self) -> list[Tracker]:
         """Every tracker with its policy and aggregates."""
-        rows = await self.fetch_all(TRACKER_SELECT + " ORDER BY k.name")
+        # By name as a reader sorts them: "alpha" before "Zeta".
+        rows = await self.fetch_all(TRACKER_SELECT + " ORDER BY k.name COLLATE NOCASE, k.slug")
         trackers = [scan_tracker(row) for row in rows]
         await self._attach_tracker_hosts(trackers)
         await self._attach_tracker_totals(trackers)

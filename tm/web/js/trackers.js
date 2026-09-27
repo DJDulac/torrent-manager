@@ -15,7 +15,7 @@ const expanded = new Set();
 export function render(list) {
   const tbody = $('#tracker-table tbody');
   if (!list.length) {
-    fill(tbody, el('tr', {}, el('td', { colspan: '10', class: 'empty' },
+    fill(tbody, el('tr', {}, el('td', { colspan: '11', class: 'empty' },
       'No trackers yet. They appear as torrents are attributed, or after a Prowlarr sync.')));
     return;
   }
@@ -24,7 +24,7 @@ export function render(list) {
   for (const k of list) {
     const isOpen = expanded.has(k.slug);
     const panel = el('tr', { hidden: !isOpen },
-      el('td', { colspan: '10' }, el('div', { class: 'tracker-panel' },
+      el('td', { colspan: '11' }, el('div', { class: 'tracker-panel' },
         el('p', { class: 'hint' }, 'Loading…'))));
 
     rows.push(el('tr', {},
@@ -34,19 +34,19 @@ export function render(list) {
         'aria-label': `Categories and tags for ${k.name}`,
         onClick: (e) => toggleTracker(e.currentTarget, k, panel),
       }, isOpen ? '▾' : '▸')),
-      el('td', {}, el('div', {}, el('a', {
+      el('td', {}, el('a', {
         href: router.href('settings', { param: `trackers/${k.slug}` }),
         'data-route': '',
         title: `Edit ${k.name} in Settings`,
       }, k.name)),
-        k.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null),
       el('td', { class: 'num' }, String(k.torrents)),
       el('td', { class: 'num' }, fmt.bytes(k.size_bytes)),
       el('td', { class: 'num' }, fmt.bytes(k.uploaded)),
-      el('td', {}, policySummary(k.policy)),
       el('td', { class: 'num' }, k.at_risk ? el('span', { class: 'badge warn' }, String(k.at_risk)) : '0'),
       el('td', { class: 'num' }, k.breached ? el('span', { class: 'badge danger' }, String(k.breached)) : '0'),
       el('td', { class: 'num' }, siteRatio(k)),
+      el('td', { class: 'num site-downloaded' }, siteVolume(k, 'downloaded')),
+      el('td', { class: 'num site-uploaded' }, siteVolume(k, 'uploaded')),
       el('td', { class: 'num' }, siteBuffer(k))));
     rows.push(panel);
 
@@ -175,6 +175,13 @@ export function siteRatio(k) {
 export function ratioText(s) {
   if (s.ratio !== null && s.ratio !== undefined) return s.ratio.toFixed(2);
   return s.downloaded === 0 ? '∞' : '—';
+}
+
+/** A volume the tracker's site reports, or a dash where it does not. */
+export function siteVolume(k, field) {
+  const value = k.site_stats?.[field];
+  if (value === null || value === undefined) return el('span', { class: 'hint' }, '—');
+  return el('span', { title: `Read from the site ${fmt.ago(k.site_stats.at)}` }, fmt.bytes(value));
 }
 
 export function siteBuffer(k) {
