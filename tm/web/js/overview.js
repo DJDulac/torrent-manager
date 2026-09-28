@@ -16,8 +16,7 @@
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import * as router from './router.js';
-import { distribution, meter, ratioChart, tableView, tile, timeSeries } from './viz.js';
+import { distribution, meter, ratioLines, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -357,33 +356,32 @@ function trackersCard() {
 
 // ── Ratio on tracker sites ────────────────────────────────────────────────
 
-/** One small chart per tracker, each on its own scale: ratios run from
- *  below 1 to the hundreds, and one axis for all would flatten most of
- *  them against the floor. */
+/** Every tracker's ratio on one chart, on a log scale: ratios run from
+ *  below 1 into the hundreds. */
 function ratiosCard() {
   if (!cached.trackers.some((k) => k.account)) return null;
   const card = el('div', { class: 'card viz', id: 'ratio-history' },
     el('h2', {}, 'Ratio on tracker sites'),
     el('p', { class: 'hint' },
-      `As each tracker's site reports it, read once a day; the last ${RATIO_DAYS} days. `
-      + 'The dashed line is the ratio the site requires, where it says.'));
+      `As each tracker's site reports it, read once a day; the last ${RATIO_DAYS} days, on a `
+      + 'log scale. Five lines at most are coloured — at first the lowest ratios; click a '
+      + 'tracker to colour it.'));
   if (!lastRatios.length) {
     card.append(el('p', { class: 'hint' }, 'No reading yet: the first comes within a day, '
       + 'or use Refresh now on a tracker\'s page.'));
     return card;
   }
-  card.append(el('div', { class: 'ratio-multiples' }, lastRatios.map((k) => {
+  card.append(ratioLines(lastRatios.map((k) => {
     const latest = k.readings[k.readings.length - 1];
-    const below = latest.required_ratio && latest.ratio !== null && latest.ratio < latest.required_ratio;
-    return el('section', { class: 'ratio-multiple', 'data-tracker': k.slug },
-      el('h3', {},
-        el('a', { href: router.href('settings', { param: `trackers/${k.slug}/account` }), 'data-route': '' }, k.name),
-        el('span', { class: below ? 'now badge danger' : 'now' },
-          latest.ratio === null || latest.ratio === undefined ? '—' : latest.ratio.toFixed(2))),
-      ratioChart(k.readings.map((s) => ({ t: s.at, value: s.ratio, required: s.required_ratio })), {
-        compact: true, height: 110, timeLabel: fmt.day, name: `${k.name} ratio`,
-      }));
-  })));
+    return {
+      key: k.slug,
+      name: k.name,
+      required: latest.required_ratio || 0,
+      points: k.readings
+        .filter((s) => s.ratio !== null && s.ratio !== undefined)
+        .map((s) => ({ t: s.at, value: s.ratio })),
+    };
+  }), { timeLabel: fmt.day }));
   return card;
 }
 

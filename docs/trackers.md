@@ -98,12 +98,14 @@ the latest shows on the Trackers page and on the tracker's own page in **Setting
 Trackers**, next to its account.
 
 The ratio is charted over time on the tracker's page (its **Site account** tab, which
-also holds the account itself), and on the homepage for every
-tracker with readings — one small chart each, over the last 90 days, each on its own
-scale (ratios run from below 1 into the hundreds, and one axis for all would flatten
-most of them). The dashed line is the ratio the site requires, where it says; a latest
-ratio below it is shown in red. Readings are daily, so the charts ignore the homepage's
-hour ranges.
+also holds the account itself), with the ratio the site requires as a dashed line where it
+says. The homepage charts every tracker with readings on one chart, over the last 90 days,
+on a log scale — ratios run from below 1 into the hundreds, and a linear axis would
+flatten most of them. Five lines at most are coloured, the categorical slots being never
+cycled: at first the five with the lowest ratio now, the ones worth watching; click a
+tracker in the legend to colour it instead. The legend gives each one's ratio now, and
+says "▲ needs 0.6" where it is below what the site requires. A ratio of 0 cannot sit on a
+log scale and is left out of the line, said below the chart.
 
 You pick the site's **engine**, which decides how tm logs in and where it reads:
 

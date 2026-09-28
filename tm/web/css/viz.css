@@ -292,9 +292,21 @@
 .chart .reference text { fill: var(--status-warning); font-size: 10px; font-weight: 600; }
 .chart .end-dot.below { fill: var(--status-critical); }
 
-/* Small multiples: one chart per tracker, each on its own scale. */
-.ratio-multiples { display: grid; gap: var(--sp-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); }
-.ratio-multiple h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2);
-  margin: 0 0 var(--sp-1); font-size: var(--fs-md); }
-.ratio-multiple h3 .now { font-variant-numeric: tabular-nums; }
-.ratio-multiple .table-view { font-size: var(--fs-sm); }
+
+/* Every tracker's ratio on one log chart. */
+.chart .grid line.unity { stroke: var(--viz-axis); }
+.chart .multi-line { fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart .series.strong .multi-line { stroke-width: 2.25; }
+.chart .multi-dot { stroke: var(--viz-surface); stroke-width: 1.5; }
+.chart-tooltip .row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
+.chart-tooltip .row b { margin-left: auto; font-variant-numeric: tabular-nums; }
+.chart-tooltip .swatch, .ratio-key .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.ratio-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-2); }
+.ratio-key { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 2px var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius); background: transparent;
+  font-size: var(--fs-sm); color: var(--text-muted); cursor: pointer; }
+.ratio-key[aria-pressed="true"] { color: var(--text); border-color: var(--viz-axis); }
+.ratio-key b { font-variant-numeric: tabular-nums; color: var(--text); }
+.ratio-key .needs { color: var(--text); font-weight: 600; }
+.chart .series.hovered .multi-line { stroke-width: 3.25; }
+.chart .series.hovered .multi-dot { r: 4.5; }

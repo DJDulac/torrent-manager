@@ -496,3 +496,198 @@ export function ratioChart(points, {
     tableView(tableLabel, ['Read', 'Ratio', 'Required'],
       data.slice().reverse().map((p) => [timeLabel(p.t, true), p.value.toFixed(2), p.required ? String(p.required) : '—'])));
 }
+
+// ── Ratios of every tracker, on one log scale ─────────────────────────────
+
+const SLOTS = 5;
+const LOG_STEPS = [1, 2, 5];
+
+/** Log ticks — 0.1, 0.2, 0.5, 1, 2, 5… — spanning [lo, hi], thinned to
+    powers of ten (and 1) when the span is wide. */
+export function logAxis(lo, hi) {
+  const ticks = [];
+  for (let exp = Math.floor(Math.log10(lo)) - 1; exp <= Math.ceil(Math.log10(hi)) + 1; exp += 1) {
+    for (const m of LOG_STEPS) {
+      const v = Number((m * 10 ** exp).toPrecision(3));
+      if (v >= lo && v <= hi) ticks.push(v);
+    }
+  }
+  const shown = ticks.length > 7 ? ticks.filter((v) => Math.log10(v) % 1 === 0) : ticks;
+  return shown.length ? shown : [lo, hi];
+}
+
+const ratioLabel = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replace(/\.0$/, '') : String(v));
+
+/** Every tracker's ratio over time, one line each, on a log scale: ratios
+    run from below 1 to the hundreds, and a linear axis would flatten most
+    of them against the floor.
+
+    `series` is [{ key, name, required, points: [{ t, value }] }], points
+    oldest first. At most five lines are coloured — the categorical slots
+    are never cycled — the rest drawn in the de-emphasis grey: by default
+    the five with the lowest ratio now, the ones worth watching; the legend
+    picks others. A ratio of 0 has no place on a log scale and is left out
+    of the line. */
+export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show as a table' } = {}) {
+  const lines = series
+    .map((s) => ({ ...s, data: s.points.filter((p) => p.value > 0) }))
+    .filter((s) => s.data.length);
+  if (!lines.length) return el('p', { class: 'hint' }, 'No reading with a ratio yet.');
+  const latest = (s) => s.data[s.data.length - 1].value;
+  const below = (s) => s.required && latest(s) < s.required;
+
+  // The picked lines, in the order they were picked: a sixth releases the
+  // first.
+  let picked = lines.slice().sort((a, b) => latest(a) - latest(b)).slice(0, SLOTS).map((s) => s.key);
+  let hovered = null;
+
+  const root = el('div', { class: 'viz ratio-lines' });
+  const chartBox = el('div', { class: 'chart', tabIndex: 0 });
+  const tooltip = el('div', { class: 'chart-tooltip', hidden: true });
+  const legend = el('div', { class: 'ratio-legend', role: 'group', 'aria-label': 'Trackers' });
+  const margin = { top: 12, right: 16, bottom: 22, left: 40 };
+
+  const values = lines.flatMap((s) => s.data.map((p) => p.value));
+  const lo = Math.max(0.01, Math.min(...values) / 1.3);
+  const hi = Math.max(lo * 10, Math.max(...values) * 1.3);
+  const t0 = Math.min(...lines.map((s) => s.data[0].t));
+  const t1 = Math.max(...lines.map((s) => s.data[s.data.length - 1].t));
+  const ticks = logAxis(lo, hi);
+
+  const colourOf = (s) => {
+    const slot = picked.indexOf(s.key);
+    return slot >= 0 ? `var(--series-${slot + 1})` : 'var(--viz-deemph)';
+  };
+
+  let width = 720;
+  const draw = () => {
+    const plotW = Math.max(120, width - margin.left - margin.right);
+    const plotH = height - margin.top - margin.bottom;
+    const x = (t) => margin.left + (t1 > t0 ? ((t - t0) / (t1 - t0)) * plotW : plotW);
+    const y = (v) => margin.top + plotH * (1 - (Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo)));
+    const base = margin.top + plotH;
+    // Grey first, coloured on top, the hovered one last.
+    const order = lines.slice().sort((a, b) => {
+      const rank = (s) => (s.key === hovered ? 2 : picked.includes(s.key) ? 1 : 0);
+      return rank(a) - rank(b);
+    });
+    const crosshair = svg('line', { class: 'crosshair', y1: margin.top, y2: base, x1: 0, x2: 0, opacity: 0 });
+    const chart = svg('svg', {
+      viewBox: `0 0 ${width} ${height}`, width: '100%', height, role: 'img',
+      'aria-label': `Ratio of ${lines.length} trackers on their sites, on a log scale: `
+        + lines.map((s) => `${s.name} ${latest(s).toFixed(2)}`).join(', ') + '.',
+    },
+      svg('g', { class: 'grid' }, ticks.map((v) => svg('line', {
+        x1: margin.left, x2: margin.left + plotW, y1: y(v), y2: y(v),
+        class: v === 1 ? 'unity' : null,
+      }))),
+      svg('g', {}, ticks.map((v) => svg('text', {
+        class: 'tick', x: margin.left - 6, y: y(v) + 3, 'text-anchor': 'end',
+      }, ratioLabel(v)))),
+      svg('g', {}, [t0, t1].map((t, i) => svg('text', {
+        class: 'tick', x: x(t), y: height - 4, 'text-anchor': i ? 'end' : 'start',
+      }, timeLabel(t)))),
+      svg('g', { class: 'axis' }, svg('line', { x1: margin.left, x2: margin.left + plotW, y1: base, y2: base })),
+      order.map((s) => {
+        const d = s.data.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+        const strong = picked.includes(s.key) || s.key === hovered;
+        const end = s.data[s.data.length - 1];
+        return svg('g', { 'data-series': s.key, class: strong ? 'series strong' : 'series' },
+          svg('path', { class: 'multi-line', d, style: `stroke: ${colourOf(s)}` }),
+          svg('circle', { class: 'multi-dot', cx: x(end.t), cy: y(end.value), r: strong ? 3.5 : 2.5, style: `fill: ${colourOf(s)}` }));
+      }),
+      crosshair,
+      svg('rect', { class: 'hit', x: margin.left, y: margin.top, width: plotW, height: plotH }));
+
+    const at = (t) => lines
+      .map((s) => {
+        let best = null;
+        for (const p of s.data) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+        return best && Math.abs(best.t - t) <= 36 * 3600 ? { s, v: best.value } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.v - a.v);
+    const show = (clientX) => {
+      const box = chart.getBoundingClientRect();
+      const px = ((clientX - box.left) / box.width) * width;
+      const t = t0 + ((px - margin.left) / plotW) * (t1 - t0);
+      crosshair.setAttribute('x1', px);
+      crosshair.setAttribute('x2', px);
+      crosshair.setAttribute('opacity', 1);
+      const rows = at(t).slice(0, 10);
+      fill(tooltip,
+        el('div', { class: 'when' }, timeLabel(t, true)),
+        rows.map(({ s, v }) => el('div', { class: 'row' },
+          el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
+          el('span', {}, s.name), el('b', {}, v.toFixed(2)))));
+      tooltip.hidden = !rows.length;
+      tooltip.style.left = `${Math.min(Math.max((px / width) * box.width + 12, 0), box.width - 200)}px`;
+      tooltip.style.top = '8px';
+    };
+    chart.addEventListener('pointermove', (e) => show(e.clientX));
+    chart.addEventListener('pointerleave', () => {
+      crosshair.setAttribute('opacity', 0);
+      tooltip.hidden = true;
+    });
+    return chart;
+  };
+
+  const drawLegend = () => {
+    fill(legend, lines.slice().sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
+      const on = picked.includes(s.key);
+      const item = el('button', {
+        type: 'button', class: 'ratio-key', 'aria-pressed': on ? 'true' : 'false', 'data-series': s.key,
+        title: on ? 'Coloured on the chart' : 'Colour it on the chart',
+      },
+        el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
+        el('span', { class: 'name' }, s.name),
+        el('b', {}, latest(s).toFixed(2)),
+        below(s) ? el('span', { class: 'needs' }, `▲ needs ${s.required}`) : null);
+      item.addEventListener('click', () => {
+        picked = on ? picked.filter((k) => k !== s.key) : [...picked, s.key].slice(-SLOTS);
+        render();
+      });
+      // Highlighted in place: redrawing under a moving pointer would drop
+      // the events it is about to send the chart.
+      item.addEventListener('pointerenter', () => highlight(s.key));
+      item.addEventListener('pointerleave', () => highlight(null));
+      return item;
+    }));
+  };
+
+  const highlight = (key) => {
+    hovered = key;
+    for (const group of chartBox.querySelectorAll('g.series')) {
+      group.classList.toggle('hovered', group.dataset.series === key);
+      // On top of the others while highlighted.
+      if (group.dataset.series === key) group.parentNode.appendChild(group);
+    }
+  };
+
+  const render = (withLegend = true) => {
+    chartBox.replaceChildren(draw(), tooltip);
+    if (withLegend) drawLegend();
+  };
+  render();
+  const observer = new ResizeObserver((entries) => {
+    const next = Math.round(entries[0].contentRect.width);
+    if (next < 80 || next === width) return;
+    width = next;
+    render(false);
+  });
+  observer.observe(chartBox);
+
+  const zeros = series.filter((s) => s.points.some((p) => p.value === 0)).map((s) => s.name);
+  // append() writes a null as "null": only what there is.
+  root.append(...[chartBox, legend,
+    zeros.length
+      ? el('p', { class: 'hint' }, `A ratio of 0 cannot sit on a log scale; left out for ${zeros.join(', ')}.`)
+      : null].filter(Boolean),
+    tableView(tableLabel, ['Tracker', 'Now', 'Lowest', 'Highest', 'Required'],
+      lines.slice().sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
+        const vs = s.data.map((p) => p.value);
+        return [s.name, latest(s).toFixed(2), Math.min(...vs).toFixed(2), Math.max(...vs).toFixed(2),
+          s.required ? String(s.required) : '—'];
+      })));
+  return root;
+}

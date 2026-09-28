@@ -774,19 +774,15 @@ def test_ratio_history_on_the_homepage_and_the_tracker_page(
     page, problems = _signed_in(browser, server, 1280)
     page.goto(f"{server['base']}/overview")
     card = page.locator("#ratio-history")
-    mine = card.locator(f"section[data-tracker='{slug}']")
-    playwright_api.expect(mine.locator("svg path.line")).to_have_count(1)
-    playwright_api.expect(mine.locator("h3 .now")).to_have_text("1.40")
-    playwright_api.expect(mine.locator(".reference line")).to_have_count(1)
-    assert (
-        mine.locator("svg")
-        .get_attribute("aria-label")
-        .startswith(f"{mine.locator('h3 a').inner_text()} ratio: 1.40 now, from 0.40")
-    )
-    assert card.locator("section").count() == 1, "only trackers with readings"
+    line = card.locator(f"svg g[data-series='{slug}'] path.multi-line")
+    playwright_api.expect(line).to_have_count(1)
+    key = card.locator(f".ratio-key[data-series='{slug}']")
+    playwright_api.expect(key).to_contain_text("1.40")
+    playwright_api.expect(key).to_have_attribute("aria-pressed", "true")
+    assert card.locator("svg").get_attribute("aria-label").startswith("Ratio of 1 trackers")
+    assert card.locator(".ratio-key").count() == 1, "only trackers with readings"
 
-    mine.locator("h3 a").click()
-    page.wait_for_url(f"**/settings/trackers/{slug}/account")
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
     history = page.locator("#site-account .site-history")
     playwright_api.expect(history.locator("svg path.line")).to_have_count(1)
     playwright_api.expect(history.locator(".reference text")).to_have_text("required 0.6")
@@ -834,6 +830,75 @@ def test_a_trackers_page_is_in_tabs(browser: object, server: dict[str, str]) -> 
     page.locator(f"#library-root a[href$='/trackers/{slug}/library']").click()
     page.wait_for_url(f"**/settings/trackers/{slug}/library")
     playwright_api.expect(page.locator("#tracker-subcategories")).to_be_visible()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_every_trackers_ratio_on_one_log_chart(browser: object, server: dict[str, str]) -> None:
+    """Seven trackers on one log scale: five coloured — at first the lowest
+    ratios — the rest grey; the legend colours another, releasing the first
+    picked; a ratio under the site's requirement is said in text."""
+    import time as clock
+
+    now = int(clock.time())
+    ratios = {"a": 0.4, "b": 0.8, "c": 1.2, "d": 3.0, "e": 9.0, "f": 40.0, "g": 150.0}
+    items = [
+        {
+            "slug": slug,
+            "name": f"Tracker {slug.upper()}",
+            "readings": [
+                {
+                    "at": now - (3 - i) * 86400,
+                    "ratio": ratio * (0.9 + i * 0.05),
+                    "required_ratio": 0.6 if slug == "a" else None,
+                }
+                for i in range(3)
+            ]
+            + ([{"at": now - 4 * 86400, "ratio": 0}] if slug == "g" else []),
+        }
+        for slug, ratio in ratios.items()
+    ]
+    for item in items:
+        item["readings"].sort(key=lambda r: r["at"])
+    page, problems = _signed_in(browser, server, 1280)
+    page.route("**/api/v1/site-stats*", lambda route: route.fulfill(json={"items": items}))
+    page.goto(f"{server['base']}/overview")
+    card = page.locator("#ratio-history")
+    playwright_api.expect(card.locator("svg g.series")).to_have_count(7)
+
+    def coloured() -> list[str]:
+        return card.locator(".ratio-key[aria-pressed=true]").evaluate_all(
+            "ks => ks.map(k => k.dataset.series)"
+        )
+
+    assert sorted(coloured()) == ["a", "b", "c", "d", "e"], "the five lowest ratios"
+    assert card.locator("svg g.series.strong").count() == 5
+    grey = card.locator("svg g[data-series='g'] path").get_attribute("style")
+    assert "viz-deemph" in grey
+
+    card.locator(".ratio-key[data-series='g']").click()
+    assert "g" in coloured() and len(coloured()) == 5
+    assert "viz-deemph" not in card.locator("svg g[data-series='g'] path").get_attribute("style")
+
+    playwright_api.expect(card.locator(".ratio-key[data-series='a'] .needs")).to_have_text(
+        "▲ needs 0.6"
+    )
+    playwright_api.expect(card).to_contain_text("left out for Tracker G")
+    assert "null" not in card.inner_text()
+    card.locator("svg").scroll_into_view_if_needed()
+    box = card.locator("svg").bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.7, box["y"] + box["height"] / 2)
+    tooltip = card.locator(".chart-tooltip")
+    playwright_api.expect(tooltip).to_be_visible()
+    playwright_api.expect(tooltip.locator(".row")).to_have_count(7)
+    # From the legend straight onto the chart: the highlight must not
+    # swallow the hover.
+    card.locator(".ratio-key[data-series='b']").hover()
+    playwright_api.expect(card.locator("svg g[data-series='b']")).to_have_class(re.compile("hovered"))
+    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] / 2)
+    playwright_api.expect(tooltip).to_be_visible()
+    ticks = card.locator("svg text.tick").evaluate_all("ts => ts.map(t => t.textContent)")
+    assert "1" in ticks and "100" in ticks, f"a log axis: {ticks}"
     assert not problems, "\n".join(problems)
     page.context.close()
 
