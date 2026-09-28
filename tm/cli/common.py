@@ -79,7 +79,7 @@ def run[T](body: Callable[[], Coroutine[Any, Any, T]]) -> T:
         # A tracker site: refused credentials are an auth problem, an
         # unreachable site a reachability one, as for an instance.
         typer.echo(f"tm: {err}", err=True)
-        if err.reason in ("auth", "captcha", "two_factor"):
+        if err.reason in ("auth", "captcha", "two_factor", "blocked"):
             raise typer.Exit(EXIT_AUTH) from err
         if err.reason in ("network", "http"):
             raise typer.Exit(EXIT_UNREACHABLE) from err

@@ -18,9 +18,10 @@ from tm.indexer import SearchRequest, Service
 from tm.models import ENGINE_AUTHS, TRACKER_STATES, Policy, SiteIdentity, Tracker, TrackerStats
 from tm.qbit import Pool
 from tm.sites import USER_AGENT, Trace
+from tm.sites.flaresolverr import FlareSolverr
 from tm.sites.worker import SiteStats
 from tm.sse import Hub
-from tm.store import ProwlarrConfig
+from tm.store import ProwlarrConfig, normalise_site_url
 
 tracker_app = typer.Typer(help="Trackers, their hosts and their policies.", no_args_is_help=True)
 policy_app = typer.Typer(help="Per-tracker obligations.", no_args_is_help=True)
@@ -42,6 +43,11 @@ browser_app = typer.Typer(
     no_args_is_help=True,
 )
 tracker_app.add_typer(browser_app, name="browser")
+flaresolverr_app = typer.Typer(
+    help="FlareSolverr, for tracker sites behind a bot check (Cloudflare).",
+    no_args_is_help=True,
+)
+tracker_app.add_typer(flaresolverr_app, name="flaresolverr")
 app.add_typer(tracker_app, name="tracker")
 
 prowlarr_app = typer.Typer(help="The Prowlarr server.", no_args_is_help=True)
@@ -352,6 +358,45 @@ def set_browser(
     run(body)
 
 
+# ── FlareSolverr ─────────────────────────────────────────────────────────
+
+
+@flaresolverr_app.command("show")
+def show_flaresolverr(ctx: typer.Context) -> None:
+    """Where FlareSolverr answers."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            url = await store.flaresolverr_url()
+        typer.echo(url or "not set")
+
+    run(body)
+
+
+@flaresolverr_app.command("set")
+def set_flaresolverr(
+    ctx: typer.Context,
+    url: Annotated[str, typer.Argument(help="e.g. http://flaresolverr:8191; empty to unset")],
+) -> None:
+    """Set where FlareSolverr answers, after checking one does."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        version = ""
+        if url.strip():
+            solver = FlareSolverr(normalise_site_url(url))
+            try:
+                version = await solver.version()
+            finally:
+                await solver.aclose()
+        async with open_store(state.cfg) as store:
+            saved = await store.set_flaresolverr_url(url)
+        typer.echo(f"FlareSolverr {version} at {saved}" if saved else "FlareSolverr unset")
+
+    run(body)
+
+
 # ── Your account on the site ─────────────────────────────────────────────
 
 
@@ -371,6 +416,7 @@ def show_account(ctx: typer.Context, slug: Annotated[str, typer.Argument()]) -> 
         typer.echo(
             f"  login:   {account.auth}"
             + (f" as {account.username}" if account.username else "")
+            + (" via FlareSolverr" if account.via_flaresolverr else "")
             + ("" if account.enabled else " (disabled)")
         )
         typer.echo(
@@ -389,7 +435,9 @@ def set_account(
     engine: Annotated[str, typer.Option("--engine", help=" | ".join(ENGINE_AUTHS))],
     auth: Annotated[
         str,
-        typer.Option("--auth", help="api_key or password (Gazelle); password or cookie (UNIT3D)"),
+        typer.Option(
+            "--auth", help="api_key or password (Gazelle); password or cookie (UNIT3D, XBTIT)"
+        ),
     ],
     url: Annotated[
         str, typer.Option("--url", help="the site; defaults to the tracker's site URL")
@@ -399,6 +447,12 @@ def set_account(
         bool, typer.Option("--keep-secret", help="keep the stored key, password or cookie")
     ] = False,
     disabled: Annotated[bool, typer.Option("--disabled", help="stored, but not read")] = False,
+    flaresolverr: Annotated[
+        bool,
+        typer.Option(
+            "--flaresolverr", help="go through FlareSolverr, for a site behind a bot check"
+        ),
+    ] = False,
 ) -> None:
     """Set the account tm logs in with. The API key, password or cookie is
     asked for — or read from stdin — never taken as an argument, where it
@@ -426,6 +480,7 @@ def set_account(
                 username=username,
                 secret_value=value,
                 enabled=not disabled,
+                via_flaresolverr=flaresolverr,
             )
         typer.echo(f"{slug}: {account.engine} at {account.base_url}, {account.auth}")
 

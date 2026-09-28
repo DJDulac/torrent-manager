@@ -128,6 +128,8 @@ $ tm tracker account set example-hd --engine unit3d --auth password -u me   # as
 $ tm tracker account show | refresh | remove example-hd
 $ tm tracker stats example-hd [-n 30]          # readings from the tracker's own site
 $ tm tracker browser show | set --user-agent "…" --accept-language "…"
+$ tm tracker flaresolverr show | set http://flaresolverr:8191     # checked before it is kept
+$ tm tracker account set example-hd --engine xbtit --auth password -u me --flaresolverr
 $ tm tracker download example-hd <id | …/torrents/<id>> -i <instance> [-c category] [--paused]
 ```
 

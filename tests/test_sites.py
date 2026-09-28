@@ -5,6 +5,7 @@ commands."""
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime
 
 import httpx
@@ -12,7 +13,15 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.conftest import PASSWORD
-from tests.fake_sites import GIB, TIB, TITLED_BAR, FakeGazelle, FakeUnit3d
+from tests.fake_sites import (
+    GIB,
+    TIB,
+    TITLED_BAR,
+    FakeFlareSolverr,
+    FakeGazelle,
+    FakeUnit3d,
+    FakeXbtit,
+)
 from tm import __version__, secret
 from tm import auth as tm_auth
 from tm.action import Dispatcher
@@ -549,6 +558,308 @@ async def test_the_wrong_engine_is_said_plainly(store: Store, tracker: int) -> N
             tracker
         )
     assert caught.value.reason == "parse"
+
+
+# ── XBTIT ────────────────────────────────────────────────────────────────
+
+
+async def xbtit_account(store: Store, tracker: int, auth: str, value: str) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="xbtit",
+        base_url="https://xbtit.test",
+        auth=auth,
+        username="me",
+        secret_value=value,
+    )
+
+
+def test_xbtit_figures_are_read_from_labelled_text() -> None:
+    """Labels in English or French, a value within a cell or two; a site
+    total is never taken for yours, and a menu's "Upload" is no figure."""
+    from tests.fake_sites import XBTIT_HOME, XBTIT_USERCP
+    from tm.sites.xbtit import figures
+
+    assert figures(XBTIT_HOME) == {"uploaded": "12.34 GB", "downloaded": "6.17 GB", "ratio": "2.00"}
+    assert figures(XBTIT_USERCP) == {
+        "uploaded": "1,50 To",
+        "downloaded": "750,00 Go",
+        "ratio": "2,05",
+        "bonus": "1 234,5",
+        "seeding": "42",
+        "leeching": "1",
+    }
+
+
+async def test_xbtit_logs_in_through_its_form(store: Store, tracker: int) -> None:
+    site = FakeXbtit()
+    await xbtit_account(store, tracker, "password", "pw")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert (site.posted["uid"], site.posted["pwd"]) == ("me", "pw"), "its own field names"
+    assert site.posted["returnto"] == "index.php", "and the form's other fields"
+    # The control panel's figures win over the home page's.
+    assert (stats.uploaded, stats.downloaded) == (round(1.5 * TIB), 750 * GIB)
+    assert (stats.ratio, stats.bonus, stats.seeding, stats.leeching) == (2.05, 1234.5, 42, 1)
+    assert (stats.required_ratio, stats.buffer, stats.hit_and_runs) == (None, None, None)
+
+    await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert site.logins == 1, "the session is reused"
+
+
+async def test_xbtit_home_page_alone(store: Store, tracker: int) -> None:
+    """A control panel without figures: the home page's user block, still
+    not the site totals above it."""
+    site = FakeXbtit()
+    site.usercp = '<a href="index.php?page=logout">x</a><p>Settings</p>'
+    await xbtit_account(store, tracker, "password", "pw")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert (stats.uploaded, stats.ratio) == (round(12.34 * GIB), 2.0)
+
+
+async def test_xbtit_refusals_say_why(store: Store, tracker: int) -> None:
+    await xbtit_account(store, tracker, "password", "wrong")
+    with pytest.raises(SiteError, match="Wrong username or password") as caught:
+        await SiteStats(store, transport=FakeXbtit().transport(), login_delay=0).refresh(tracker)
+    assert caught.value.reason == "auth"
+
+    site = FakeXbtit()
+    site.security_code = True
+    await xbtit_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="security code") as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert caught.value.reason == "captcha" and site.posted == {}
+
+
+async def test_xbtit_with_a_pasted_cookie(store: Store, tracker: int) -> None:
+    site = FakeXbtit()
+    site.sessions.add("pasted")
+    await xbtit_account(store, tracker, "cookie", "Cookie: uid=5; pass=pasted")
+    stats = await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert stats.ratio == 2.05 and site.logins == 0
+
+    site.sessions.clear()
+    with pytest.raises(SiteError, match="paste a fresh one"):
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+
+
+async def test_xbtit_without_figures_says_so(store: Store, tracker: int) -> None:
+    site = FakeXbtit()
+    site.home = site.usercp = '<a href="index.php?page=logout">x</a><p>Welcome</p>'
+    await xbtit_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError, match="theme puts them elsewhere") as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert caught.value.reason == "parse"
+
+
+async def test_a_bot_check_is_named(store: Store, tracker: int) -> None:
+    """A 403 from Cloudflare in front of the site says so, and what can
+    still work; it is not blamed on the site or the password."""
+    site = FakeXbtit()
+    site.guard = "cloudflare"
+    await xbtit_account(store, tracker, "password", "pw")
+    with pytest.raises(SiteError) as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert caught.value.reason == "blocked"
+    assert "Cloudflare" in str(caught.value) and "cf_clearance" in str(caught.value)
+
+
+async def test_a_browser_identity_sends_what_the_browser_would(store: Store, tracker: int) -> None:
+    """A firewall refusing requests without a browser's navigation headers
+    lets the same login through once tm presents as a browser — and the
+    refusal quotes the page's title meanwhile."""
+    from tm.models import SiteIdentity
+
+    site = FakeXbtit()
+    site.guard = "waf"
+    await xbtit_account(store, tracker, "password", "pw")
+    with pytest.raises(
+        SiteError, match="the login page answered HTTP 403: 403 Forbidden - Access denied"
+    ):
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+
+    await store.set_site_identity(
+        SiteIdentity(
+            user_agent="Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0"
+        )
+    )
+    stats = await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert stats.ratio == 2.05
+    assert site.referer == "https://xbtit.test/index.php?page=login", "the form's own page"
+
+
+# ── Through FlareSolverr ─────────────────────────────────────────────────
+
+
+async def solved_account(store: Store, tracker: int, *, via: bool = True) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="xbtit",
+        base_url="https://xbtit.test",
+        auth="password",
+        username="me",
+        secret_value="pw",
+        via_flaresolverr=via,
+    )
+
+
+async def test_a_site_behind_cloudflare_is_read_through_flaresolverr(
+    store: Store, tracker: int
+) -> None:
+    site = FakeXbtit()
+    site.guard = "cloudflare"
+    solver = FakeFlareSolverr(site)
+    await store.set_flaresolverr_url(FakeFlareSolverr.URL)
+    await solved_account(store, tracker)
+
+    worker = SiteStats(store, transport=solver.transport(), login_delay=0)
+    stats = await worker.refresh(tracker)
+    assert (stats.ratio, stats.seeding) == (2.05, 42), "logged in and read, through its browser"
+    assert site.refused == 0, "nothing went to the site directly"
+    assert solver.commands[0] == "sessions.create" and len(solver.destroyed) == 1
+    assert "request.post" in solver.commands, "the login went through it too"
+
+    await worker.refresh(tracker)
+    assert site.logins == 1, "the session kept is reused, through a new FlareSolverr session"
+
+
+async def test_without_flaresolverr_cloudflare_points_to_it(store: Store, tracker: int) -> None:
+    site = FakeXbtit()
+    site.guard = "cloudflare"
+    await solved_account(store, tracker, via=False)
+    with pytest.raises(SiteError, match="through FlareSolverr") as caught:
+        await SiteStats(store, transport=site.transport(), login_delay=0).refresh(tracker)
+    assert caught.value.reason == "blocked"
+
+
+async def test_flaresolverr_unset_or_failing_is_said(store: Store, tracker: int) -> None:
+    site = FakeXbtit()
+    site.guard = "cloudflare"
+    solver = FakeFlareSolverr(site)
+    await solved_account(store, tracker)
+    worker = SiteStats(store, transport=solver.transport(), login_delay=0)
+    with pytest.raises(SiteError, match="address is not set"):
+        await worker.refresh(tracker)
+
+    await store.set_flaresolverr_url(FakeFlareSolverr.URL)
+    solver.fail = True
+    with pytest.raises(SiteError, match="Error solving the challenge") as caught:
+        await worker.refresh(tracker)
+    assert caught.value.reason == "blocked"
+    assert solver.destroyed, "its browser session is closed all the same"
+
+
+async def test_going_through_flaresolverr_or_not_drops_the_session(
+    store: Store, tracker: int
+) -> None:
+    await solved_account(store, tracker, via=False)
+    await store.save_site_session(tracker, {"pass": "direct"})
+    await store.set_tracker_account(
+        tracker,
+        engine="xbtit",
+        base_url="https://xbtit.test",
+        auth="password",
+        username="me",
+        via_flaresolverr=True,
+    )
+    account = await store.get_tracker_account(tracker, open_secrets=True)
+    assert account.via_flaresolverr and account.session == {} and account.secret == "pw"
+
+
+async def test_a_torrent_cannot_come_through_flaresolverr(store: Store, tracker: int) -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="unit3d",
+        base_url="https://unit3d.test",
+        auth="password",
+        username="me",
+        secret_value="pw",
+        via_flaresolverr=True,
+    )
+    with pytest.raises(SiteError, match="pages, not files"):
+        await SiteStats(store).fetch_torrent(tracker, "123")
+
+
+async def test_flaresolverr_over_http(api: httpx.AsyncClient, monkeypatch) -> None:
+    import tm.api.routes as routes
+    from tm.sites.flaresolverr import FlareSolverr
+
+    solver = FakeFlareSolverr(FakeXbtit())
+    monkeypatch.setattr(
+        routes, "FlareSolverr", lambda url: FlareSolverr(url, transport=solver.transport())
+    )
+    assert (await api.get("/api/v1/flaresolverr")).json() == {"url": ""}
+    tested = await api.post("/api/v1/flaresolverr/test", json={"url": FakeFlareSolverr.URL + "/"})
+    assert tested.json() == {"url": FakeFlareSolverr.URL, "version": "3.3.21"}
+    saved = await api.put("/api/v1/flaresolverr", json={"url": FakeFlareSolverr.URL})
+    assert saved.json() == {"url": FakeFlareSolverr.URL}
+    assert (await api.post("/api/v1/flaresolverr/test", json={})).json()["version"] == "3.3.21"
+
+    monkeypatch.setattr(
+        routes,
+        "FlareSolverr",
+        lambda url: FlareSolverr(
+            url, transport=httpx.MockTransport(lambda r: httpx.Response(404, text="nope"))
+        ),
+    )
+    refused = await api.post("/api/v1/flaresolverr/test", json={"url": "http://elsewhere.test"})
+    assert refused.status_code == 502 and "no FlareSolverr" in refused.json()["error"]["message"]
+
+
+def test_flaresolverr_from_the_command_line(tmp_path, monkeypatch) -> None:
+    """Set only once a FlareSolverr answers there."""
+    import tm.cli.tracker as cli_tracker
+    from tm.sites.flaresolverr import FlareSolverr
+
+    solver = FakeFlareSolverr(FakeXbtit())
+    monkeypatch.setattr(
+        cli_tracker, "FlareSolverr", lambda url: FlareSolverr(url, transport=solver.transport())
+    )
+    runner = CliRunner()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"database:\n  path: {tmp_path / 'tm.db'}\nlog:\n  level: error\n")
+
+    def tm(*args: str):
+        return runner.invoke(app, ["--config", str(config), *args])
+
+    assert tm("migrate").exit_code == 0
+    assert tm("tracker", "flaresolverr", "show").stdout.strip() == "not set"
+    made = tm("tracker", "flaresolverr", "set", FakeFlareSolverr.URL)
+    assert made.exit_code == 0, made.output
+    assert made.stdout.strip() == f"FlareSolverr 3.3.21 at {FakeFlareSolverr.URL}"
+    assert tm("tracker", "flaresolverr", "show").stdout.strip() == FakeFlareSolverr.URL
+    assert tm("tracker", "flaresolverr", "set", "").stdout.strip() == "FlareSolverr unset"
+
+
+async def test_accounts_survive_the_engine_list_growing(tmp_path, monkeypatch) -> None:
+    """Migration 0012 rebuilds tracker_accounts to admit XBTIT; the
+    accounts already there come through, secret and all."""
+    from tm.store import base
+
+    real = base.load_migrations
+    key = secret.Box(secret.generate_key())
+    monkeypatch.setattr(base, "load_migrations", lambda: [m for m in real() if m.version < 12])
+    path = str(tmp_path / "tm.db")
+    async with await Store.open(path, box=key) as st:
+        tracker = await st.upsert_tracker(Tracker(slug="u", name="U"))
+        # As an account was written before 0012: today's code knows columns
+        # that schema does not have.
+        await st.execute(
+            """INSERT INTO tracker_accounts (tracker_id, engine, base_url, auth, username, secret_enc)
+               VALUES (?, 'unit3d', 'https://u.test', 'password', 'me', ?)""",
+            (tracker, key.seal("pw", secret.ad("tracker-account", tracker))),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            await st.execute("UPDATE tracker_accounts SET engine = 'xbtit'")
+
+    monkeypatch.setattr(base, "load_migrations", real)
+    async with await Store.open(path, box=key) as st:
+        account = await st.get_tracker_account(tracker, open_secrets=True)
+        assert (account.engine, account.username, account.secret) == ("unit3d", "me", "pw")
+        await st.set_tracker_account(
+            tracker, engine="xbtit", base_url="https://x.test", auth="password", username="me"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            await st.execute("UPDATE tracker_accounts SET auth = 'api_key'")
 
 
 # ── The daily pass ───────────────────────────────────────────────────────

@@ -11,8 +11,9 @@ from dataclasses import dataclass
 import httpx
 
 from tm import logging as tm_logging
-from tm.models import AUTH_PASSWORD, ENGINE_UNIT3D, TrackerStats
-from tm.sites import LOGIN_DELAY, SiteError, Trace, read_stats, unit3d
+from tm.models import AUTH_PASSWORD, ENGINE_UNIT3D, TrackerAccount, TrackerStats
+from tm.sites import LOGIN_DELAY, Reading, SiteError, Trace, read_stats, unit3d
+from tm.sites.flaresolverr import FlareSolverr
 from tm.sse import EVENT_TRACKER, Hub
 from tm.store import NotFoundError, Store
 from tm.store.base import now
@@ -121,13 +122,7 @@ class SiteStats:
                     raise SiteError(
                         "the stored credential cannot be decrypted: enter it again", "auth"
                     )
-                reading = await read_stats(
-                    account,
-                    transport=self.transport,
-                    login_delay=self.login_delay,
-                    trace=trace,
-                    identity=await self.store.site_identity(),
-                )
+                reading = await self._read(account, trace)
             except SiteError as err:
                 self._log.warning(
                     "site stats failed", tracker=tracker_id, reason=err.reason, error=str(err)
@@ -154,6 +149,12 @@ class SiteStats:
             if account.engine not in DOWNLOADABLE:
                 raise SiteError(
                     f"downloading from {account.engine} sites is not supported yet", "parse"
+                )
+            if account.via_flaresolverr:
+                raise SiteError(
+                    "this tracker goes through FlareSolverr, which fetches pages, not files: "
+                    "a .torrent cannot come through it",
+                    "parse",
                 )
             if account.undecryptable:
                 raise SiteError("the stored credential cannot be decrypted: enter it again", "auth")
@@ -194,6 +195,30 @@ class SiteStats:
         self._fetched[fetched.token] = fetched
         self._log.info("torrent fetched", tracker=tracker_id, torrent=number)
         return fetched
+
+    async def _read(self, account: TrackerAccount, trace: Trace | None) -> Reading:
+        """Read the account's site: directly, or through FlareSolverr's
+        browser for a site behind a bot check."""
+        identity = await self.store.site_identity()
+        if not account.via_flaresolverr:
+            return await read_stats(
+                account,
+                transport=self.transport,
+                login_delay=self.login_delay,
+                trace=trace,
+                identity=identity,
+            )
+        url = await self.store.flaresolverr_url()
+        if not url:
+            raise SiteError(
+                "this tracker goes through FlareSolverr, but its address is not set: "
+                "Settings → Trackers → FlareSolverr",
+                "parse",
+            )
+        async with FlareSolverr(url, transport=self.transport) as solved:
+            return await read_stats(
+                account, transport=solved, login_delay=self.login_delay, trace=trace
+            )
 
     def take(self, token: str, tracker_id: int) -> Fetched:
         """The torrent a look-up held, once: an Add uses it up."""

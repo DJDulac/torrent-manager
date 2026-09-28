@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from tm.models import AUTH_API_KEY, SiteIdentity, TrackerAccount, TrackerStats
-from tm.sites import Reading, SiteError, Trace, client, cookie_dict, parse_number
+from tm.sites import Reading, SiteError, Trace, client, cookie_dict, http_error, parse_number
 
 __all__ = ["read"]
 
@@ -47,7 +47,7 @@ async def _get(http: httpx.AsyncClient, params: dict[str, str], headers: dict[st
     if response.status_code == 429:
         raise SiteError("the site is rate limiting: try again later", "http")
     if response.status_code >= 400:
-        raise SiteError(f"the site answered HTTP {response.status_code}", "http")
+        raise http_error(response, "the site")
     try:
         body = response.json()
     except ValueError as err:

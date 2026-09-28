@@ -715,6 +715,9 @@ def test_a_site_account_is_saved_without_showing_its_secret(
     card.locator("select[aria-label='Site engine']").select_option("gazelle")
     auths = card.locator("select[aria-label='How tm logs in'] option")
     assert auths.evaluate_all("os => os.map(o => o.value)") == ["api_key", "password"]
+    card.locator("select[aria-label='Site engine']").select_option("xbtit")
+    assert auths.evaluate_all("os => os.map(o => o.value)") == ["password", "cookie"]
+    playwright_api.expect(card).to_contain_text("security code")
     card.locator("select[aria-label='Site engine']").select_option("unit3d")
     assert auths.evaluate_all("os => os.map(o => o.value)") == ["password", "cookie"]
 
@@ -939,6 +942,56 @@ def test_the_tracker_list_shows_each_engine(browser: object, server: dict[str, s
     playwright_api.expect(engine(server["tracker"])).to_have_text("—")
     engine(server["unit3d_tracker"]).locator("a").click()
     page.wait_for_url(f"**/settings/trackers/{server['unit3d_tracker']}/account")
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_flaresolverr_is_set_then_chosen_per_tracker(
+    browser: object, server: dict[str, str]
+) -> None:
+    slug = server["read_tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
+    via = page.locator("#site-account").get_by_label("Go through FlareSolverr", exact=False)
+    playwright_api.expect(via).to_be_disabled()
+    playwright_api.expect(page.locator("#site-account")).to_contain_text(
+        "Set FlareSolverr's address"
+    )
+
+    # Its Test answers here: no FlareSolverr runs beside the test server.
+    page.route(
+        "**/api/v1/flaresolverr/test",
+        lambda route: route.fulfill(json={"url": "http://flaresolverr:8191", "version": "3.3.21"}),
+    )
+    page.goto(f"{server['base']}/settings/trackers")
+    card = page.locator("#flaresolverr")
+    card.get_by_label("FlareSolverr address").fill("http://flaresolverr:8191")
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("FlareSolverr saved")
+    playwright_api.expect(card).to_contain_text("FlareSolverr 3.3.21 answers")
+
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
+    via = page.locator("#site-account").get_by_label("Go through FlareSolverr", exact=False)
+    playwright_api.expect(via).to_be_enabled()
+    via.check()
+    page.locator("#site-account").get_by_label("API key").fill("a-key")
+    page.locator("#site-account").get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Account saved")
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        assert client.get(f"/api/v1/trackers/{slug}").json()["account"]["via_flaresolverr"]
+        client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
+        # Put back as the fixture made them: other tests read this tracker.
+        client.put(
+            f"/api/v1/trackers/{slug}/account",
+            json={
+                "engine": "gazelle",
+                "base_url": "https://site.example",
+                "auth": "api_key",
+                "enabled": False,
+            },
+        ).raise_for_status()
+        client.put("/api/v1/flaresolverr", json={"url": ""}).raise_for_status()
     assert not problems, "\n".join(problems)
     page.context.close()
 

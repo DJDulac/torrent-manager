@@ -18,7 +18,7 @@ from tm.store.base import InvalidError, NotFoundError, StoreBase, now
 __all__ = ["AccountQueries", "normalise_site_url"]
 
 _COLUMNS = """engine, base_url, auth, username, secret_enc, session_enc, enabled,
-              last_attempt_at, last_success_at, last_error"""
+              last_attempt_at, last_success_at, last_error, via_flaresolverr"""
 _STATS = """at, uploaded, downloaded, ratio, required_ratio, buffer, bonus, seeding,
             leeching, hit_and_runs, user_class"""
 
@@ -64,6 +64,7 @@ class AccountQueries(StoreBase):
             last_attempt_at=row[7] or 0,
             last_success_at=row[8] or 0,
             last_error=row[9] or "",
+            via_flaresolverr=bool(row[10]),
         )
         if open_secrets and self.box is not None:
             try:
@@ -98,6 +99,7 @@ class AccountQueries(StoreBase):
         username: str = "",
         secret_value: str | None = None,
         enabled: bool = True,
+        via_flaresolverr: bool = False,
     ) -> TrackerAccount:
         """Create or change the account. ``secret_value`` None keeps the
         stored one — possible only while the way of logging in is the same.
@@ -119,15 +121,19 @@ class AccountQueries(StoreBase):
 
         async with self.transaction() as conn:
             async with conn.execute(
-                "SELECT engine, base_url, auth, username FROM tracker_accounts WHERE tracker_id = ?",
+                """SELECT engine, base_url, auth, username, via_flaresolverr
+                   FROM tracker_accounts WHERE tracker_id = ?""",
                 (tracker_id,),
             ) as cursor:
                 before = await cursor.fetchone()
+            # A session belongs to where and how it was made: FlareSolverr's
+            # browser holds cookies of its own.
             same_login = before is not None and tuple(before) == (
                 engine,
                 base_url,
                 auth,
                 username,
+                int(via_flaresolverr),
             )
             if secret_value is None or not secret_value.strip():
                 if before is None or before[2] != auth:
@@ -140,14 +146,24 @@ class AccountQueries(StoreBase):
             if before is None:
                 await conn.execute(
                     """INSERT INTO tracker_accounts
-                         (tracker_id, engine, base_url, auth, username, secret_enc, enabled)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (tracker_id, engine, base_url, auth, username, sealed_secret, enabled),
+                         (tracker_id, engine, base_url, auth, username, secret_enc, enabled,
+                          via_flaresolverr)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        tracker_id,
+                        engine,
+                        base_url,
+                        auth,
+                        username,
+                        sealed_secret,
+                        enabled,
+                        via_flaresolverr,
+                    ),
                 )
             else:
                 await conn.execute(
                     """UPDATE tracker_accounts SET engine = ?, base_url = ?, auth = ?,
-                         username = ?, enabled = ?,
+                         username = ?, enabled = ?, via_flaresolverr = ?,
                          secret_enc = COALESCE(?, secret_enc),
                          session_enc = CASE WHEN ? THEN session_enc ELSE NULL END,
                          last_error = CASE WHEN ? THEN last_error ELSE '' END
@@ -158,6 +174,7 @@ class AccountQueries(StoreBase):
                         auth,
                         username,
                         enabled,
+                        via_flaresolverr,
                         sealed_secret,
                         same_login and sealed_secret is None,
                         same_login and sealed_secret is None,
@@ -295,6 +312,24 @@ class AccountQueries(StoreBase):
             (clean.user_agent, clean.accept_language),
         )
         return clean
+
+    async def flaresolverr_url(self) -> str:
+        """Where FlareSolverr answers; '' when it is not set."""
+        return str(
+            await self.fetch_value(
+                "SELECT flaresolverr_url FROM site_identity WHERE id = 1", default=""
+            )
+        )
+
+    async def set_flaresolverr_url(self, url: str) -> str:
+        """Set it, or '' to unset. Its root: http://flaresolverr:8191."""
+        value = normalise_site_url(url) if url.strip() else ""
+        await self.execute(
+            """INSERT INTO site_identity (id, flaresolverr_url) VALUES (1, ?)
+               ON CONFLICT(id) DO UPDATE SET flaresolverr_url = excluded.flaresolverr_url""",
+            (value,),
+        )
+        return value
 
     async def tracker_accounts(self) -> dict[int, TrackerAccount]:
         """Every account, secrets left sealed: for the tracker list."""

@@ -277,3 +277,194 @@ class FakeUnit3d:
                 text="<dl><dt>Active Warnings</dt><dd><span class='badge'>1</span></dd></dl>",
             )
         return httpx.Response(404, text=json.dumps({"error": "not found"}))
+
+
+XBTIT_HOME = """<html><body>
+<div class="menu"><a href="index.php?page=upload">Upload</a> | <a href="index.php?page=torrents">Download</a>
+ | <a href="index.php?page=logout">Logout</a></div>
+<table class="lista"><tr><td class="header" colspan="2">Tracker stats</td></tr>
+  <tr><td>Total Uploaded</td><td>50.00 TB</td></tr><tr><td>Total Downloaded</td><td>49.10 TB</td></tr></table>
+<table class="lista"><tr><td class="header" colspan="2">me</td></tr>
+  <tr><td>UL:</td><td>12.34 GB</td></tr><tr><td>DL:</td><td>6.17 GB</td></tr>
+  <tr><td>Ratio:</td><td>2.00</td></tr></table>
+</body></html>"""
+
+# The control panel, of a French site: its figures win over the home page's.
+XBTIT_USERCP = """<html><body><a href="index.php?page=logout">Déconnexion</a>
+<table class="lista">
+  <tr><td>Envoyé :</td><td>1,50 To</td></tr><tr><td>Reçu :</td><td>750,00 Go</td></tr>
+  <tr><td>Ratio :</td><td>2,05</td></tr><tr><td>Seedbonus :</td><td>1 234,5</td></tr>
+  <tr><td>En seed :</td><td>42</td></tr><tr><td>En leech :</td><td>1</td></tr>
+</table></body></html>"""
+
+
+class FakeXbtit:
+    """An XBTIT site: index.php?page=login with its own field names, cookie
+    sessions, a home page whose statistics block carries site totals, and a
+    control panel."""
+
+    def __init__(self, *, password: str = "pw") -> None:
+        self.password = password
+        self.security_code = False
+        self.usercp = XBTIT_USERCP
+        self.home = XBTIT_HOME
+        self.logins = 0
+        self.sessions: set[str] = set()
+        self.posted: dict[str, str] = {}
+        # What stands in front of the site: None, "cloudflare", or "waf" —
+        # a firewall refusing requests without a browser's navigation
+        # headers.
+        self.guard: str | None = None
+        self.referer = ""
+        self.refused = 0
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def _authed(self, request: httpx.Request) -> bool:
+        cookies = dict(
+            part.strip().split("=", 1)
+            for part in request.headers.get("cookie", "").split(";")
+            if "=" in part
+        )
+        return cookies.get("pass") in self.sessions
+
+    def _login_page(self, error: str = "") -> httpx.Response:
+        code = (
+            '<img src="captcha.php"><input type="text" name="private_key"> Security code'
+            if self.security_code
+            else ""
+        )
+        return httpx.Response(
+            200,
+            text=f"""<html><body>{f'<span class="error">{error}</span>' if error else ""}
+            <form method="post" action="index.php?page=login">
+              <input type="hidden" name="returnto" value="index.php">
+              <input type="text" name="uid"><input type="password" name="pwd">{code}
+              <input type="submit" value="Confirm"></form></body></html>""",
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        page = request.url.params.get("page", "")
+        if self.guard == "cloudflare" and "x-solved-by" not in request.headers:
+            self.refused += 1
+            return httpx.Response(
+                403,
+                headers={"server": "cloudflare", "cf-ray": "8a1b2c3d4e5f-CDG"},
+                text="<html><head><title>Just a moment...</title></head><body>"
+                '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page"></script>'
+                "</body></html>",
+            )
+        if self.guard == "waf" and request.headers.get("sec-fetch-mode") != "navigate":
+            return httpx.Response(
+                403, text="<html><head><title>403 Forbidden - Access denied</title></head></html>"
+            )
+        if page == "login" and request.method == "GET":
+            return self._login_page()
+        if page == "login" and request.method == "POST":
+            form = {
+                k: v[0]
+                for k, v in parse_qs(request.content.decode(), keep_blank_values=True).items()
+            }
+            self.posted = form
+            self.referer = request.headers.get("referer", "")
+            if form.get("uid") != "me" or form.get("pwd") != self.password:
+                return self._login_page("Wrong username or password!")
+            self.logins += 1
+            token = f"hash{self.logins}"
+            self.sessions.add(token)
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "https://xbtit.test/index.php",
+                    "set-cookie": f"pass={token}; Path=/",
+                },
+            )
+        if not self._authed(request):
+            return self._login_page()
+        if page == "usercp":
+            return httpx.Response(200, text=self.usercp)
+        return httpx.Response(200, text=self.home)
+
+
+class FakeFlareSolverr:
+    """FlareSolverr at http://flaresolverr.test, in front of one fake site:
+    its "browser" passes the site's bot check, keeps a cookie jar per
+    session and follows redirects. ``fail`` makes it give up on the
+    challenge, as it does when one cannot be solved."""
+
+    URL = "http://flaresolverr.test"
+
+    def __init__(self, site: object) -> None:
+        self.site = site
+        self.fail = False
+        self.jars: dict[str, dict[str, str]] = {}
+        self.destroyed: list[str] = []
+        self.commands: list[str] = []
+
+    def transport(self) -> httpx.MockTransport:
+        """Both hosts: FlareSolverr's, and the site's — reached directly,
+        its bot check refuses."""
+
+        def route(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "flaresolverr.test":
+                return self.handle(request)
+            return self.site.handle(request)  # type: ignore[attr-defined]
+
+        return httpx.MockTransport(route)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return httpx.Response(200, json={"msg": "FlareSolverr is ready!", "version": "3.3.21"})
+        command = json.loads(request.content)
+        cmd = command["cmd"]
+        self.commands.append(cmd)
+        if cmd == "sessions.create":
+            self.jars[command["session"]] = {}
+            return httpx.Response(200, json={"status": "ok", "session": command["session"]})
+        if cmd == "sessions.destroy":
+            self.destroyed.append(command["session"])
+            return httpx.Response(200, json={"status": "ok"})
+        if self.fail:
+            return httpx.Response(
+                500,
+                json={
+                    "status": "error",
+                    "message": "Error: Error solving the challenge. Timeout after 60.0 seconds.",
+                },
+            )
+        jar = self.jars.setdefault(command.get("session", ""), {})
+        for cookie in command.get("cookies") or []:
+            jar[cookie["name"]] = cookie["value"]
+        method = "POST" if cmd == "request.post" else "GET"
+        url = command["url"]
+        body = command.get("postData", "").encode()
+        for _ in range(5):
+            headers = {"x-solved-by": "flaresolverr"}
+            if jar:
+                headers["cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+            if method == "POST":
+                headers["content-type"] = "application/x-www-form-urlencoded"
+            answer = self.site.handle(httpx.Request(method, url, headers=headers, content=body))  # type: ignore[attr-defined]
+            for raw in answer.headers.get_list("set-cookie"):
+                name, _, rest = raw.partition("=")
+                jar[name.strip()] = rest.split(";", 1)[0]
+            if answer.status_code in (301, 302, 303):
+                url = str(httpx.URL(url).join(answer.headers["location"]))
+                method, body = "GET", b""
+                continue
+            break
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "solution": {
+                    "url": url,
+                    "status": answer.status_code,
+                    "headers": {"content-type": "text/html; charset=utf-8"},
+                    "response": answer.text,
+                    "cookies": [{"name": k, "value": v, "path": "/"} for k, v in jar.items()],
+                    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome",
+                },
+            },
+        )

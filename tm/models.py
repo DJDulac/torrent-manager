@@ -267,6 +267,7 @@ class Policy(APIModel):
 
 ENGINE_GAZELLE = "gazelle"
 ENGINE_UNIT3D = "unit3d"
+ENGINE_XBTIT = "xbtit"
 AUTH_API_KEY = "api_key"
 AUTH_PASSWORD = "password"
 AUTH_COOKIE = "cookie"
@@ -275,6 +276,7 @@ AUTH_COOKIE = "cookie"
 ENGINE_AUTHS = {
     ENGINE_GAZELLE: (AUTH_API_KEY, AUTH_PASSWORD),
     ENGINE_UNIT3D: (AUTH_PASSWORD, AUTH_COOKIE),
+    ENGINE_XBTIT: (AUTH_PASSWORD, AUTH_COOKIE),
 }
 
 
@@ -291,6 +293,8 @@ class TrackerAccount(APIModel):
     has_secret: bool = False
     undecryptable: bool = omit_empty(False)
     enabled: bool = True
+    # Through FlareSolverr's browser, for a site behind a bot check.
+    via_flaresolverr: bool = False
     last_attempt_at: int = omit_empty(0)
     last_success_at: int = omit_empty(0)
     last_error: str = omit_empty("")

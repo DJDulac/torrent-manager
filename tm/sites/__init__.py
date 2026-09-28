@@ -15,7 +15,14 @@ from dataclasses import dataclass, field
 import httpx
 
 from tm import __version__
-from tm.models import ENGINE_GAZELLE, ENGINE_UNIT3D, SiteIdentity, TrackerAccount, TrackerStats
+from tm.models import (
+    ENGINE_GAZELLE,
+    ENGINE_UNIT3D,
+    ENGINE_XBTIT,
+    SiteIdentity,
+    TrackerAccount,
+    TrackerStats,
+)
 
 __all__ = [
     "LOGIN_DELAY",
@@ -46,6 +53,8 @@ class SiteError(Exception):
     - ``auth``: the credentials were refused, or the session ended;
     - ``captcha`` / ``two_factor``: the login needs a person — use another
       way of logging in;
+    - ``blocked``: a bot check in front of the site (Cloudflare,
+      DDoS-Guard) refused tm — a browser's cookie and identity may pass;
     - ``parse``: the page did not have the stats where this engine keeps
       them — the wrong engine, or a changed site;
     - ``network`` / ``http``: the site could not be reached, or answered
@@ -85,8 +94,28 @@ _UNITS = {
     "e": 6,
     "eb": 6,
     "eib": 6,
+    # Octets: French sites' B.
+    "o": 0,
+    "bytes": 0,
+    "byte": 0,
+    "octets": 0,
+    "octet": 0,
+    "ko": 1,
+    "kio": 1,
+    "mo": 2,
+    "mio": 2,
+    "go": 3,
+    "gio": 3,
+    "to": 4,
+    "tio": 4,
+    "po": 5,
+    "pio": 5,
 }
-_SIZE = re.compile(r"(-?[\d.,\s  ]+)\s*([kmgtpe]?i?b?)\b", re.IGNORECASE)
+# The unit in B (1.2 GiB, 512 MB) or in octets, as French sites write it
+# (1,2 Go, 512 Mo).
+_SIZE = re.compile(
+    r"(-?\d[\d.,\s\u00a0\u202f]*)\s*([kmgtpe]?i?[bo]|bytes?|octets?)(?![a-z])", re.IGNORECASE
+)
 
 
 def parse_number(text: str) -> float | None:
@@ -130,15 +159,64 @@ def parse_size(text: str) -> int | None:
 ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
 
+#: What a browser adds when it loads a page itself — a navigation, not a
+#: script's request. Web firewalls in front of trackers check for them, and
+#: refuse a "browser" without them.
+NAVIGATION = {
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
+}
+
+
 def headers_for(identity: SiteIdentity | None) -> dict[str, str]:
-    """The headers every request to a site carries."""
+    """The headers every request to a site carries. Presenting as a
+    browser, tm sends what that browser would, not just its name."""
     out = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
     if identity is not None:
         if identity.user_agent:
             out["User-Agent"] = identity.user_agent
+            if identity.user_agent.startswith("Mozilla/"):
+                out.update(NAVIGATION)
         if identity.accept_language:
             out["Accept-Language"] = identity.accept_language
     return out
+
+
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def http_error(response: httpx.Response, what: str) -> SiteError:
+    """A refused request, said with who refused it: a bot check in front of
+    the site is named, with what can still work; otherwise the page's
+    title."""
+    status = f"{what} answered HTTP {response.status_code}"
+    server = response.headers.get("server", "").lower()
+    head = response.text[:4000].lower() if response.content else ""
+    if (
+        "cloudflare" in server
+        or "cf-ray" in response.headers
+        or "cf-chl" in head
+        or ("just a moment" in head and "challenge" in head)
+    ):
+        return SiteError(
+            f"{status}: the site is behind Cloudflare's bot check, which tm cannot pass "
+            "itself. Send this tracker through FlareSolverr (its Site account), or log in "
+            "with a session cookie copied from your browser, cf_clearance included, with "
+            "the browser identity set to that browser",
+            "blocked",
+        )
+    if "ddos-guard" in server or "ddos-guard" in head:
+        return SiteError(
+            f"{status}: the site is behind DDoS-Guard's bot check, which tm cannot pass. "
+            "Log in with a session cookie copied from your browser, and its identity",
+            "blocked",
+        )
+    title = _TITLE.search(response.text[:20000]) if response.content else None
+    detail = " ".join(title.group(1).split())[:120] if title else ""
+    return SiteError(f"{status}: {detail}" if detail else status, "http")
 
 
 def client(
@@ -182,11 +260,19 @@ async def read_stats(
     """Log in as the account says and read the stats, presenting as
     ``identity``. ``trace``, when given, collects every response, to see
     what a site answered."""
-    from tm.sites import gazelle, unit3d
+    from tm.sites import gazelle, unit3d, xbtit
 
     try:
         if account.engine == ENGINE_GAZELLE:
             return await gazelle.read(account, transport=transport, trace=trace, identity=identity)
+        if account.engine == ENGINE_XBTIT:
+            return await xbtit.read(
+                account,
+                transport=transport,
+                login_delay=login_delay,
+                trace=trace,
+                identity=identity,
+            )
         if account.engine == ENGINE_UNIT3D:
             return await unit3d.read(
                 account,

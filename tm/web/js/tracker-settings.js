@@ -90,6 +90,7 @@ export function show(rest) {
   $('#tracker-settings-page').hidden = current === '';
   if (!current) {
     renderIdentity();
+    renderFlareSolverr();
     return;
   }
   // Another tab of the tracker on screen: a switch, not a refetch.
@@ -99,6 +100,51 @@ export function show(rest) {
     return;
   }
   loadPage(currentSlug(), currentTab());
+}
+
+// ── FlareSolverr ──────────────────────────────────────────────────────────
+
+async function renderFlareSolverr() {
+  const root = $('#flaresolverr');
+  let current;
+  try {
+    ({ url: current } = await api.get('flaresolverr'));
+  } catch (err) {
+    fill(root, el('p', { class: 'error-text' }, `Could not load it: ${err.message}`));
+    return;
+  }
+  const url = el('input', { type: 'url', value: current, placeholder: 'http://flaresolverr:8191',
+    'aria-label': 'FlareSolverr address' });
+  const status = el('p', { class: 'hint', 'aria-live': 'polite' },
+    current ? '' : 'Not set: no tracker can go through it.');
+  const test = async () => {
+    status.textContent = 'Asking it…';
+    try {
+      const res = await api.post('flaresolverr/test', { url: url.value.trim() });
+      status.textContent = `FlareSolverr ${res.version} answers at ${res.url}.`;
+      return true;
+    } catch (err) {
+      status.textContent = err.message;
+      return false;
+    }
+  };
+  const form = el('form', {},
+    el('label', {}, 'Address', el('div', { class: 'inline-form' }, url,
+      el('button', { class: 'small', type: 'button', onClick: test }, 'Test'))),
+    status,
+    el('div', { class: 'card-actions' }, el('button', { class: 'primary small', type: 'submit' }, 'Save')));
+  on(form, 'submit', async (e) => {
+    e.preventDefault();
+    // A new address is tried before it is kept.
+    if (url.value.trim() && !(await test())) return;
+    try {
+      await api.put('flaresolverr', { url: url.value.trim() });
+      toast('ok', url.value.trim() ? 'FlareSolverr saved' : 'FlareSolverr unset');
+    } catch (err) {
+      reportError(err, 'Could not save it');
+    }
+  });
+  fill(root, form);
 }
 
 // ── Browser identity ──────────────────────────────────────────────────────
@@ -170,7 +216,7 @@ function renderList() {
 }
 
 // Short engine names, for the list; the account form says more.
-const ENGINE_NAMES = { gazelle: 'Gazelle', unit3d: 'UNIT3D' };
+const ENGINE_NAMES = { gazelle: 'Gazelle', unit3d: 'UNIT3D', xbtit: 'XBTIT' };
 
 /** The site engine, from the tracker's site account; none without one. */
 function engineSummary(k) {
@@ -268,12 +314,14 @@ async function loadPage(slug, tab) {
   let upload;
   let subs;
   let history;
+  let solver;
   try {
-    [tracker, upload, subs, history] = await Promise.all([
+    [tracker, upload, subs, history, solver] = await Promise.all([
       api.get(`trackers/${enc}`),
       api.get(`trackers/${enc}/upload`),
       api.get(`trackers/${enc}/subcategories`),
       api.get(`trackers/${enc}/stats`, { limit: 365 }).then((r) => r.items || []),
+      api.get('flaresolverr').then((r) => r.url || ''),
     ]);
   } catch (err) {
     if (currentSlug() !== slug) return;
@@ -287,7 +335,7 @@ async function loadPage(slug, tab) {
   const panels = {
     tracker: [identityCard(tracker)],
     // The tracker carries its account, secrets left out; none is null.
-    account: [siteAccountCard(tracker, tracker.account || null, history)],
+    account: [siteAccountCard(tracker, tracker.account || null, history, solver)],
     policy: [policyCard(tracker)],
     library: [subcategoriesCard(tracker, subs.items || [])],
     upload: [announceCard(tracker, upload.template), uploadCard(tracker, upload.template, upload.defaults)],
@@ -475,11 +523,22 @@ const ENGINES = {
         + 'laravel_session and remember_web_… cookies). It lasts as long as that session.'],
     },
   },
+  xbtit: {
+    label: 'XBTIT (xbtitFM)',
+    auths: {
+      password: ['Username and password', 'tm logs in through the site\'s login form and keeps the '
+        + 'session, then reads your figures from the home page and your control panel. A login '
+        + 'with a security code cannot be automated: use a cookie.'],
+      cookie: ['Session cookie', 'In a browser where you are logged in, open the developer tools, '
+        + 'Network tab, reload, and copy the whole Cookie header of the page request. It lasts '
+        + 'as long as that session.'],
+    },
+  },
 };
 
 const SECRET_LABELS = { api_key: 'API key', password: 'Password', cookie: 'Cookie' };
 
-function siteAccountCard(tracker, account, history) {
+function siteAccountCard(tracker, account, history, solver = '') {
   const enc = encodeURIComponent(tracker.slug);
   const engine = el('select', { 'aria-label': 'Site engine' },
     Object.entries(ENGINES).map(([key, e]) => el('option', {
@@ -491,6 +550,12 @@ function siteAccountCard(tracker, account, history) {
   const username = el('input', { type: 'text', value: account?.username || '', autocomplete: 'off' });
   const secretInput = el('input', { type: 'password', autocomplete: 'new-password' });
   const enabled = el('input', { type: 'checkbox', checked: account ? account.enabled : true });
+  const viaSolver = el('input', {
+    type: 'checkbox',
+    checked: !!account?.via_flaresolverr,
+    // Unset, it cannot be chosen — unless already on, to be turned off.
+    disabled: !solver && !account?.via_flaresolverr,
+  });
   const authHint = el('p', { class: 'hint' });
   const secretLabel = el('span');
   const userField = el('label', {}, 'Username', username);
@@ -557,6 +622,13 @@ function siteAccountCard(tracker, account, history) {
     authHint,
     el('label', {}, secretLabel, secretInput),
     el('label', { class: 'checkbox' }, enabled, el('span', {}, 'Read my stats once a day')),
+    el('label', { class: 'checkbox' }, viaSolver,
+      el('span', {}, 'Go through FlareSolverr — for a site behind a bot check (Cloudflare)')),
+    solver
+      ? null
+      : el('p', { class: 'hint' }, 'Set FlareSolverr\'s address in ',
+        el('a', { href: router.href('settings', { param: 'trackers' }), 'data-route': '' }, 'Settings → Trackers'),
+        ' to use it.'),
     el('div', { class: 'card-actions' },
       el('button', { class: 'primary small', type: 'submit' }, 'Save'),
       refresh,
@@ -573,6 +645,7 @@ function siteAccountCard(tracker, account, history) {
         username: auth.value === 'password' ? username.value.trim() : '',
         secret: secretInput.value,
         enabled: enabled.checked,
+        via_flaresolverr: viaSolver.checked,
       });
       toast('ok', 'Account saved', 'Use Refresh now to check it.');
       onChanged();
@@ -663,6 +736,12 @@ function downloadCard(tracker) {
   if (!account) {
     card.append(el('p', { class: 'hint' }, 'tm downloads with your account on the site: set it up in ',
       el('a', { href: pageHref(tracker.slug, 'account'), 'data-route': '' }, 'Site account'), ' first.'));
+    return card;
+  }
+  if (account.via_flaresolverr) {
+    card.append(el('p', { class: 'hint' },
+      'This tracker goes through FlareSolverr, which fetches pages, not files: a .torrent cannot '
+      + 'come through it.'));
     return card;
   }
   if (!DOWNLOADABLE.includes(account.engine)) {

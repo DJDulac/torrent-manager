@@ -111,6 +111,16 @@ You pick the site's **engine**, which decides how tm logs in and where it reads:
 | --- | --- | --- |
 | **Gazelle** (Orpheus, Redacted…) | an **API key** from your profile (best: no password stored), or **username and password** | `ajax.php?action=index` and `action=user`: upload, download, ratio, required ratio, class, bonus points where the fork reports them, seeding and leeching unless your paranoia hides them |
 | **UNIT3D** | **username and password**, or a **session cookie** pasted from your browser | the ratio bar on every logged-in page: upload, download, ratio, buffer, bonus points, seeding, leeching; active warnings from your profile |
+| **XBTIT** (xbtitFM) | **username and password**, or a **session cookie** | the labelled figures of the home page's user block and the control panel (`index.php?page=usercp`, whose figures win): upload, download, ratio, bonus, seeding, leeching |
+
+XBTIT has neither an API nor one layout, so its reader goes by the pages' text: a label —
+in English, French or Italian (*Uploaded*, *UL*, *Envoyé*, *Reçu*, *Ratio*, *Seedbonus*,
+*En seed*…) — followed within a cell or two by its value, in bytes or octets (*1,5 To*).
+A label with no value after it, like a *Download* menu entry, is no figure, and a
+site-wide total (*Total uploaded*) is never taken for yours. Logging in fills in whichever
+form on the login page has a password field, whatever its fields are called; a login
+with a security code needs a cookie instead. A theme that puts the figures elsewhere is
+reported as such — `--save-pages` shows what the pages had.
 
 A password login keeps the session it gets and logs in again only when the site ends
 it. It fills the login form in as a browser does — every field, including the ones CSS
@@ -136,6 +146,26 @@ identity** — the **Use this browser's** buttons copy the User-Agent and langua
 browser you are using. Some login checks bind their token to the browser that loaded
 the form, or distrust an unusual client; `tm tracker browser set --user-agent …
 --accept-language …` does the same from the command line.
+
+Presenting as a browser (a `Mozilla/…` User-Agent), tm also sends the headers that
+browser sends when it loads a page itself — `Upgrade-Insecure-Requests` and the
+`Sec-Fetch-*` set — and a `Referer` when it submits a login form: web firewalls in front
+of trackers refuse a "browser" without them. A refusal names who refused: a Cloudflare or
+DDoS-Guard bot check cannot be passed by a program, and the error says so, with what can
+still work — a session cookie copied from your browser (Cloudflare's `cf_clearance`
+included), with the identity set to that browser, which holds while tm reaches the site
+from the same address as the browser. Anything else quotes the page's title.
+
+**FlareSolverr.** A site behind a bot check tm cannot pass (Cloudflare) can be read
+through [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), the headless browser
+Prowlarr uses for such indexers. Set its address in **Settings → Trackers → FlareSolverr**
+(checked before it is kept), then tick **Go through FlareSolverr** in that tracker's Site
+account. Every request for that site — the login form, the login, the pages read — is
+then made by FlareSolverr's browser, in one session per reading, and comes back as the
+site's answer; the engines read it as they read any page. Each request takes seconds, so
+only trackers that need it should use it. It fetches pages, not files: a tracker going
+through it cannot use the Download tab. Before turning it on, read the tracker's rules:
+some forbid automated access, and a bot check is the site saying so.
 
 The key, password or cookie, and the cookies a login returns, are encrypted at rest
 exactly like an instance password, and never returned by the API. `tm secret rotate`

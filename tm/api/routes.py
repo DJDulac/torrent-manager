@@ -24,8 +24,9 @@ from tm.indexer import slugify
 from tm.models import Instance, Policy, SiteIdentity, TorrentRef, Tracker
 from tm.qbit import Config as QbitConfig
 from tm.sites import USER_AGENT
+from tm.sites.flaresolverr import FlareSolverr
 from tm.sse import parse_last_event_id
-from tm.store import DuplicateError, NotFoundError, normalise_host
+from tm.store import DuplicateError, NotFoundError, normalise_host, normalise_site_url
 
 __all__ = ["public", "read", "write"]
 
@@ -498,6 +499,35 @@ async def all_site_stats(deps: DepsDep, days: int = 90) -> dict[str, Any]:
     )
 
 
+@read.get("/flaresolverr")
+async def get_flaresolverr(deps: DepsDep) -> dict[str, str]:
+    """Where FlareSolverr answers, for trackers behind a bot check; '' unset."""
+    return {"url": await deps.store.flaresolverr_url()}
+
+
+class FlareSolverrBody(Body):
+    url: str = ""
+
+
+@write.put("/flaresolverr")
+async def set_flaresolverr(body: FlareSolverrBody, deps: DepsDep) -> dict[str, str]:
+    return {"url": await deps.store.set_flaresolverr_url(body.url)}
+
+
+@write.post("/flaresolverr/test")
+async def test_flaresolverr(body: FlareSolverrBody, deps: DepsDep) -> dict[str, str]:
+    """Whether a FlareSolverr answers there: the given address, or the
+    stored one. A 502 says why not."""
+    url = normalise_site_url(body.url) if body.url.strip() else await deps.store.flaresolverr_url()
+    if not url:
+        raise ValidationError("no FlareSolverr address to test")
+    solver = FlareSolverr(url)
+    try:
+        return {"url": url, "version": await solver.version()}
+    finally:
+        await solver.aclose()
+
+
 # ── Your account on the tracker's site ───────────────────────────────────
 
 
@@ -516,6 +546,7 @@ class AccountBody(Body):
     # The API key, password or cookie; empty keeps the stored one.
     secret: str = ""
     enabled: bool = True
+    via_flaresolverr: bool = False
 
 
 @write.put("/trackers/{slug}/account")
@@ -529,6 +560,7 @@ async def set_account(slug: str, body: AccountBody, deps: DepsDep) -> dict[str, 
         username=body.username,
         secret_value=body.secret or None,
         enabled=body.enabled,
+        via_flaresolverr=body.via_flaresolverr,
     )
     return account.model_dump()
 

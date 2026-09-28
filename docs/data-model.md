@@ -317,9 +317,9 @@ Your account on a tracker's website, and what was read there. See
 
 | Table | Holds |
 | --- | --- |
-| `tracker_accounts` | Your account on a tracker's site: engine (`gazelle`, `unit3d`), site, how to log in, username; the secret and the login's session sealed like an instance password. |
+| `tracker_accounts` | Your account on a tracker's site: whether it goes through FlareSolverr; engine (`gazelle`, `unit3d`, `xbtit`), site, how to log in, username; the secret and the login's session sealed like an instance password. |
 | `tracker_stats` | Every reading from a tracker's site; a figure the site does not show is NULL. |
-| `site_identity` | One row: the User-Agent and Accept-Language sent to tracker sites; none is tm's own. |
+| `site_identity` | One row: the User-Agent and Accept-Language sent to tracker sites, none being tm's own; and FlareSolverr's address. |
 
 ### The library
 
