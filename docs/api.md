@@ -218,12 +218,17 @@ DELETE /api/v1/trackers/{slug}/hosts/{host}  unbind one of this tracker's hosts
 GET    /api/v1/flaresolverr              {url}: where FlareSolverr answers, '' unset
 PUT    /api/v1/flaresolverr              {url}; empty unsets it
 POST   /api/v1/flaresolverr/test         {url?}: {url, version} when a FlareSolverr answers there (the stored one without url); 502 otherwise
-GET    /api/v1/site-identity             the User-Agent and Accept-Language sent to tracker sites, and tm's default
-PUT    /api/v1/site-identity             {user_agent, accept_language}; empty is tm's own
+GET    /api/v1/site-identity             the User-Agent, Accept-Language and extra headers sent to tracker sites,
+                                         tm's default, and headers: [[name, value], …] as the first request sends them
+PUT    /api/v1/site-identity             {user_agent, accept_language, extra_headers}; empty is tm's own;
+                                         extra_headers is one "Name: value" per line (422 for a header tm sets)
 GET    /api/v1/trackers/{slug}/account   your account on its site: engine, base_url, auth, username, has_secret, last_* — never the secret
-PUT    /api/v1/trackers/{slug}/account   {engine, base_url, auth, username, secret, enabled, via_flaresolverr}; an empty secret keeps the stored one
+PUT    /api/v1/trackers/{slug}/account   {engine, base_url, auth, username, secret, enabled, via_flaresolverr, recipe}; an empty secret keeps the stored one; engine custom needs a recipe
 DELETE /api/v1/trackers/{slug}/account   forget it (readings stay)
 POST   /api/v1/trackers/{slug}/account/refresh  log in and read now; a refusal is a 502 saying why
+POST   /api/v1/trackers/{slug}/workbench/page     {base_url, auth, username, secret, via_flaresolverr, logged_in, url, session} → status, final_url, title, logged_in, forms, candidates, text (masked)
+POST   /api/v1/trackers/{slug}/workbench/login    {…, login: {url, form, username_field, password_field}} → {logged_in, cookies} or {logged_in: false, error}; the session is kept 30 minutes
+POST   /api/v1/trackers/{slug}/workbench/explain  {…, recipe} → what each step and figure of the recipe did, run afresh
 GET    /api/v1/trackers/{slug}/stats     readings from the site, newest first (?limit=)
 POST   /api/v1/trackers/{slug}/download/lookup  {torrent: id or URL} → {token, torrent_id, name, size, files, private, infohash, held}; the .torrent stays on the server
 POST   /api/v1/trackers/{slug}/download  {token, instance, category, tags, save_path, paused}: add a looked-up torrent, as POST /torrents answers

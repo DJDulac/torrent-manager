@@ -21,9 +21,21 @@ from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.params import parse_filter
 from tm.indexer import slugify
-from tm.models import Instance, Policy, SiteIdentity, TorrentRef, Tracker
+from tm.models import (
+    AUTH_COOKIE,
+    AUTH_PASSWORD,
+    ENGINE_CUSTOM,
+    Instance,
+    Policy,
+    Recipe,
+    RecipeLogin,
+    SiteIdentity,
+    TorrentRef,
+    Tracker,
+    TrackerAccount,
+)
 from tm.qbit import Config as QbitConfig
-from tm.sites import USER_AGENT
+from tm.sites import USER_AGENT, headers_for
 from tm.sites.flaresolverr import FlareSolverr
 from tm.sse import parse_last_event_id
 from tm.store import DuplicateError, NotFoundError, normalise_host, normalise_site_url
@@ -471,19 +483,29 @@ async def remove_host(slug: str, host: str, deps: DepsDep) -> dict[str, bool]:
 async def get_site_identity(deps: DepsDep) -> dict[str, Any]:
     """The User-Agent and Accept-Language sent to tracker sites; an empty
     User-Agent is tm's own, given as ``default_user_agent``."""
-    identity = await deps.store.site_identity()
-    return {**identity.model_dump(), "default_user_agent": USER_AGENT}
+    return _identity_json(await deps.store.site_identity())
+
+
+def _identity_json(identity: SiteIdentity) -> dict[str, Any]:
+    """The identity, tm's own User-Agent, and — as they go out, in order —
+    the headers the first request to a site carries."""
+    return {
+        **identity.model_dump(),
+        "default_user_agent": USER_AGENT,
+        "headers": [[name, value] for name, value in headers_for(identity).items()],
+    }
 
 
 class SiteIdentityBody(Body):
     user_agent: str = ""
     accept_language: str = ""
+    # One "Name: value" per line, added last.
+    extra_headers: str = ""
 
 
 @write.put("/site-identity")
 async def set_site_identity(body: SiteIdentityBody, deps: DepsDep) -> dict[str, Any]:
-    saved = await deps.store.set_site_identity(SiteIdentity(**body.model_dump()))
-    return {**saved.model_dump(), "default_user_agent": USER_AGENT}
+    return _identity_json(await deps.store.set_site_identity(SiteIdentity(**body.model_dump())))
 
 
 @read.get("/site-stats")
@@ -547,6 +569,8 @@ class AccountBody(Body):
     secret: str = ""
     enabled: bool = True
     via_flaresolverr: bool = False
+    # The custom engine's recipe, built in the workbench.
+    recipe: Recipe | None = None
 
 
 @write.put("/trackers/{slug}/account")
@@ -561,6 +585,7 @@ async def set_account(slug: str, body: AccountBody, deps: DepsDep) -> dict[str, 
         secret_value=body.secret or None,
         enabled=body.enabled,
         via_flaresolverr=body.via_flaresolverr,
+        recipe=body.recipe,
     )
     return account.model_dump()
 
@@ -570,6 +595,93 @@ async def delete_account(slug: str, deps: DepsDep) -> dict[str, bool]:
     tracker = await deps.store.get_tracker(slug)
     await deps.store.delete_tracker_account(tracker.id)
     return {"ok": True}
+
+
+# ── The workbench: building a recipe by trying it ────────────────────────
+
+
+class BenchBody(Body):
+    """The account as the form holds it, saved or not: the site, the way
+    in, and the secret — empty to use the stored one."""
+
+    base_url: str
+    auth: str = AUTH_PASSWORD
+    username: str = ""
+    secret: str = ""
+    via_flaresolverr: bool = False
+    # Text only a logged-in page has.
+    logged_in: str = "logout"
+
+
+class BenchPageBody(BenchBody):
+    url: str
+    # With the workbench's login (or the cookie), or as a stranger.
+    session: bool = True
+
+
+class BenchLoginBody(BenchBody):
+    login: RecipeLogin
+
+
+class BenchExplainBody(BenchBody):
+    recipe: Recipe
+
+
+async def _bench(
+    deps: Deps, slug: str, body: BenchBody, *, secret_needed: bool
+) -> tuple[int, TrackerAccount]:
+    if deps.sites is None:
+        raise NotImplementedYetError("reading tracker sites is not running")
+    if body.auth not in (AUTH_PASSWORD, AUTH_COOKIE):
+        raise ValidationError("a recipe logs in with a password or a cookie")
+    tracker = await deps.store.get_tracker(slug)
+    secret = body.secret
+    if not secret:
+        try:
+            stored = await deps.store.get_tracker_account(tracker.id, open_secrets=True)
+        except NotFoundError:
+            stored = None
+        if stored is not None and stored.auth == body.auth:
+            secret = stored.secret
+    if secret_needed and not secret:
+        raise ValidationError(
+            f"the {'cookie' if body.auth == AUTH_COOKIE else 'password'} is needed"
+        )
+    return tracker.id, TrackerAccount(
+        engine=ENGINE_CUSTOM,
+        base_url=normalise_site_url(body.base_url),
+        auth=body.auth,
+        username=body.username.strip(),
+        secret=secret,
+        via_flaresolverr=body.via_flaresolverr,
+    )
+
+
+@write.post("/trackers/{slug}/workbench/page")
+async def bench_page(slug: str, body: BenchPageBody, deps: DepsDep) -> dict[str, Any]:
+    """Load a page and say what tm sees: where it landed, logged in or not,
+    its forms, the label/value pairs on it. Long tokens are masked."""
+    tracker_id, account = await _bench(
+        deps, slug, body, secret_needed=body.session and body.auth == AUTH_COOKIE
+    )
+    return await deps.sites.workbench.page(
+        tracker_id, account, body.url.strip(), body.logged_in, logged_in=body.session
+    )
+
+
+@write.post("/trackers/{slug}/workbench/login")
+async def bench_login(slug: str, body: BenchLoginBody, deps: DepsDep) -> dict[str, Any]:
+    """Try a login as the recipe would; its cookies are kept, half an hour,
+    for the pages tried after it."""
+    tracker_id, account = await _bench(deps, slug, body, secret_needed=True)
+    return await deps.sites.workbench.login(tracker_id, account, body.login, body.logged_in)
+
+
+@write.post("/trackers/{slug}/workbench/explain")
+async def bench_explain(slug: str, body: BenchExplainBody, deps: DepsDep) -> dict[str, Any]:
+    """Run the whole recipe afresh and say what each page and figure did."""
+    _, account = await _bench(deps, slug, body, secret_needed=True)
+    return await deps.sites.workbench.explain(account, body.recipe)
 
 
 @write.post("/trackers/{slug}/account/refresh")

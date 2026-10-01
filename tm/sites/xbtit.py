@@ -28,11 +28,13 @@ from tm.sites import (
     Trace,
     client,
     cookie_dict,
+    cookie_header,
     http_error,
     parse_number,
     parse_size,
 )
 from tm.sites.html import Form, forms, login_message, page_text
+from tm.sites.labels import FIGURES, KNOWN, value_after
 
 __all__ = ["figures", "read"]
 
@@ -40,34 +42,8 @@ __all__ = ["figures", "read"]
 PAGES = ("/index.php", "/index.php?page=usercp")
 LOGIN = "/index.php?page=login"
 
-# Labels, in the languages XBTIT sites mostly speak: English, French,
-# Italian. Word-bounded, and each must be followed by its value.
-_LABELS = {
-    "uploaded": r"uploaded|upload|ul|envoy[ée]s?|upload[ée]s?|partag[ée]s?|caricat[oi]|inviat[oi]",
-    "downloaded": r"downloaded|download|dl|t[ée]l[ée]charg[ée]s?|re[çc]us?|scaricat[oi]",
-    "ratio": r"share ratio|ratio|rapporto",
-    "bonus": r"seed ?bonus|bonus points?|points? (?:de )?bonus|bonus|seedbonus",
-    "seeding": r"seeding|en seed|in seed|seeds?",
-    "leeching": r"leeching|en leech|in leech|leechs?",
-}
-# Between a label and its value: a colon, the cell boundary, spaces.
-_GAP = r"[\s|:=]{0,12}"
-_SIZE_VALUE = r"(\d[\d.,\s ]*\s*(?:[kmgtpe]?i?[bo]|bytes?|octets?))(?![a-z])"
-_NUMBER_VALUE = r"(\d[\d.,\s ]*\d|\d)"
-_RATIO_VALUE = r"(\d+(?:[.,]\d+)?|∞|inf\w*)"
-
-_FIELDS = {
-    "uploaded": _SIZE_VALUE,
-    "downloaded": _SIZE_VALUE,
-    "ratio": _RATIO_VALUE,
-    "bonus": _NUMBER_VALUE,
-    "seeding": _NUMBER_VALUE,
-    "leeching": _NUMBER_VALUE,
-}
-_PATTERNS = {
-    key: re.compile(rf"(?<![\w-])(?:{_LABELS[key]})(?![\w-]){_GAP}{value}", re.IGNORECASE)
-    for key, value in _FIELDS.items()
-}
+#: The figures an XBTIT page shows, read by the labels trackers mostly use.
+_READ = ("uploaded", "downloaded", "ratio", "bonus", "seeding", "leeching")
 
 # XBTIT's own wording for a refused login, in its three languages.
 _REFUSED = re.compile(
@@ -80,21 +56,15 @@ _REFUSED = re.compile(
 )
 
 
-# A site-wide figure — the tracker's statistics block — is never yours.
-_SITE_WIDE = re.compile(r"(?:total|totale?s?|tracker|site)\W*$", re.IGNORECASE)
-
-
 def figures(html: str) -> dict[str, str]:
     """{field: the text of its value} found on a page — the first of each
     that is not a site-wide total."""
     text = page_text(html)
     out: dict[str, str] = {}
-    for key, pattern in _PATTERNS.items():
-        for match in pattern.finditer(text):
-            if _SITE_WIDE.search(text[max(0, match.start() - 12) : match.start()]):
-                continue
-            out[key] = match.group(1).strip()
-            break
+    for key in _READ:
+        found = value_after(text, KNOWN[key], FIGURES[key])
+        if found is not None:
+            out[key] = found
     return out
 
 
@@ -185,20 +155,6 @@ async def _login(http: httpx.AsyncClient, account: TrackerAccount, delay: float)
         )
 
 
-def _cookies(text: str) -> dict[str, str]:
-    value = text.strip()
-    if value.lower().startswith("cookie:"):
-        value = value[7:].strip()
-    out = {}
-    for part in value.split(";"):
-        name, _, cookie = part.strip().partition("=")
-        if name and cookie:
-            out[name.strip()] = cookie.strip()
-    if not out:
-        raise SiteError("paste the whole Cookie header: name=value; name=value", "auth")
-    return out
-
-
 async def read(
     account: TrackerAccount,
     *,
@@ -211,7 +167,7 @@ async def read(
         async with client(
             account,
             transport=transport,
-            cookies=_cookies(account.secret),
+            cookies=cookie_header(account.secret),
             trace=trace,
             identity=identity,
         ) as http:

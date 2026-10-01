@@ -150,9 +150,22 @@ the form, or distrust an unusual client; `tm tracker browser set --user-agent �
 --accept-language …` does the same from the command line.
 
 Presenting as a browser (a `Mozilla/…` User-Agent), tm also sends the headers that
-browser sends when it loads a page itself — `Upgrade-Insecure-Requests` and the
-`Sec-Fetch-*` set — and a `Referer` when it submits a login form: web firewalls in front
-of trackers refuse a "browser" without them. A refusal names who refused: a Cloudflare or
+browser sends when it loads a page itself, and in its order: Firefox's
+`Upgrade-Insecure-Requests`, `Sec-Fetch-*` and `Priority`; Chrome's and Edge's with their
+`sec-ch-ua` client hints, brand, version and platform taken from the User-Agent;
+Safari's shorter set. It browses as a browser would: the first page is opened directly
+(`Sec-Fetch-Site: none`), each next one carries the last as its `Referer`
+(`same-origin` or `cross-site`), and a login form posts with its `Origin`. Web firewalls
+in front of trackers refuse a "browser" without them. `Accept-Encoding` stays
+`gzip, deflate`, what tm can read: a browser also claims `br` and `zstd`.
+
+**Extra headers**, one `Name: value` per line (`tm tracker browser set -H "DNT: 1"`,
+repeatable), come last and replace any header of the same name the identity would send.
+`Host`, `Cookie`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, `Connection` and
+`Authorization` are tm's own and refused. **Headers sent** under the card, and
+`tm tracker browser show`, list what the first request to a site carries. Headers get
+past rules that look at headers; a bot check that also looks at the connection itself —
+its TLS handshake — tells tm from a browser whatever they say, and needs FlareSolverr. A refusal names who refused: a Cloudflare or
 DDoS-Guard bot check cannot be passed by a program, and the error says so, with what can
 still work — a session cookie copied from your browser (Cloudflare's `cf_clearance`
 included), with the identity set to that browser, which holds while tm reaches the site
@@ -187,6 +200,35 @@ $ tm tracker account refresh blutopia --save-pages ./pages   # every page it saw
 $ tm tracker stats blutopia -n 30
 $ tm tracker account remove blutopia                                      # readings stay
 ```
+
+## Custom trackers: recipes
+
+A tracker on none of those engines — TBDev, a home-grown site, a fork its theme made
+unrecognisable — is read with a **recipe**: how to log in, which pages to read, and where
+each figure is. Choose **Custom (recipe)** as its engine, and build the recipe in the
+workbench that appears, trying each part on the site as you go:
+
+1. **Log in.** Give the login page (`/login.php`) and **Load** it: tm lists its forms,
+   picks the one with a password field and guesses which field is the username. **Try
+   login** says whether it took — or quotes why not — and keeps that session for the pages
+   below. With a pasted cookie there is no login step. The *logged-in text* is something
+   only a logged-in page shows ("logout" by default).
+2. **Pages.** Give each page to read and **Load** it: tm shows where it landed, whether it
+   is logged in, and every "label: value" pair on it — *Uploaded 1.21 TB*, *Share ratio
+   3.103* — with a guess at which figure each is. Pick **Use as** to take one. A page can
+   **capture** a value for a later page's address — your id from `userdetails\.php\?id=(\d+)`
+   — used as `{user_id}`; `{username}` is always there.
+3. **Figures.** One row per figure: which page, and either the **label** it follows or a
+   **regex** over the page's text whose first group is the value. **Test the recipe** runs
+   it all afresh — logging in, reading each page — and says what each page and figure did.
+
+**Save** keeps it with the account; the daily reading runs it from then on. A rule that
+finds nothing leaves its figure empty; one with no upload, download or ratio at all is an
+error naming the rules that missed. Long tokens — passkeys, RSS keys — are masked in
+everything the workbench shows. It goes through FlareSolverr when the tracker does.
+
+When Gazelle, UNIT3D or XBTIT cannot find the figures on a site, the Site account card
+offers **Build a recipe from this site**, starting from where that engine looked.
 
 ## Downloading from the site
 

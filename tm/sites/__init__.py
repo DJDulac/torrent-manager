@@ -16,12 +16,14 @@ import httpx
 
 from tm import __version__
 from tm.models import (
+    ENGINE_CUSTOM,
     ENGINE_GAZELLE,
     ENGINE_UNIT3D,
     ENGINE_XBTIT,
     SiteIdentity,
     TrackerAccount,
     TrackerStats,
+    header_lines,
 )
 
 __all__ = [
@@ -161,28 +163,131 @@ ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
 #: What a browser adds when it loads a page itself — a navigation, not a
 #: script's request. Web firewalls in front of trackers check for them, and
-#: refuse a "browser" without them.
+#: refuse a "browser" without them. Sec-Fetch-Site is set per request.
 NAVIGATION = {
     "Upgrade-Insecure-Requests": "1",
     "Sec-Fetch-Dest": "document",
     "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Site": "none",
     "Sec-Fetch-User": "?1",
 }
+CHROME_ACCEPT = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,"
+    "image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+)
+#: What tm can decode. A browser also claims br and zstd; a server that
+#: took it at its word would send pages tm cannot read.
+ENCODINGS = "gzip, deflate"
+
+
+def browser_family(user_agent: str) -> str:
+    """firefox, chrome (Edge included), safari, or other for a browser's
+    User-Agent; '' for tm's own or a program's."""
+    if not user_agent.startswith("Mozilla/"):
+        return ""
+    if "Firefox/" in user_agent and "Seamonkey" not in user_agent:
+        return "firefox"
+    # Chrome and Firefox on iOS are Safari underneath, without client hints.
+    if "CriOS/" in user_agent or "FxiOS/" in user_agent:
+        return "safari"
+    if "Chrome/" in user_agent:
+        return "chrome"
+    if "Safari/" in user_agent:
+        return "safari"
+    return "other"
+
+
+def client_hints(user_agent: str) -> dict[str, str]:
+    """The sec-ch-ua headers a Chromium browser sends, agreeing with its
+    User-Agent: brand and major version, mobile or not, platform."""
+    chrome = re.search(r"Chrome/(\d+)", user_agent)
+    edge = re.search(r"Edg/(\d+)", user_agent)
+    major = chrome.group(1) if chrome else "0"
+    brands = [("Not?A_Brand", "99"), ("Chromium", major)]
+    brands.append(("Microsoft Edge", edge.group(1)) if edge else ("Google Chrome", major))
+    platform = (
+        "Android"
+        if "Android" in user_agent
+        else "Windows"
+        if "Windows" in user_agent
+        else "Chrome OS"
+        if "CrOS" in user_agent
+        else "macOS"
+        if "Mac OS X" in user_agent
+        else "Linux"
+    )
+    return {
+        "sec-ch-ua": ", ".join(f'"{b}";v="{v}"' for b, v in brands),
+        "sec-ch-ua-mobile": "?1" if "Mobile" in user_agent else "?0",
+        "sec-ch-ua-platform": f'"{platform}"',
+    }
 
 
 def headers_for(identity: SiteIdentity | None) -> dict[str, str]:
-    """The headers every request to a site carries. Presenting as a
-    browser, tm sends what that browser would, not just its name."""
-    out = {"User-Agent": USER_AGENT, "Accept": ACCEPT}
-    if identity is not None:
-        if identity.user_agent:
-            out["User-Agent"] = identity.user_agent
-            if identity.user_agent.startswith("Mozilla/"):
-                out.update(NAVIGATION)
-        if identity.accept_language:
-            out["Accept-Language"] = identity.accept_language
+    """The headers every request to a site carries, in the order they are
+    sent. Presenting as a browser, tm sends what that browser sends when it
+    loads a page — its own set, in its own order — not just its name. Your
+    extra headers come last, and replace any they name."""
+    identity = identity or SiteIdentity()
+    agent = identity.user_agent or USER_AGENT
+    language = {"Accept-Language": identity.accept_language} if identity.accept_language else {}
+    family = browser_family(agent)
+    nav = NAVIGATION
+    out: dict[str, str]
+    if family == "firefox":
+        out = {
+            "User-Agent": agent,
+            "Accept": ACCEPT,
+            **language,
+            "Accept-Encoding": ENCODINGS,
+            **nav,
+            "Priority": "u=0, i",
+        }
+    elif family == "chrome":
+        out = {
+            **client_hints(agent),
+            "Upgrade-Insecure-Requests": "1",
+            "User-Agent": agent,
+            "Accept": CHROME_ACCEPT,
+            "Sec-Fetch-Site": nav["Sec-Fetch-Site"],
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-User": "?1",
+            "Sec-Fetch-Dest": "document",
+            "Accept-Encoding": ENCODINGS,
+            **language,
+            "Priority": "u=0, i",
+        }
+    elif family == "safari":
+        out = {
+            "Accept": ACCEPT,
+            "Sec-Fetch-Site": nav["Sec-Fetch-Site"],
+            "Sec-Fetch-Dest": "document",
+            **language,
+            "Sec-Fetch-Mode": "navigate",
+            "User-Agent": agent,
+            "Accept-Encoding": ENCODINGS,
+            "Priority": "u=0, i",
+        }
+    elif family == "other":
+        out = {
+            "User-Agent": agent,
+            "Accept": ACCEPT,
+            **language,
+            "Accept-Encoding": ENCODINGS,
+            **nav,
+        }
+    else:
+        out = {"User-Agent": agent, "Accept": ACCEPT, **language}
+    for name, value in header_lines(identity.extra_headers):
+        for key in [k for k in out if k.lower() == name.lower()]:
+            del out[key]
+        out[name] = value
     return out
+
+
+def _origin(url: httpx.URL) -> str:
+    port = f":{url.port}" if url.port else ""
+    return f"{url.scheme}://{url.host}{port}"
 
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -227,22 +332,80 @@ def client(
     trace: Trace | None = None,
     identity: SiteIdentity | None = None,
 ) -> httpx.AsyncClient:
-    hooks: dict[str, list] = {}
+    hooks: dict[str, list] = {"request": [], "response": []}
     if trace is not None:
 
         async def record(response: httpx.Response) -> None:
             await response.aread()
             trace.append((str(response.url), response.status_code, response.text))
 
-        hooks["response"] = [record]
-    return httpx.AsyncClient(
+        hooks["response"].append(record)
+
+    headers = headers_for(identity)
+    if identity is not None and browser_family(identity.user_agent):
+        # Browsing, as a browser would: the first page opened directly, each
+        # next one from the last — its Referer, same-origin or cross-site —
+        # and a form posted from the page it is on, with its Origin.
+        page: list[httpx.URL] = []
+        rank = {name.lower(): i for i, name in enumerate(headers)}
+
+        async def navigate(request: httpx.Request) -> None:
+            last = page[-1] if page else None
+            if "sec-fetch-site" in request.headers:
+                request.headers["Sec-Fetch-Site"] = (
+                    "none"
+                    if last is None
+                    else "same-origin"
+                    if _origin(last) == _origin(request.url)
+                    else "cross-site"
+                )
+            if last is not None and "referer" not in request.headers:
+                request.headers["Referer"] = str(last)
+            if request.method == "POST":
+                request.headers.setdefault("Origin", _origin(last or request.url))
+            else:
+                request.headers.pop("Origin", None)
+            # In the browser's order, after the Host; what the request adds
+            # — Referer, Origin, Cookie, a form's type — after its own.
+            request.headers = httpx.Headers(
+                sorted(
+                    request.headers.raw,
+                    key=lambda h: -1 if h[0] == b"Host" else rank.get(h[0].decode().lower(), 99),
+                )
+            )
+
+        async def arrived(response: httpx.Response) -> None:
+            if not response.is_redirect:
+                page.append(response.url)
+
+        hooks["request"].append(navigate)
+        hooks["response"].append(arrived)
+
+    http = httpx.AsyncClient(
         base_url=account.base_url,
-        headers=headers_for(identity),
         cookies=cookies or {},
         timeout=TIMEOUT,
         transport=transport,
         event_hooks=hooks,
     )
+    http.headers.update(headers)
+    return http
+
+
+def cookie_header(text: str) -> dict[str, str]:
+    """A Cookie header copied from a browser — "a=1; b=2", with or without
+    "Cookie:" — as a dict."""
+    value = text.strip()
+    if value.lower().startswith("cookie:"):
+        value = value[7:].strip()
+    out = {}
+    for part in value.split(";"):
+        name, _, cookie = part.strip().partition("=")
+        if name and cookie:
+            out[name.strip()] = cookie.strip()
+    if not out:
+        raise SiteError("paste the whole Cookie header: name=value; name=value", "auth")
+    return out
 
 
 def cookie_dict(jar: httpx.Cookies) -> dict[str, str]:
@@ -260,11 +423,19 @@ async def read_stats(
     """Log in as the account says and read the stats, presenting as
     ``identity``. ``trace``, when given, collects every response, to see
     what a site answered."""
-    from tm.sites import gazelle, unit3d, xbtit
+    from tm.sites import custom, gazelle, unit3d, xbtit
 
     try:
         if account.engine == ENGINE_GAZELLE:
             return await gazelle.read(account, transport=transport, trace=trace, identity=identity)
+        if account.engine == ENGINE_CUSTOM:
+            return await custom.read(
+                account,
+                transport=transport,
+                login_delay=login_delay,
+                trace=trace,
+                identity=identity,
+            )
         if account.engine == ENGINE_XBTIT:
             return await xbtit.read(
                 account,

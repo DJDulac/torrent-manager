@@ -8,17 +8,30 @@ tracker, never served. See docs/trackers.md.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from tm import secret
-from tm.models import ENGINE_AUTHS, SiteIdentity, TrackerAccount, TrackerStats
+from tm.models import (
+    AUTH_PASSWORD,
+    ENGINE_AUTHS,
+    ENGINE_CUSTOM,
+    FIGURES,
+    RULE_KINDS,
+    RULE_REGEX,
+    Recipe,
+    SiteIdentity,
+    TrackerAccount,
+    TrackerStats,
+    header_lines,
+)
 from tm.store.base import InvalidError, NotFoundError, StoreBase, now
 
 __all__ = ["AccountQueries", "normalise_site_url"]
 
 _COLUMNS = """engine, base_url, auth, username, secret_enc, session_enc, enabled,
-              last_attempt_at, last_success_at, last_error, via_flaresolverr"""
+              last_attempt_at, last_success_at, last_error, via_flaresolverr, recipe"""
 _STATS = """at, uploaded, downloaded, ratio, required_ratio, buffer, bonus, seeding,
             leeching, hit_and_runs, user_class"""
 
@@ -32,6 +45,48 @@ def normalise_site_url(url: str) -> str:
     if parts.query or parts.fragment:
         raise InvalidError("the site address takes no query or fragment")
     return value
+
+
+def _check_recipe(recipe: Recipe | None, auth: str) -> None:
+    """A recipe the reader can run, or a sentence saying what is wrong."""
+    if recipe is None or not recipe.steps or not recipe.fields:
+        raise InvalidError("a custom tracker needs a recipe: at least one page and one figure")
+    if auth == AUTH_PASSWORD:
+        login = recipe.login
+        if login is None or not login.url or not login.username_field or not login.password_field:
+            raise InvalidError(
+                "logging in with a password, the recipe needs the login page and its fields"
+            )
+        # A path is taken on the site; a full address must be a web one.
+        if "://" in login.url:
+            normalise_site_url(login.url)
+    for number, step in enumerate(recipe.steps, 1):
+        if not step.url.strip():
+            raise InvalidError(f"page {number} has no address")
+        for name, pattern in step.captures.items():
+            if not re.fullmatch(r"[a-z_][a-z0-9_]*", name):
+                raise InvalidError(f"page {number}: {name!r} is not a name (lowercase, _, digits)")
+            _compiles(pattern, name)
+    for figure, rule in recipe.fields.items():
+        if figure not in FIGURES:
+            raise InvalidError(f"no figure {figure!r}; expected one of {', '.join(FIGURES)}")
+        if rule.kind not in RULE_KINDS:
+            raise InvalidError(f"{figure}: a rule is a {' or a '.join(RULE_KINDS)}")
+        if not 0 <= rule.step < len(recipe.steps):
+            raise InvalidError(f"{figure}: there is no page {rule.step + 1}")
+        if not rule.pattern.strip():
+            raise InvalidError(f"{figure}: the rule is empty")
+        if rule.kind == RULE_REGEX:
+            _compiles(rule.pattern, figure)
+
+
+def _compiles(pattern: str, what: str) -> None:
+    try:
+        compiled = re.compile(pattern)
+    except re.error as err:
+        raise InvalidError(f"{what}: the regex does not compile: {err}") from err
+    if compiled.groups < 1:
+        raise InvalidError(f"{what}: the regex needs a group, (…), around the value")
 
 
 def _stats(row: Any) -> TrackerStats:
@@ -65,6 +120,7 @@ class AccountQueries(StoreBase):
             last_success_at=row[8] or 0,
             last_error=row[9] or "",
             via_flaresolverr=bool(row[10]),
+            recipe=Recipe.model_validate_json(row[11]) if row[11] else None,
         )
         if open_secrets and self.box is not None:
             try:
@@ -100,6 +156,7 @@ class AccountQueries(StoreBase):
         secret_value: str | None = None,
         enabled: bool = True,
         via_flaresolverr: bool = False,
+        recipe: Recipe | None = None,
     ) -> TrackerAccount:
         """Create or change the account. ``secret_value`` None keeps the
         stored one — possible only while the way of logging in is the same.
@@ -114,6 +171,10 @@ class AccountQueries(StoreBase):
             )
         base_url = normalise_site_url(base_url)
         username = username.strip()
+        if engine == ENGINE_CUSTOM:
+            _check_recipe(recipe, auth)
+        else:
+            recipe = None
         if auth == "password" and not username:
             raise InvalidError("a password login needs the username")
         if self.box is None:
@@ -147,8 +208,8 @@ class AccountQueries(StoreBase):
                 await conn.execute(
                     """INSERT INTO tracker_accounts
                          (tracker_id, engine, base_url, auth, username, secret_enc, enabled,
-                          via_flaresolverr)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                          via_flaresolverr, recipe)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         tracker_id,
                         engine,
@@ -158,12 +219,13 @@ class AccountQueries(StoreBase):
                         sealed_secret,
                         enabled,
                         via_flaresolverr,
+                        recipe.model_dump_json() if recipe else "",
                     ),
                 )
             else:
                 await conn.execute(
                     """UPDATE tracker_accounts SET engine = ?, base_url = ?, auth = ?,
-                         username = ?, enabled = ?, via_flaresolverr = ?,
+                         username = ?, enabled = ?, via_flaresolverr = ?, recipe = ?,
                          secret_enc = COALESCE(?, secret_enc),
                          session_enc = CASE WHEN ? THEN session_enc ELSE NULL END,
                          last_error = CASE WHEN ? THEN last_error ELSE '' END
@@ -175,6 +237,7 @@ class AccountQueries(StoreBase):
                         username,
                         enabled,
                         via_flaresolverr,
+                        recipe.model_dump_json() if recipe else "",
                         sealed_secret,
                         same_login and sealed_secret is None,
                         same_login and sealed_secret is None,
@@ -288,9 +351,11 @@ class AccountQueries(StoreBase):
 
     async def site_identity(self) -> SiteIdentity:
         row = await self.fetch_one(
-            "SELECT user_agent, accept_language FROM site_identity WHERE id = 1"
+            "SELECT user_agent, accept_language, extra_headers FROM site_identity WHERE id = 1"
         )
-        return SiteIdentity(user_agent=row[0], accept_language=row[1]) if row else SiteIdentity()
+        if row is None:
+            return SiteIdentity()
+        return SiteIdentity(user_agent=row[0], accept_language=row[1], extra_headers=row[2])
 
     async def set_site_identity(self, identity: SiteIdentity) -> SiteIdentity:
         """Replace it. A header value cannot hold a line break: one would
@@ -298,7 +363,16 @@ class AccountQueries(StoreBase):
         clean = SiteIdentity(
             user_agent=identity.user_agent.strip(),
             accept_language=identity.accept_language.strip(),
+            extra_headers="\n".join(
+                line.strip() for line in identity.extra_headers.splitlines() if line.strip()
+            ),
         )
+        try:
+            header_lines(clean.extra_headers)
+        except ValueError as err:
+            raise InvalidError(f"extra headers: {err}") from err
+        if len(clean.extra_headers) > 4000:
+            raise InvalidError("extra headers: at most 4000 characters")
         for label, value in (
             ("User-Agent", clean.user_agent),
             ("Accept-Language", clean.accept_language),
@@ -306,10 +380,12 @@ class AccountQueries(StoreBase):
             if any(c in value for c in "\r\n\0") or len(value) > 512:
                 raise InvalidError(f"the {label} must be one line, at most 512 characters")
         await self.execute(
-            """INSERT INTO site_identity (id, user_agent, accept_language) VALUES (1, ?, ?)
+            """INSERT INTO site_identity (id, user_agent, accept_language, extra_headers)
+               VALUES (1, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET user_agent = excluded.user_agent,
-                   accept_language = excluded.accept_language""",
-            (clean.user_agent, clean.accept_language),
+                   accept_language = excluded.accept_language,
+                   extra_headers = excluded.extra_headers""",
+            (clean.user_agent, clean.accept_language, clean.extra_headers),
         )
         return clean
 

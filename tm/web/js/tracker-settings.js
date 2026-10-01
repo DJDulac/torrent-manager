@@ -13,6 +13,7 @@ import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
 import { policySummary, ratioText, siteRatio } from './trackers.js';
 import { ratioChart } from './viz.js';
+import { ENGINE_HINTS, workbench } from './site-workbench.js';
 
 // A tracker's answer for one subcategory, with what each means for the
 // library's WITH / IGNORED / WITHOUT counts.
@@ -172,6 +173,16 @@ async function renderIdentity() {
     'aria-label': 'User-Agent', class: 'mono' });
   const lang = el('input', { type: 'text', value: identity.accept_language, placeholder: 'fr-FR,fr;q=0.9,en;q=0.8',
     'aria-label': 'Accept-Language', class: 'mono' });
+  const extra = el('textarea', { rows: '3', class: 'mono', 'aria-label': 'Extra headers',
+    placeholder: 'DNT: 1\nSec-GPC: 1' });
+  extra.value = identity.extra_headers || '';
+  const sent = el('div', { class: 'identity-headers' });
+  const showSent = (headers) => fill(sent,
+    el('p', { class: 'hint' }, 'What the first request to a tracker site carries, in this order — '
+      + 'then each next page adds its Referer, and a login its Origin:'),
+    el('pre', { class: 'lib-text', 'aria-label': 'Headers sent' },
+      headers.map(([name, value]) => `${name}: ${value}`).join('\n')));
+  showSent(identity.headers || []);
   const form = el('form', {},
     el('label', {}, 'User-Agent', el('div', { class: 'inline-form' }, ua,
       el('button', { class: 'small', type: 'button', onClick: () => { ua.value = navigator.userAgent; } },
@@ -180,12 +191,26 @@ async function renderIdentity() {
       el('button', { class: 'small', type: 'button', onClick: () => { lang.value = acceptLanguage(); } },
         'Use this browser\'s'))),
     el('p', { class: 'hint' }, 'Empty is tm\'s own: ', el('span', { class: 'mono' }, identity.default_user_agent),
-      '. It applies to every tracker site, from the next login or reading.'),
+      '. As Firefox, Chrome, Edge or Safari, tm sends the headers that browser sends when it loads '
+      + 'a page, in its order — the client hints of Chrome and Edge included. It applies to every '
+      + 'tracker site, from the next login or reading.'),
+    el('label', {}, 'Extra headers, one "Name: value" per line', extra),
+    el('p', { class: 'hint' }, 'Added last, and replacing any header of the same name. Host, Cookie, '
+      + 'Content-Length, Content-Type, Transfer-Encoding, Connection and Authorization are tm\'s own. '
+      + 'Headers help past rules that look at them; a bot check that also looks at the connection '
+      + 'itself needs FlareSolverr.'),
+    sent,
     el('div', { class: 'card-actions' }, el('button', { class: 'primary small', type: 'submit' }, 'Save')));
   on(form, 'submit', async (e) => {
     e.preventDefault();
     try {
-      await api.put('site-identity', { user_agent: ua.value.trim(), accept_language: lang.value.trim() });
+      const saved = await api.put('site-identity', {
+        user_agent: ua.value.trim(),
+        accept_language: lang.value.trim(),
+        extra_headers: extra.value,
+      });
+      showSent(saved.headers || []);
+      extra.value = saved.extra_headers || '';
       toast('ok', 'Browser identity saved');
     } catch (err) {
       reportError(err, 'Could not save it');
@@ -534,7 +559,19 @@ const ENGINES = {
         + 'as long as that session.'],
     },
   },
+  custom: {
+    label: 'Custom (recipe)',
+    auths: {
+      password: ['Username and password', 'For a tracker on no known software: build how tm logs '
+        + 'in and reads it in the workbench below, trying each part as you go.'],
+      cookie: ['Session cookie', 'Paste the Cookie header of a logged-in page request; the '
+        + 'workbench below then reads the site with it.'],
+    },
+  },
 };
+
+// A built-in engine that could not find the figures: a recipe may.
+const NOT_FOUND = /is this an? \S+ site|theme puts them elsewhere|no ratio bar|without your stats|did not answer JSON/i;
 
 const SECRET_LABELS = { api_key: 'API key', password: 'Password', cookie: 'Cookie' };
 
@@ -559,6 +596,17 @@ function siteAccountCard(tracker, account, history, solver = '') {
   const authHint = el('p', { class: 'hint' });
   const secretLabel = el('span');
   const userField = el('label', {}, 'Username', username);
+  // The recipe's workbench, built the first time Custom is chosen.
+  const benchBox = el('div', { hidden: true });
+  let bench = null;
+  let hint = null;
+  const formState = () => ({
+    base_url: base.value.trim(),
+    auth: auth.value,
+    username: username.value.trim(),
+    secret: secretInput.value,
+    via_flaresolverr: viaSolver.checked,
+  });
 
   const sync = () => {
     const auths = ENGINES[engine.value].auths;
@@ -570,9 +618,18 @@ function siteAccountCard(tracker, account, history, solver = '') {
     authHint.textContent = auths[auth.value][1];
     secretLabel.textContent = SECRET_LABELS[auth.value];
     userField.hidden = auth.value !== 'password';
-    const stored = account && account.has_secret && account.auth === auth.value
-      && account.engine === engine.value;
+    // Kept while the way in is the same, whatever the engine.
+    const stored = account && account.has_secret && account.auth === auth.value;
     secretInput.placeholder = stored ? 'stored — leave blank to keep' : '';
+    benchBox.hidden = engine.value !== 'custom';
+    if (engine.value === 'custom') {
+      if (!bench) {
+        bench = workbench(tracker, account?.recipe || null, formState, hint);
+        fill(benchBox, el('h3', {}, 'Recipe'), bench.node);
+      } else {
+        bench.refresh();
+      }
+    }
   };
   engine.addEventListener('change', sync);
   auth.addEventListener('change', sync);
@@ -592,6 +649,18 @@ function siteAccountCard(tracker, account, history, solver = '') {
             : null,
           acc.last_error
             ? el('p', { class: 'error-text', role: 'status' }, `Last attempt failed: ${acc.last_error}`)
+            : null,
+          acc.last_error && acc.engine !== 'custom' && NOT_FOUND.test(acc.last_error)
+            ? el('p', {}, el('button', {
+              class: 'small', type: 'button',
+              onClick: () => {
+                // The recipe starts where that engine looked.
+                hint = ENGINE_HINTS[acc.engine] || null;
+                engine.value = 'custom';
+                sync();
+                benchBox.scrollIntoView({ block: 'start' });
+              },
+            }, 'Build a recipe from this site'))
             : null,
         ]);
   };
@@ -624,6 +693,7 @@ function siteAccountCard(tracker, account, history, solver = '') {
     el('label', { class: 'checkbox' }, enabled, el('span', {}, 'Read my stats once a day')),
     el('label', { class: 'checkbox' }, viaSolver,
       el('span', {}, 'Go through FlareSolverr — for a site behind a bot check (Cloudflare)')),
+    benchBox,
     solver
       ? null
       : el('p', { class: 'hint' }, 'Set FlareSolverr\'s address in ',
@@ -646,6 +716,7 @@ function siteAccountCard(tracker, account, history, solver = '') {
         secret: secretInput.value,
         enabled: enabled.checked,
         via_flaresolverr: viaSolver.checked,
+        recipe: engine.value === 'custom' && bench ? bench.recipe() : null,
       });
       toast('ok', 'Account saved', 'Use Refresh now to check it.');
       onChanged();

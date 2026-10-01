@@ -468,3 +468,87 @@ class FakeFlareSolverr:
                 },
             },
         )
+
+
+PASSKEY = "0123456789abcdef0123456789abcdef"
+
+
+class FakeCustomSite:
+    """A tracker on no known software, TBDev-like: a search form before the
+    login form, odd field names, the profile under the user's id — linked
+    from the home page — and figures in a <dl> and a table."""
+
+    def __init__(self, *, password: str = "pw") -> None:
+        self.password = password
+        self.logins = 0
+        self.sessions: set[str] = set()
+        self.guard: str | None = None
+        self.refused = 0
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def _authed(self, request: httpx.Request) -> bool:
+        cookies = dict(
+            part.strip().split("=", 1)
+            for part in request.headers.get("cookie", "").split(";")
+            if "=" in part
+        )
+        return cookies.get("pass") in self.sessions
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if self.guard == "cloudflare" and "x-solved-by" not in request.headers:
+            self.refused += 1
+            return httpx.Response(403, headers={"server": "cloudflare"}, text="Just a moment...")
+        if path == "/login.php":
+            return httpx.Response(
+                200,
+                text="""<html><head><title>Login</title></head><body>
+                <form action="browse.php"><input type="text" name="search"></form>
+                <form method="post" action="takelogin.php">
+                  <input type="hidden" name="returnto" value="/index.php">
+                  <input type="text" name="nick"><input type="password" name="pass_word">
+                  <input type="submit" value="Log in"></form></body></html>""",
+            )
+        if path == "/takelogin.php" and request.method == "POST":
+            form = {
+                k: v[0]
+                for k, v in parse_qs(request.content.decode(), keep_blank_values=True).items()
+            }
+            if form.get("nick") != "me" or form.get("pass_word") != self.password:
+                return httpx.Response(
+                    200, text='<div class="error">Username or password incorrect</div>'
+                )
+            self.logins += 1
+            token = f"h{self.logins}"
+            self.sessions.add(token)
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "https://custom.test/index.php",
+                    "set-cookie": f"pass={token}; Path=/",
+                },
+            )
+        if not self._authed(request):
+            return httpx.Response(302, headers={"location": "https://custom.test/login.php"})
+        if path == "/index.php":
+            return httpx.Response(
+                200,
+                text="""<html><head><title>Home</title></head><body>
+                <a href="logout.php">Logout</a> <a href="userdetails.php?id=7">me</a>
+                <table><tr><td>Total uploaded</td><td>99.00 TB</td></tr></table></body></html>""",
+            )
+        if path == "/userdetails.php" and (
+            request.url.params.get("id") == "7" or request.url.params.get("name") == "me"
+        ):
+            return httpx.Response(
+                200,
+                text=f"""<html><head><title>me</title></head><body><a href="logout.php">Logout</a>
+                <dl><dt>Uploaded</dt><dd>1.21 TB</dd><dt>Downloaded</dt><dd>400.00 GB</dd>
+                  <dt>Seedbonus</dt><dd>5,432.1</dd><dt>Joined</dt><dd>2021-03-04</dd></dl>
+                <table><tr><td>Share ratio</td><td>3.103</td></tr>
+                  <tr><td>Hit &amp; Runs</td><td>2</td></tr></table>
+                <p>Passkey: {PASSKEY}</p></body></html>""",
+            )
+        return httpx.Response(404, text="Not found")

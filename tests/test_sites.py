@@ -504,6 +504,160 @@ async def test_the_identity_over_http(api: httpx.AsyncClient) -> None:
     assert (await api.get("/api/v1/site-identity")).json()["accept_language"] == "fr"
 
 
+FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0"
+CHROME = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+)
+EDGE = f"{CHROME} Edg/141.0.0.0"
+SAFARI = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/19.0 Safari/605.1.15"
+)
+
+
+def test_each_browser_sends_its_own_headers_in_its_order() -> None:
+    from tm.models import SiteIdentity
+    from tm.sites import headers_for
+
+    firefox = list(headers_for(SiteIdentity(user_agent=FIREFOX, accept_language="fr")))
+    assert firefox == [
+        "User-Agent",
+        "Accept",
+        "Accept-Language",
+        "Accept-Encoding",
+        "Upgrade-Insecure-Requests",
+        "Sec-Fetch-Dest",
+        "Sec-Fetch-Mode",
+        "Sec-Fetch-Site",
+        "Sec-Fetch-User",
+        "Priority",
+    ]
+    chrome = headers_for(SiteIdentity(user_agent=CHROME))
+    assert list(chrome)[:3] == ["sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"]
+    assert chrome["sec-ch-ua"] == (
+        '"Not?A_Brand";v="99", "Chromium";v="141", "Google Chrome";v="141"'
+    )
+    assert chrome["sec-ch-ua-platform"] == '"Windows"' and chrome["sec-ch-ua-mobile"] == "?0"
+    assert "image/avif" in chrome["Accept"]
+    assert '"Microsoft Edge";v="141"' in headers_for(SiteIdentity(user_agent=EDGE))["sec-ch-ua"]
+    safari = headers_for(SiteIdentity(user_agent=SAFARI))
+    assert "sec-ch-ua" not in safari and "Sec-Fetch-User" not in safari
+    for agent in (FIREFOX, CHROME, SAFARI):
+        # Never br or zstd: a site taking tm at its word would send pages
+        # it cannot read.
+        assert headers_for(SiteIdentity(user_agent=agent))["Accept-Encoding"] == "gzip, deflate"
+    own = headers_for(SiteIdentity())
+    assert list(own) == ["User-Agent", "Accept"], "tm's own identity pretends nothing"
+
+
+def test_extra_headers_come_last_and_replace() -> None:
+    from tm.models import SiteIdentity
+    from tm.sites import headers_for
+
+    headers = headers_for(
+        SiteIdentity(user_agent=FIREFOX, extra_headers="DNT: 1\nsec-fetch-user: ?0")
+    )
+    assert list(headers)[-2:] == ["DNT", "sec-fetch-user"]
+    assert headers["sec-fetch-user"] == "?0" and "Sec-Fetch-User" not in headers
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("Cookie: a=b", "set by tm itself"),
+        ("host: x", "set by tm itself"),
+        ("DNT 1", "not a header"),
+        ("Bad Name: 1", "not a header"),
+        ("DNT:", "not a header"),
+    ],
+)
+async def test_an_extra_header_tm_sets_or_not_a_header_is_refused(
+    store: Store, text: str, error: str
+) -> None:
+    from tm.models import SiteIdentity
+
+    with pytest.raises(InvalidError, match=error):
+        await store.set_site_identity(SiteIdentity(extra_headers=f"DNT: 1\n{text}"))
+
+
+async def test_a_browser_navigates_from_page_to_page() -> None:
+    """The first page is opened directly; each next one comes from the
+    last, and a form posts from its page, with its Origin."""
+    from tm.models import SiteIdentity, TrackerAccount
+    from tm.sites import client
+
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/go":
+            return httpx.Response(302, headers={"location": "https://site.test/home"})
+        return httpx.Response(200, text="ok")
+
+    account = TrackerAccount(engine="xbtit", base_url="https://site.test", auth="password")
+    identity = SiteIdentity(user_agent=FIREFOX)
+    async with client(account, transport=httpx.MockTransport(answer), identity=identity) as http:
+        await http.get("/login")
+        await http.post("/go", data={"a": "b"}, follow_redirects=True)
+        await http.get("https://other.test/x")
+        await http.get("/go")
+        await http.get("/last")
+    login, post, home, other, _, last = seen
+    assert login.headers["sec-fetch-site"] == "none" and "referer" not in login.headers
+    assert "origin" not in login.headers
+    assert post.headers["sec-fetch-site"] == "same-origin"
+    assert post.headers["referer"] == "https://site.test/login"
+    assert post.headers["origin"] == "https://site.test"
+    assert "origin" not in home.headers, "a redirect is followed with a GET, without Origin"
+    assert home.headers["referer"] == "https://site.test/login", "the form's page, followed"
+    assert other.headers["sec-fetch-site"] == "cross-site"
+    assert other.headers["referer"] == "https://site.test/home"
+    assert last.headers["referer"] == "https://other.test/x", "a redirect is not a page"
+    names = [k for k, _ in login.headers.raw]
+    assert names[:4] == [b"Host", b"User-Agent", b"Accept", b"Accept-Encoding"], "Firefox's"
+
+    seen.clear()
+    async with client(account, transport=httpx.MockTransport(answer)) as http:
+        await http.get("/login")
+        await http.get("/home")
+    assert not any("sec-fetch-site" in r.headers or "referer" in r.headers for r in seen), (
+        "tm's own identity sends only what it is"
+    )
+
+
+async def test_the_headers_sent_over_http(api: httpx.AsyncClient) -> None:
+    saved = await api.put(
+        "/api/v1/site-identity",
+        json={"user_agent": FIREFOX, "extra_headers": "DNT: 1\n\n  Sec-GPC: 1  "},
+    )
+    body = saved.json()
+    assert body["extra_headers"] == "DNT: 1\nSec-GPC: 1"
+    assert body["headers"][0] == ["User-Agent", FIREFOX]
+    assert body["headers"][-2:] == [["DNT", "1"], ["Sec-GPC", "1"]]
+    refused = await api.put("/api/v1/site-identity", json={"extra_headers": "Cookie: a=b"})
+    assert refused.status_code == 422 and "set by tm itself" in refused.text
+
+
+def test_the_browser_identity_from_the_command_line(tmp_path) -> None:
+    runner = CliRunner()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"database:\n  path: {tmp_path / 'tm.db'}\nlog:\n  level: error\n")
+
+    def tm(*args: str):
+        return runner.invoke(app, ["--config", str(config), *args])
+
+    assert tm("migrate").exit_code == 0
+    made = tm("tracker", "browser", "set", "--user-agent", CHROME, "-H", "DNT: 1", "-H", "X-A: b")
+    assert made.exit_code == 0, made.output
+    assert "extra headers: 2" in made.stdout
+    shown = tm("tracker", "browser", "show").stdout
+    assert "headers sent:" in shown and '  sec-ch-ua-platform: "Windows"' in shown
+    assert shown.rstrip().endswith("X-A: b")
+    refused = tm("tracker", "browser", "set", "-H", "Host: x")
+    assert refused.exit_code != 0 and "set by tm itself" in refused.output
+
+
 async def test_a_captcha_is_not_attempted(store: Store, tracker: int) -> None:
     site = FakeUnit3d()
     site.captcha = True
@@ -831,8 +985,9 @@ def test_flaresolverr_from_the_command_line(tmp_path, monkeypatch) -> None:
 
 
 async def test_accounts_survive_the_engine_list_growing(tmp_path, monkeypatch) -> None:
-    """Migration 0012 rebuilds tracker_accounts to admit XBTIT; the
-    accounts already there come through, secret and all."""
+    """Migrations 0012 and 0014 rebuild tracker_accounts, to admit XBTIT
+    and then any engine; the accounts already there come through, secret
+    and all."""
     from tm.store import base
 
     real = base.load_migrations
@@ -858,8 +1013,14 @@ async def test_accounts_survive_the_engine_list_growing(tmp_path, monkeypatch) -
         await st.set_tracker_account(
             tracker, engine="xbtit", base_url="https://x.test", auth="password", username="me"
         )
+        # Since 0014 the store checks an engine's ways in; the table still
+        # refuses a way in nobody knows.
+        with pytest.raises(InvalidError, match="xbtit logs in with password or cookie"):
+            await st.set_tracker_account(
+                tracker, engine="xbtit", base_url="https://x.test", auth="api_key", secret_value="k"
+            )
         with pytest.raises(sqlite3.IntegrityError):
-            await st.execute("UPDATE tracker_accounts SET auth = 'api_key'")
+            await st.execute("UPDATE tracker_accounts SET auth = 'magic'")
 
 
 # ── The daily pass ───────────────────────────────────────────────────────

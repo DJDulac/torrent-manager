@@ -755,15 +755,26 @@ def test_the_browser_identity_copies_this_browser(browser: object, server: dict[
     root.get_by_role("button", name="Use this browser's").last.click()
     mine = page.evaluate("navigator.userAgent")
     playwright_api.expect(ua).to_have_value(mine)
+    extra = root.get_by_label("Extra headers")
+    extra.fill("Cookie: a=b")
+    root.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.error").last).to_contain_text("set by tm itself")
+    extra.fill("DNT: 1\n\nSec-GPC: 1")
     root.get_by_role("button", name="Save").click()
     playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Browser identity saved")
+    sent = root.get_by_label("Headers sent")
+    playwright_api.expect(sent).to_contain_text(f"User-Agent: {mine}")
+    playwright_api.expect(sent).to_contain_text(re.compile(r"DNT: 1\nSec-GPC: 1$"))
+    playwright_api.expect(extra).to_have_value("DNT: 1\nSec-GPC: 1")
     with httpx.Client(base_url=server["base"]) as client:
         client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
         saved = client.get("/api/v1/site-identity").json()
         assert saved["user_agent"] == mine and saved["accept_language"]
+        assert saved["extra_headers"] == "DNT: 1\nSec-GPC: 1"
         client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
         client.put("/api/v1/site-identity", json={})
-    assert not problems, "\n".join(problems)
+    unexpected = [p for p in problems if "site-identity" not in p and "status of 422" not in p]
+    assert not unexpected, "\n".join(unexpected)
     page.context.close()
 
 
@@ -894,7 +905,9 @@ def test_every_trackers_ratio_on_one_log_chart(browser: object, server: dict[str
     # From the legend straight onto the chart: the highlight must not
     # swallow the hover.
     card.locator(".ratio-key[data-series='b']").hover()
-    playwright_api.expect(card.locator("svg g[data-series='b']")).to_have_class(re.compile("hovered"))
+    playwright_api.expect(card.locator("svg g[data-series='b']")).to_have_class(
+        re.compile("hovered")
+    )
     page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] / 2)
     playwright_api.expect(tooltip).to_be_visible()
     ticks = card.locator("svg text.tick").evaluate_all("ts => ts.map(t => t.textContent)")
@@ -1057,6 +1070,226 @@ def test_flaresolverr_is_set_then_chosen_per_tracker(
             },
         ).raise_for_status()
         client.put("/api/v1/flaresolverr", json={"url": ""}).raise_for_status()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+LOGIN_PAGE = {
+    "url": "https://odd.example/login.php",
+    "final_url": "https://odd.example/login.php",
+    "status": 200,
+    "title": "Login",
+    "logged_in": False,
+    "captcha": False,
+    "forms": [
+        {
+            "index": 0,
+            "action": "browse.php",
+            "fields": [{"name": "search", "kind": "text", "value": ""}],
+            "passwords": [],
+            "texts": ["search"],
+        },
+        {
+            "index": 1,
+            "action": "takelogin.php",
+            "fields": [
+                {"name": "returnto", "kind": "other", "value": "/index.php"},
+                {"name": "nick", "kind": "text", "value": ""},
+                {"name": "pass_word", "kind": "password", "value": ""},
+            ],
+            "passwords": ["pass_word"],
+            "texts": ["nick"],
+        },
+    ],
+    "candidates": [],
+    "text": "Login",
+    "raw": "<form></form>",
+}
+HOME_PAGE = {
+    **LOGIN_PAGE,
+    "url": "https://odd.example/index.php",
+    "final_url": "https://odd.example/index.php",
+    "title": "Home",
+    "logged_in": True,
+    "forms": [],
+    "text": "Logout | me",
+    "raw": '<a href="logout.php">Logout</a> <a href="userdetails.php?id=7">me</a>',
+}
+PROFILE_PAGE = {
+    **HOME_PAGE,
+    "url": "https://odd.example/userdetails.php?id=7",
+    "final_url": "https://odd.example/userdetails.php?id=7",
+    "title": "me",
+    "candidates": [
+        {"label": "Uploaded", "value": "1.21 TB", "kind": "size", "guess": "uploaded"},
+        {"label": "Share ratio", "value": "3.103", "kind": "ratio", "guess": "ratio"},
+    ],
+    "text": "Uploaded | 1.21 TB | Share ratio | 3.103",
+}
+
+
+def test_a_recipe_is_built_in_the_workbench(browser: object, server: dict[str, str]) -> None:
+    """Custom engine: load the login page, its form and fields picked;
+    try the login; load pages, capture the id, use two pairs as figures;
+    test; save — and the recipe is what the server keeps. The workbench's
+    calls, which reach a real site otherwise, are answered here."""
+    slug = server["tracker"]
+    seen: dict[str, list] = {"page": [], "login": [], "explain": []}
+
+    def answer(kind: str, reply):
+        def handle(route: object) -> None:
+            body = json.loads(route.request.post_data)  # type: ignore[attr-defined]
+            seen[kind].append(body)
+            route.fulfill(json=reply(body))  # type: ignore[attr-defined]
+
+        return handle
+
+    pages = {
+        "/login.php": LOGIN_PAGE,
+        "/index.php": HOME_PAGE,
+        "/userdetails.php?id=7": PROFILE_PAGE,
+    }
+    page, problems = _signed_in(browser, server, 1280)
+    page.route(f"**/trackers/{slug}/workbench/page", answer("page", lambda b: pages[b["url"]]))
+    page.route(
+        f"**/trackers/{slug}/workbench/login",
+        answer("login", lambda b: {"logged_in": True, "cookies": ["pass"]}),
+    )
+    page.route(
+        f"**/trackers/{slug}/workbench/explain",
+        answer(
+            "explain",
+            lambda b: {
+                "login": "logged in",
+                "steps": [
+                    {
+                        "url": "/index.php",
+                        "status": 200,
+                        "final_url": "",
+                        "logged_in": True,
+                        "captures": {"user_id": "7"},
+                        "error": "",
+                    },
+                    {
+                        "url": "/userdetails.php?id=7",
+                        "status": 200,
+                        "final_url": "",
+                        "logged_in": True,
+                        "captures": {},
+                        "error": "",
+                    },
+                ],
+                "fields": [
+                    {
+                        "figure": "uploaded",
+                        "matched": "1.21 TB",
+                        "value": 1330389446410,
+                        "error": "",
+                    },
+                    {"figure": "ratio", "matched": "3.103", "value": 3.103, "error": ""},
+                ],
+                "stats": {"ratio": 3.103},
+                "error": "",
+            },
+        ),
+    )
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
+    card = page.locator("#site-account")
+    card.locator("select[aria-label='Site engine']").select_option("custom")
+    card.get_by_label("Site", exact=True).fill("https://odd.example")
+    card.get_by_label("Username").fill("me")
+    card.get_by_label("Password").fill("pw")
+    bench = card.locator("#workbench")
+    playwright_api.expect(bench).to_be_visible()
+
+    bench.get_by_label("Login page").fill("/login.php")
+    bench.locator("button", has_text="Load").first.click()
+    playwright_api.expect(bench.get_by_label("Login form")).to_have_value("1")
+    playwright_api.expect(bench.get_by_label("Username field")).to_have_value("nick")
+    playwright_api.expect(bench.get_by_label("Password field")).to_have_value("pass_word")
+    bench.get_by_role("button", name="Try login").click()
+    playwright_api.expect(bench).to_contain_text("✓ logged in — cookies pass")
+    assert seen["login"][-1]["login"] == {
+        "url": "/login.php",
+        "form": 1,
+        "username_field": "nick",
+        "password_field": "pass_word",
+    }
+    assert seen["login"][-1]["secret"] == "pw"
+
+    first = bench.locator(".wb-step[data-step='0']")
+    first.get_by_label("Page 1 address").fill("/index.php")
+    first.get_by_role("button", name="Load").click()
+    playwright_api.expect(first).to_contain_text("logged in")
+    first.get_by_label("Capture name").fill("user_id")
+    first.get_by_label("Capture regex").fill(r"userdetails\.php\?id=(\d+)")
+    first.get_by_role("button", name="Add capture").click()
+    playwright_api.expect(
+        bench.locator(".wb-step[data-step='0'] [data-capture='user_id']")
+    ).to_contain_text("= 7")
+
+    bench.get_by_role("button", name="Add a page").click()
+    second = bench.locator(".wb-step[data-step='1']")
+    playwright_api.expect(second).to_contain_text("{user_id}")
+    second.get_by_label("Page 2 address").fill("/userdetails.php?id={user_id}")
+    second.get_by_role("button", name="Load").click()
+    assert_url = lambda: seen["page"][-1]["url"]  # noqa: E731
+    playwright_api.expect(second.locator("tr[data-label='Share ratio']")).to_be_visible()
+    assert assert_url() == "/userdetails.php?id=7", "the capture filled in the address"
+    second.locator("tr[data-label='Uploaded'] select").select_option("uploaded")
+    second.locator("tr[data-label='Share ratio'] select").select_option("ratio")
+    playwright_api.expect(bench.get_by_label("Ratio pattern", exact=True)).to_have_value(
+        "Share ratio"
+    )
+
+    bench.get_by_role("button", name="Test the recipe").click()
+    playwright_api.expect(bench.locator("tr[data-figure='ratio']")).to_contain_text("3.103")
+    playwright_api.expect(bench.locator(".wb-report")).to_contain_text("{user_id} = 7")
+
+    card.get_by_role("button", name="Save", exact=True).click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Account saved")
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        kept = client.get(f"/api/v1/trackers/{slug}").json()["account"]
+        assert kept["engine"] == "custom"
+        assert kept["recipe"]["login"]["username_field"] == "nick"
+        assert [s["url"] for s in kept["recipe"]["steps"]] == [
+            "/index.php",
+            "/userdetails.php?id={user_id}",
+        ]
+        assert kept["recipe"]["steps"][0]["captures"] == {"user_id": r"userdetails\.php\?id=(\d+)"}
+        assert kept["recipe"]["fields"]["ratio"] == {
+            "step": 1,
+            "kind": "label",
+            "pattern": "Share ratio",
+        }
+        # Put back as found: other tests use this tracker without an account.
+        client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
+        client.delete(f"/api/v1/trackers/{slug}/account").raise_for_status()
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_a_failing_engine_offers_a_recipe(browser: object, server: dict[str, str]) -> None:
+    """When a built-in engine cannot find the figures, the card offers the
+    workbench, started where that engine looked."""
+    slug = server["read_tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+
+    def failing(route: object) -> None:
+        response = route.fetch()  # type: ignore[attr-defined]
+        body = response.json()
+        body["account"]["last_error"] = "ajax.php did not answer JSON: is this a Gazelle site?"
+        route.fulfill(response=response, json=body)  # type: ignore[attr-defined]
+
+    page.route(f"**/api/v1/trackers/{slug}", failing)
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
+    card = page.locator("#site-account")
+    card.get_by_role("button", name="Build a recipe from this site").click()
+    playwright_api.expect(card.locator("select[aria-label='Site engine']")).to_have_value("custom")
+    bench = card.locator("#workbench")
+    playwright_api.expect(bench.get_by_label("Login page")).to_have_value("/login.php")
+    playwright_api.expect(bench.get_by_label("Page 1 address")).to_have_value("/index.php")
     assert not problems, "\n".join(problems)
     page.context.close()
 

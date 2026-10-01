@@ -17,7 +17,7 @@ from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.indexer import SearchRequest, Service
 from tm.models import ENGINE_AUTHS, TRACKER_STATES, Policy, SiteIdentity, Tracker, TrackerStats
 from tm.qbit import Pool
-from tm.sites import USER_AGENT, Trace
+from tm.sites import USER_AGENT, Trace, headers_for
 from tm.sites.flaresolverr import FlareSolverr
 from tm.sites.worker import SiteStats
 from tm.sse import Hub
@@ -317,17 +317,22 @@ def set_subcategories(
 
 @browser_app.command("show")
 def show_browser(ctx: typer.Context) -> None:
-    """The User-Agent and Accept-Language sent to tracker sites."""
+    """How tm presents itself to tracker sites: the identity, and the
+    headers its first request to a site carries, in order."""
     state = state_of(ctx)
 
     async def body() -> None:
         async with open_store(state.cfg) as store:
             identity = await store.site_identity()
+        headers = headers_for(identity)
         if state.output == "json":
-            render(state.output, [], [], as_json(identity))
+            render(state.output, [], [], {**as_json(identity), "headers": list(headers.items())})
             return
         typer.echo(f"user agent:      {identity.user_agent or USER_AGENT + " (tm's own)"}")
         typer.echo(f"accept language: {identity.accept_language or '-'}")
+        typer.echo("headers sent:")
+        for name, value in headers.items():
+            typer.echo(f"  {name}: {value}")
 
     run(body)
 
@@ -344,16 +349,27 @@ def set_browser(
     accept_language: Annotated[
         str, typer.Option("--accept-language", help="e.g. fr-FR,fr;q=0.9,en;q=0.8")
     ] = "",
+    header: Annotated[
+        list[str] | None,
+        typer.Option("--header", "-H", help="an extra header, Name: value; repeatable"),
+    ] = None,
 ) -> None:
-    """Set how tm presents itself to tracker sites."""
+    """Set how tm presents itself to tracker sites — all of it: what is not
+    given is cleared."""
     state = state_of(ctx)
 
     async def body() -> None:
         async with open_store(state.cfg) as store:
             saved = await store.set_site_identity(
-                SiteIdentity(user_agent=user_agent, accept_language=accept_language)
+                SiteIdentity(
+                    user_agent=user_agent,
+                    accept_language=accept_language,
+                    extra_headers="\n".join(header or []),
+                )
             )
         typer.echo(f"user agent: {saved.user_agent or USER_AGENT + " (tm's own)"}")
+        if saved.extra_headers:
+            typer.echo(f"extra headers: {len(saved.extra_headers.splitlines())}")
 
     run(body)
 

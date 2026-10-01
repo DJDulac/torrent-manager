@@ -422,3 +422,19 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .download-preview h3 { margin: 0 0 var(--sp-1); overflow-wrap: anywhere; font-size: var(--fs-md); }
 .download-preview .mono { overflow-wrap: anywhere; }
 .download-preview .field-row select { width: 100%; }
+
+/* ── The recipe workbench ────────────────────────────────────────────── */
+
+.workbench { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); margin: var(--sp-3) 0; }
+.workbench h3 { margin: var(--sp-3) 0 var(--sp-1); font-size: var(--fs-md); }
+.workbench h3:first-of-type { margin-top: 0; }
+.wb-result { margin: var(--sp-2) 0; }
+.wb-step { border-top: 1px solid var(--border); padding: var(--sp-2) 0; }
+.wb-step-head { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-2); }
+.wb-captures .inline-form { margin: var(--sp-1) 0; }
+.wb-pattern { overflow-wrap: anywhere; color: var(--text-muted); }
+.wb-pairs td, .wb-figures td { vertical-align: middle; }
+.wb-figures input { min-width: 12rem; }
+.wb-steps { margin: var(--sp-2) 0; padding-left: var(--sp-5); }
+.wb-steps li { overflow-wrap: anywhere; margin-bottom: var(--sp-1); }
+.workbench details pre { max-height: 20rem; overflow: auto; }

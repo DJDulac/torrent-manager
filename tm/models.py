@@ -12,6 +12,7 @@ values, not just nulls, and a field that used to vanish must still vanish.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, get_args
 
 from pydantic import (
@@ -268,6 +269,7 @@ class Policy(APIModel):
 ENGINE_GAZELLE = "gazelle"
 ENGINE_UNIT3D = "unit3d"
 ENGINE_XBTIT = "xbtit"
+ENGINE_CUSTOM = "custom"
 AUTH_API_KEY = "api_key"
 AUTH_PASSWORD = "password"
 AUTH_COOKIE = "cookie"
@@ -277,7 +279,65 @@ ENGINE_AUTHS = {
     ENGINE_GAZELLE: (AUTH_API_KEY, AUTH_PASSWORD),
     ENGINE_UNIT3D: (AUTH_PASSWORD, AUTH_COOKIE),
     ENGINE_XBTIT: (AUTH_PASSWORD, AUTH_COOKIE),
+    ENGINE_CUSTOM: (AUTH_PASSWORD, AUTH_COOKIE),
 }
+
+RULE_LABEL = "label"
+RULE_REGEX = "regex"
+RULE_KINDS = (RULE_LABEL, RULE_REGEX)
+
+#: Every figure a reading has, and the kind of value each is.
+FIGURES = {
+    "uploaded": "size",
+    "downloaded": "size",
+    "ratio": "ratio",
+    "required_ratio": "ratio",
+    "buffer": "size",
+    "bonus": "number",
+    "seeding": "count",
+    "leeching": "count",
+    "hit_and_runs": "count",
+}
+
+
+class RecipeLogin(APIModel):
+    """Which form on which page logs in, and its two fields."""
+
+    url: str = ""
+    #: Among the page's forms, in page order.
+    form: int = 0
+    username_field: str = ""
+    password_field: str = ""
+
+
+class RecipeStep(APIModel):
+    """A page to read. Its URL may name {username} and anything an earlier
+    step captured; its captures are regexes over its raw HTML, the first
+    group kept."""
+
+    url: str = ""
+    captures: dict[str, str] = Field(default_factory=dict)
+
+
+class RecipeRule(APIModel):
+    """Where one figure is: on which step's page, and how — the value after
+    a label, or the first group of a regex over the page's text."""
+
+    step: int = 0
+    kind: str = RULE_LABEL
+    pattern: str = ""
+
+
+class Recipe(APIModel):
+    """How to read a tracker on no known software: log in, read pages, pick
+    each figure out. Built in the workbench; it holds no secret."""
+
+    #: None logs in with a pasted cookie instead.
+    login: RecipeLogin | None = None
+    #: Text only a logged-in page has.
+    logged_in: str = "logout"
+    steps: list[RecipeStep] = Field(default_factory=list)
+    fields: dict[str, RecipeRule] = Field(default_factory=dict)
 
 
 class TrackerAccount(APIModel):
@@ -295,9 +355,44 @@ class TrackerAccount(APIModel):
     enabled: bool = True
     # Through FlareSolverr's browser, for a site behind a bot check.
     via_flaresolverr: bool = False
+    # The custom engine's recipe.
+    recipe: Recipe | None = omit_empty(None)
     last_attempt_at: int = omit_empty(0)
     last_success_at: int = omit_empty(0)
     last_error: str = omit_empty("")
+
+
+#: Headers the connection or the login sets, which a setting must not.
+MANAGED_HEADERS = frozenset(
+    {
+        "host",
+        "cookie",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "connection",
+        "authorization",
+    }
+)
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+
+def header_lines(text: str) -> list[tuple[str, str]]:
+    """Headers written one "Name: value" per line; blank lines are skipped.
+    A line that is not a header, or names one tm sets itself, is a
+    ValueError saying which."""
+    out: list[tuple[str, str]] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        name, colon, value = line.partition(":")
+        name, value = name.strip(), value.strip()
+        if not colon or not _HEADER_NAME.match(name) or not value or "\0" in value:
+            raise ValueError(f"line {number} is not a header: write it Name: value")
+        if name.lower() in MANAGED_HEADERS:
+            raise ValueError(f"line {number}: {name} is set by tm itself, and cannot be")
+        out.append((name, value))
+    return out
 
 
 class SiteIdentity(APIModel):
@@ -306,6 +401,9 @@ class SiteIdentity(APIModel):
 
     user_agent: str = ""
     accept_language: str = ""
+    # Added after the rest, one "Name: value" per line; one may replace a
+    # header the identity would send.
+    extra_headers: str = ""
 
 
 class TrackerStats(APIModel):

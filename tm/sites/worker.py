@@ -6,14 +6,16 @@ import asyncio
 import contextlib
 import secrets
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import httpx
 
 from tm import logging as tm_logging
-from tm.models import AUTH_PASSWORD, ENGINE_UNIT3D, TrackerAccount, TrackerStats
+from tm.models import AUTH_PASSWORD, ENGINE_UNIT3D, SiteIdentity, TrackerAccount, TrackerStats
 from tm.sites import LOGIN_DELAY, Reading, SiteError, Trace, read_stats, unit3d
 from tm.sites.flaresolverr import FlareSolverr
+from tm.sites.workbench import Workbench
 from tm.sse import EVENT_TRACKER, Hub
 from tm.store import NotFoundError, Store
 from tm.store.base import now
@@ -84,6 +86,7 @@ class SiteStats:
         # must not both log in with the same session.
         self._locks: dict[int, asyncio.Lock] = {}
         self._fetched: dict[str, Fetched] = {}
+        self.workbench = Workbench(self)
 
     def trigger(self) -> None:
         self._wake.set()
@@ -196,18 +199,16 @@ class SiteStats:
         self._log.info("torrent fetched", tracker=tracker_id, torrent=number)
         return fetched
 
-    async def _read(self, account: TrackerAccount, trace: Trace | None) -> Reading:
-        """Read the account's site: directly, or through FlareSolverr's
-        browser for a site behind a bot check."""
-        identity = await self.store.site_identity()
+    @contextlib.asynccontextmanager
+    async def route(
+        self, account: TrackerAccount
+    ) -> AsyncIterator[tuple[httpx.AsyncBaseTransport | None, SiteIdentity | None]]:
+        """(transport, identity) to reach the account's site with: directly,
+        as the browser identity, or through FlareSolverr's browser — which
+        is its own identity — for a site behind a bot check."""
         if not account.via_flaresolverr:
-            return await read_stats(
-                account,
-                transport=self.transport,
-                login_delay=self.login_delay,
-                trace=trace,
-                identity=identity,
-            )
+            yield self.transport, await self.store.site_identity()
+            return
         url = await self.store.flaresolverr_url()
         if not url:
             raise SiteError(
@@ -216,8 +217,17 @@ class SiteStats:
                 "parse",
             )
         async with FlareSolverr(url, transport=self.transport) as solved:
+            yield solved, None
+
+    async def _read(self, account: TrackerAccount, trace: Trace | None) -> Reading:
+        """Read the account's site, by the way :meth:`route` gives."""
+        async with self.route(account) as (transport, identity):
             return await read_stats(
-                account, transport=solved, login_delay=self.login_delay, trace=trace
+                account,
+                transport=transport,
+                login_delay=self.login_delay,
+                trace=trace,
+                identity=identity,
             )
 
     def take(self, token: str, tracker_id: int) -> Fetched:
