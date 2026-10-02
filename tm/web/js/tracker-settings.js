@@ -160,15 +160,9 @@ function acceptLanguage() {
     .join(',');
 }
 
-async function renderIdentity() {
-  const root = $('#site-identity');
-  let identity;
-  try {
-    identity = await api.get('site-identity');
-  } catch (err) {
-    fill(root, el('p', { class: 'error-text' }, `Could not load it: ${err.message}`));
-    return;
-  }
+/** The fields of an identity — User-Agent with its presets, languages,
+ *  extra headers — and the headers it sends, shown under them. */
+function identityFields(identity, scope) {
   const ua = el('input', { type: 'text', value: identity.user_agent, placeholder: identity.default_user_agent,
     'aria-label': 'User-Agent', class: 'mono' });
   const lang = el('input', { type: 'text', value: identity.accept_language, placeholder: 'fr-FR,fr;q=0.9,en;q=0.8',
@@ -178,45 +172,128 @@ async function renderIdentity() {
   extra.value = identity.extra_headers || '';
   const sent = el('div', { class: 'identity-headers' });
   const showSent = (headers) => fill(sent,
-    el('p', { class: 'hint' }, 'What the first request to a tracker site carries, in this order — '
+    el('p', { class: 'hint' }, `What the first request to ${scope} carries, in this order — `
       + 'then each next page adds its Referer, and a login its Origin:'),
     el('pre', { class: 'lib-text', 'aria-label': 'Headers sent' },
       headers.map(([name, value]) => `${name}: ${value}`).join('\n')));
   showSent(identity.headers || []);
-  const form = el('form', {},
-    el('label', {}, 'User-Agent', el('div', { class: 'inline-form' }, ua,
-      el('button', { class: 'small', type: 'button', onClick: () => { ua.value = navigator.userAgent; } },
-        'Use this browser\'s'))),
+  const preset = (label, value) => el('button', {
+    class: 'small', type: 'button', onClick: () => { ua.value = value; },
+  }, label);
+  const presets = identity.presets || {};
+  const nodes = [
+    el('label', {}, 'User-Agent', ua),
+    el('div', { class: 'inline-form identity-presets' },
+      preset('Use this browser\'s', navigator.userAgent),
+      presets.firefox ? preset('Firefox', presets.firefox) : null,
+      presets.chrome ? preset('Chrome', presets.chrome) : null,
+      preset('tm\'s own', '')),
     el('label', {}, 'Accept-Language', el('div', { class: 'inline-form' }, lang,
       el('button', { class: 'small', type: 'button', onClick: () => { lang.value = acceptLanguage(); } },
         'Use this browser\'s'))),
     el('p', { class: 'hint' }, 'Empty is tm\'s own: ', el('span', { class: 'mono' }, identity.default_user_agent),
       '. As Firefox, Chrome, Edge or Safari, tm sends the headers that browser sends when it loads '
-      + 'a page, in its order — the client hints of Chrome and Edge included. It applies to every '
-      + 'tracker site, from the next login or reading.'),
+      + 'a page, in its order — the client hints of Chrome and Edge included. This browser\'s is '
+      + 'the best one to copy: it is the one that made your cookies.'),
     el('label', {}, 'Extra headers, one "Name: value" per line', extra),
     el('p', { class: 'hint' }, 'Added last, and replacing any header of the same name. Host, Cookie, '
       + 'Content-Length, Content-Type, Transfer-Encoding, Connection and Authorization are tm\'s own. '
       + 'Headers help past rules that look at them; a bot check that also looks at the connection '
       + 'itself needs FlareSolverr.'),
     sent,
+  ];
+  return {
+    nodes,
+    inputs: [ua, lang, extra],
+    value: () => ({ user_agent: ua.value.trim(), accept_language: lang.value.trim(), extra_headers: extra.value }),
+    show(saved) {
+      ua.value = saved.user_agent || '';
+      lang.value = saved.accept_language || '';
+      extra.value = saved.extra_headers || '';
+      showSent(saved.headers || []);
+    },
+  };
+}
+
+async function renderIdentity() {
+  const root = $('#site-identity');
+  let identity;
+  try {
+    identity = await api.get('site-identity');
+  } catch (err) {
+    fill(root, el('p', { class: 'error-text' }, `Could not load it: ${err.message}`));
+    return;
+  }
+  const fields = identityFields(identity, 'a tracker site');
+  const form = el('form', {},
+    el('p', { class: 'hint' }, 'Every tracker site sees this, from its next login or reading — '
+      + 'unless its Site account gives it an identity of its own.'),
+    ...fields.nodes,
     el('div', { class: 'card-actions' }, el('button', { class: 'primary small', type: 'submit' }, 'Save')));
   on(form, 'submit', async (e) => {
     e.preventDefault();
     try {
-      const saved = await api.put('site-identity', {
-        user_agent: ua.value.trim(),
-        accept_language: lang.value.trim(),
-        extra_headers: extra.value,
-      });
-      showSent(saved.headers || []);
-      extra.value = saved.extra_headers || '';
+      fields.show(await api.put('site-identity', fields.value()));
       toast('ok', 'Browser identity saved');
     } catch (err) {
       reportError(err, 'Could not save it');
     }
   });
   fill(root, form);
+}
+
+/** The identity this tracker's site is shown: the common one, or its own. */
+function trackerIdentityCard(tracker, account) {
+  const enc = encodeURIComponent(tracker.slug);
+  const root = el('div', { class: 'card', id: 'tracker-identity' },
+    el('h2', {}, 'Browser identity'), el('p', { class: 'hint' }, 'Loading…'));
+  (async () => {
+    let identity;
+    try {
+      identity = await api.get(`trackers/${enc}/account/identity`);
+    } catch (err) {
+      fill(root, el('h2', {}, 'Browser identity'),
+        el('p', { class: 'error-text' }, `Could not load it: ${err.message}`));
+      return;
+    }
+    const fields = identityFields(identity, 'this site');
+    const mode = el('select', {},
+      el('option', { value: 'common', selected: !identity.own }, 'The common one, from Settings → Trackers'),
+      el('option', { value: 'own', selected: identity.own }, 'Its own'));
+    const box = el('div', {}, ...fields.nodes);
+    const sync = () => {
+      const own = mode.value === 'own';
+      fields.inputs.forEach((input) => { input.disabled = !own; });
+      box.querySelectorAll('.identity-presets button, .inline-form button').forEach((b) => { b.disabled = !own; });
+    };
+    on(mode, 'change', sync);
+    sync();
+    const form = el('form', {},
+      el('label', {}, 'This tracker presents', mode),
+      account.via_flaresolverr
+        ? el('p', { class: 'hint' }, 'Through FlareSolverr, its browser presents itself: this '
+          + 'identity applies only to a torrent fetched directly.')
+        : null,
+      box,
+      el('div', { class: 'card-actions' }, el('button', { class: 'primary small', type: 'submit' }, 'Save')));
+    on(form, 'submit', async (e) => {
+      e.preventDefault();
+      try {
+        const saved = await api.put(`trackers/${enc}/account/identity`,
+          { own: mode.value === 'own', ...fields.value() });
+        fields.show(saved);
+        toast('ok', saved.own ? 'Its own identity saved' : 'It uses the common identity',
+          'A saved session was dropped if the identity changed.');
+      } catch (err) {
+        reportError(err, 'Could not save it');
+      }
+    });
+    fill(root, el('h2', {}, 'Browser identity'),
+      el('p', { class: 'hint' }, 'How tm presents itself to this site: the identity every tracker '
+        + 'shares, or one of its own — tm\'s own name, a Chrome, the browser you log in with.'),
+      form);
+  })();
+  return root;
 }
 
 function pageHref(slug, tab = '') {
@@ -241,7 +318,7 @@ function renderList() {
 }
 
 // Short engine names, for the list; the account form says more.
-const ENGINE_NAMES = { gazelle: 'Gazelle', unit3d: 'UNIT3D', xbtit: 'XBTIT' };
+const ENGINE_NAMES = { gazelle: 'Gazelle', unit3d: 'UNIT3D', xbtit: 'XBTIT', mam: 'MAM', custom: 'Custom' };
 
 /** The site engine, from the tracker's site account; none without one. */
 function engineSummary(k) {
@@ -360,7 +437,8 @@ async function loadPage(slug, tab) {
   const panels = {
     tracker: [identityCard(tracker)],
     // The tracker carries its account, secrets left out; none is null.
-    account: [siteAccountCard(tracker, tracker.account || null, history, solver)],
+    account: [siteAccountCard(tracker, tracker.account || null, history, solver),
+      tracker.account ? trackerIdentityCard(tracker, tracker.account) : null].filter(Boolean),
     policy: [policyCard(tracker)],
     library: [subcategoriesCard(tracker, subs.items || [])],
     upload: [announceCard(tracker, upload.template), uploadCard(tracker, upload.template, upload.defaults)],
@@ -557,6 +635,15 @@ const ENGINES = {
       cookie: ['Session cookie', 'In a browser where you are logged in, open the developer tools, '
         + 'Network tab, reload, and copy the whole Cookie header of the page request. It lasts '
         + 'as long as that session.'],
+    },
+  },
+  mam: {
+    label: 'MyAnonamouse',
+    auths: {
+      cookie: ['mam_id', 'On MyAnonamouse, Preferences → Security: create a session for the IP '
+        + 'this server reaches MAM from (or its ASN, if that IP changes), and paste its mam_id — '
+        + 'the value alone, or mam_id=…. MAM refuses it from anywhere else. tm keeps the fresh '
+        + 'mam_id each answer sets.'],
     },
   },
   custom: {

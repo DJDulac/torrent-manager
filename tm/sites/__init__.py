@@ -18,6 +18,7 @@ from tm import __version__
 from tm.models import (
     ENGINE_CUSTOM,
     ENGINE_GAZELLE,
+    ENGINE_MAM,
     ENGINE_UNIT3D,
     ENGINE_XBTIT,
     SiteIdentity,
@@ -156,6 +157,17 @@ def parse_size(text: str) -> int | None:
         return None
     return round(number * 1024 ** _UNITS[unit])
 
+
+#: Browsers to present as, for a tracker that wants one in particular:
+#: current releases on Windows, the most common. Copying your own browser's
+#: is better still — it is the one that made your cookies.
+PRESETS = {
+    "firefox": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:154.0) Gecko/20100101 Firefox/154.0",
+    "chrome": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+    ),
+}
 
 #: What a browser asks for when it loads a page.
 ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -423,11 +435,13 @@ async def read_stats(
     """Log in as the account says and read the stats, presenting as
     ``identity``. ``trace``, when given, collects every response, to see
     what a site answered."""
-    from tm.sites import custom, gazelle, unit3d, xbtit
+    from tm.sites import custom, gazelle, mam, unit3d, xbtit
 
     try:
         if account.engine == ENGINE_GAZELLE:
             return await gazelle.read(account, transport=transport, trace=trace, identity=identity)
+        if account.engine == ENGINE_MAM:
+            return await mam.read(account, transport=transport, trace=trace, identity=identity)
         if account.engine == ENGINE_CUSTOM:
             return await custom.read(
                 account,

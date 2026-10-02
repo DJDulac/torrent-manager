@@ -317,9 +317,9 @@ Your account on a tracker's website, and what was read there. See
 
 | Table | Holds |
 | --- | --- |
-| `tracker_accounts` | Your account on a tracker's site: whether it goes through FlareSolverr; the custom engine's recipe (JSON, no secret); engine (`gazelle`, `unit3d`, `xbtit`, `custom` — checked by the store since 0014), site, how to log in, username; the secret and the login's session sealed like an instance password. |
+| `tracker_accounts` | Your account on a tracker's site: whether it goes through FlareSolverr; the custom engine's recipe (JSON, no secret); engine (`gazelle`, `unit3d`, `xbtit`, `mam`, `custom` — checked by the store since 0014), site, how to log in, username; the secret and the login's session sealed like an instance password. |
 | `tracker_stats` | Every reading from a tracker's site; a figure the site does not show is NULL. |
-| `site_identity` | One row: the User-Agent and Accept-Language sent to tracker sites, none being tm's own; and FlareSolverr's address. |
+| `site_identity` | One row: the common User-Agent, Accept-Language and extra headers sent to tracker sites, none being tm's own; and FlareSolverr's address. A tracker account's `identity` (JSON, since 0016) replaces it for that site; '' uses it. |
 
 ### The library
 

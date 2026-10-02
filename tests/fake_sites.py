@@ -552,3 +552,67 @@ class FakeCustomSite:
                 <p>Passkey: {PASSKEY}</p></body></html>""",
             )
         return httpx.Response(404, text="Not found")
+
+
+class FakeMam:
+    """MyAnonamouse's /jsonLoad.php: a mam_id it made lets you in, and each
+    answer sets a fresh one; with ``rotating``, the one used stops working."""
+
+    def __init__(self, *, mam_id: str = "pasted-mam-id", rotating: bool = False) -> None:
+        self.valid = {mam_id}
+        self.rotating = rotating
+        self.issued = 0
+        self.seen: list[str] = []
+        self.summary: dict[str, object] = {
+            "leeching": {"name": "Leeching", "count": 1, "red": False},
+            "sSat": {"name": "Seeding, Satisfied", "count": 40, "red": False},
+            "seedUnsat": {"name": "Seeding, Unsatisfied", "count": 3, "red": False},
+            "seedHnr": {"name": "Seeding in HnR period", "count": 2, "red": False},
+            "inactHnr": {"name": "Inactive, HnR", "count": 1, "red": True},
+            "inactSat": {"name": "Inactive, Satisfied", "count": 9, "red": False},
+        }
+        self.uploaded = 3 * TIB
+        self.downloaded = 2 * TIB
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/jsonLoad.php":
+            return httpx.Response(404, text="not found")
+        cookies = dict(
+            part.strip().split("=", 1)
+            for part in request.headers.get("cookie", "").split(";")
+            if "=" in part
+        )
+        mam_id = cookies.get("mam_id", "")
+        self.seen.append(mam_id)
+        if mam_id not in self.valid:
+            return httpx.Response(403, text="<html><title>403 Forbidden</title></html>")
+        if self.rotating:
+            self.valid.discard(mam_id)
+        self.issued += 1
+        fresh = f"fresh%2B{self.issued}"
+        self.valid.add(fresh)
+        body: dict[str, object] = {
+            "classname": "Power User",
+            "downloaded": "2.00 TiB",
+            "downloaded_bytes": self.downloaded,
+            "ratio": f"{self.uploaded / self.downloaded:.2f}" if self.downloaded else "∞",
+            "seedbonus": 9269,
+            "uid": 1,
+            "uploaded": "3.00 TiB",
+            "uploaded_bytes": self.uploaded,
+            "username": "me",
+            "wedges": 10,
+        }
+        if "snatch_summary" in request.url.params:
+            body["snatch_summary"] = self.summary
+        return httpx.Response(
+            200,
+            json=body,
+            headers={
+                "set-cookie": f"mam_id={fresh}; Max-Age=1296000; path=/; "
+                "domain=.myanonamouse.test; secure; SameSite=Lax"
+            },
+        )

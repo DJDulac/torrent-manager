@@ -523,7 +523,9 @@ const ratioLabel = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replac
     of them against the floor.
 
     `series` is [{ key, name, required, points: [{ t, value }] }], points
-    oldest first. At most five lines are coloured — the categorical slots
+    oldest first, each drawn as a dot. Points of different series meant to
+    be read together share their t: the tooltip gives the ones at the
+    nearest t. At most five lines are coloured — the categorical slots
     are never cycled — the rest drawn in the de-emphasis grey: by default
     the five with the lowest ratio now, the ones worth watching; the legend
     picks others. A ratio of 0 has no place on a log scale and is left out
@@ -591,42 +593,63 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
       order.map((s) => {
         const d = s.data.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
         const strong = picked.includes(s.key) || s.key === hovered;
-        const end = s.data[s.data.length - 1];
+        const last = s.data.length - 1;
         return svg('g', { 'data-series': s.key, class: strong ? 'series strong' : 'series' },
           svg('path', { class: 'multi-line', d, style: `stroke: ${colourOf(s)}` }),
-          svg('circle', { class: 'multi-dot', cx: x(end.t), cy: y(end.value), r: strong ? 3.5 : 2.5, style: `fill: ${colourOf(s)}` }));
+          s.data.map((p, i) => svg('circle', {
+            class: i === last ? 'multi-dot' : 'multi-point',
+            cx: x(p.t).toFixed(1),
+            cy: y(p.value).toFixed(1),
+            r: i === last ? (strong ? 3.5 : 2.5) : (strong ? 2 : 1.5),
+            'data-t': p.t,
+            style: `fill: ${colourOf(s)}`,
+          })));
       }),
       crosshair,
       svg('rect', { class: 'hit', x: margin.left, y: margin.top, width: plotW, height: plotH }));
 
+    // Every t a point is at, to snap the pointer to.
+    const times = [...new Set(lines.flatMap((s) => s.data.map((p) => p.t)))].sort((a, b) => a - b);
     const at = (t) => lines
       .map((s) => {
-        let best = null;
-        for (const p of s.data) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
-        return best && Math.abs(best.t - t) <= 36 * 3600 ? { s, v: best.value } : null;
+        const p = s.data.find((q) => q.t === t);
+        return p ? { s, v: p.value } : null;
       })
       .filter(Boolean)
       .sort((a, b) => b.v - a.v);
+    const marked = [];
+    const mark = (t) => {
+      marked.splice(0).forEach((dot) => dot.classList.remove('at'));
+      if (t === null) return;
+      chart.querySelectorAll(`circle[data-t="${t}"]`).forEach((dot) => {
+        dot.classList.add('at');
+        marked.push(dot);
+      });
+    };
     const show = (clientX) => {
       const box = chart.getBoundingClientRect();
       const px = ((clientX - box.left) / box.width) * width;
-      const t = t0 + ((px - margin.left) / plotW) * (t1 - t0);
-      crosshair.setAttribute('x1', px);
-      crosshair.setAttribute('x2', px);
+      const pointer = t0 + ((px - margin.left) / plotW) * (t1 - t0);
+      let t = times[0];
+      for (const u of times) if (Math.abs(u - pointer) < Math.abs(t - pointer)) t = u;
+      crosshair.setAttribute('x1', x(t));
+      crosshair.setAttribute('x2', x(t));
       crosshair.setAttribute('opacity', 1);
+      mark(t);
       const rows = at(t).slice(0, 10);
       fill(tooltip,
-        el('div', { class: 'when' }, timeLabel(t, true)),
+        el('div', { class: 'when' }, timeLabel(t)),
         rows.map(({ s, v }) => el('div', { class: 'row' },
           el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
           el('span', {}, s.name), el('b', {}, v.toFixed(2)))));
       tooltip.hidden = !rows.length;
-      tooltip.style.left = `${Math.min(Math.max((px / width) * box.width + 12, 0), box.width - 200)}px`;
+      tooltip.style.left = `${Math.min(Math.max((x(t) / width) * box.width + 12, 0), box.width - 200)}px`;
       tooltip.style.top = '8px';
     };
     chart.addEventListener('pointermove', (e) => show(e.clientX));
     chart.addEventListener('pointerleave', () => {
       crosshair.setAttribute('opacity', 0);
+      mark(null);
       tooltip.hidden = true;
     });
     return chart;

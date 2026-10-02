@@ -298,6 +298,8 @@
 .chart .multi-line { fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .chart .series.strong .multi-line { stroke-width: 2.25; }
 .chart .multi-dot { stroke: var(--viz-surface); stroke-width: 1.5; }
+.chart .multi-point { pointer-events: none; }
+.chart .multi-point.at, .chart .multi-dot.at { r: 4; stroke: var(--viz-surface); stroke-width: 1.5; }
 .chart-tooltip .row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .chart-tooltip .row b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .chart-tooltip .swatch, .ratio-key .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }

@@ -17,7 +17,7 @@ from tm.cli.output import format_ago, format_bytes, render, truncate
 from tm.indexer import SearchRequest, Service
 from tm.models import ENGINE_AUTHS, TRACKER_STATES, Policy, SiteIdentity, Tracker, TrackerStats
 from tm.qbit import Pool
-from tm.sites import USER_AGENT, Trace, headers_for
+from tm.sites import PRESETS, USER_AGENT, Trace, headers_for
 from tm.sites.flaresolverr import FlareSolverr
 from tm.sites.worker import SiteStats
 from tm.sse import Hub
@@ -315,6 +315,54 @@ def set_subcategories(
 # ── How tm presents itself to sites ──────────────────────────────────────
 
 
+UserAgentOption = Annotated[
+    str,
+    typer.Option("--user-agent", help="empty for tm's own; copy your browser's to look like it"),
+]
+PresetOption = Annotated[
+    str,
+    typer.Option("--preset", help=f"a browser's User-Agent: {' | '.join(PRESETS)}"),
+]
+LanguageOption = Annotated[
+    str, typer.Option("--accept-language", help="e.g. fr-FR,fr;q=0.9,en;q=0.8")
+]
+HeaderOption = Annotated[
+    list[str] | None,
+    typer.Option("--header", "-H", help="an extra header, Name: value; repeatable"),
+]
+
+
+def _identity(
+    user_agent: str, preset: str, accept_language: str, header: list[str] | None
+) -> SiteIdentity:
+    if preset and preset not in PRESETS:
+        raise typer.BadParameter(f"expected one of {', '.join(PRESETS)}", param_hint="--preset")
+    return SiteIdentity(
+        user_agent=PRESETS[preset] if preset else user_agent,
+        accept_language=accept_language,
+        extra_headers="\n".join(header or []),
+    )
+
+
+def _show_identity(state: Any, identity: SiteIdentity, extra: dict[str, Any]) -> None:
+    headers = headers_for(identity)
+    if state.output == "json":
+        render(
+            state.output,
+            [],
+            [],
+            {**extra, **as_json(identity), "headers": list(headers.items())},
+        )
+        return
+    for key, value in extra.items():
+        typer.echo(f"{key + ':':<17}{value}")
+    typer.echo(f"user agent:      {identity.user_agent or USER_AGENT + " (tm's own)"}")
+    typer.echo(f"accept language: {identity.accept_language or '-'}")
+    typer.echo("headers sent:")
+    for name, value in headers.items():
+        typer.echo(f"  {name}: {value}")
+
+
 @browser_app.command("show")
 def show_browser(ctx: typer.Context) -> None:
     """How tm presents itself to tracker sites: the identity, and the
@@ -324,15 +372,7 @@ def show_browser(ctx: typer.Context) -> None:
     async def body() -> None:
         async with open_store(state.cfg) as store:
             identity = await store.site_identity()
-        headers = headers_for(identity)
-        if state.output == "json":
-            render(state.output, [], [], {**as_json(identity), "headers": list(headers.items())})
-            return
-        typer.echo(f"user agent:      {identity.user_agent or USER_AGENT + " (tm's own)"}")
-        typer.echo(f"accept language: {identity.accept_language or '-'}")
-        typer.echo("headers sent:")
-        for name, value in headers.items():
-            typer.echo(f"  {name}: {value}")
+        _show_identity(state, identity, {})
 
     run(body)
 
@@ -340,33 +380,19 @@ def show_browser(ctx: typer.Context) -> None:
 @browser_app.command("set")
 def set_browser(
     ctx: typer.Context,
-    user_agent: Annotated[
-        str,
-        typer.Option(
-            "--user-agent", help="empty for tm's own; copy your browser's to look like it"
-        ),
-    ] = "",
-    accept_language: Annotated[
-        str, typer.Option("--accept-language", help="e.g. fr-FR,fr;q=0.9,en;q=0.8")
-    ] = "",
-    header: Annotated[
-        list[str] | None,
-        typer.Option("--header", "-H", help="an extra header, Name: value; repeatable"),
-    ] = None,
+    user_agent: UserAgentOption = "",
+    preset: PresetOption = "",
+    accept_language: LanguageOption = "",
+    header: HeaderOption = None,
 ) -> None:
     """Set how tm presents itself to tracker sites — all of it: what is not
-    given is cleared."""
+    given is cleared. A tracker with an identity of its own keeps it."""
     state = state_of(ctx)
+    identity = _identity(user_agent, preset, accept_language, header)
 
     async def body() -> None:
         async with open_store(state.cfg) as store:
-            saved = await store.set_site_identity(
-                SiteIdentity(
-                    user_agent=user_agent,
-                    accept_language=accept_language,
-                    extra_headers="\n".join(header or []),
-                )
-            )
+            saved = await store.set_site_identity(identity)
         typer.echo(f"user agent: {saved.user_agent or USER_AGENT + " (tm's own)"}")
         if saved.extra_headers:
             typer.echo(f"extra headers: {len(saved.extra_headers.splitlines())}")
@@ -499,6 +525,47 @@ def set_account(
                 via_flaresolverr=flaresolverr,
             )
         typer.echo(f"{slug}: {account.engine} at {account.base_url}, {account.auth}")
+
+    run(body)
+
+
+@account_app.command("identity")
+def account_identity(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    common: Annotated[
+        bool, typer.Option("--common", help="go back to the common identity")
+    ] = False,
+    own: Annotated[
+        bool,
+        typer.Option(
+            "--own", help="an identity of its own: tm's own User-Agent unless one is given"
+        ),
+    ] = False,
+    user_agent: UserAgentOption = "",
+    preset: PresetOption = "",
+    accept_language: LanguageOption = "",
+    header: HeaderOption = None,
+) -> None:
+    """How this tracker's site is shown tm: the common identity (`tm tracker
+    browser`) or one of its own. Without options, show it; with any, set
+    the tracker's own — all of it, what is not given cleared."""
+    state = state_of(ctx)
+    setting = own or bool(user_agent or preset or accept_language or header)
+    if common and setting:
+        raise typer.BadParameter("--common takes no identity", param_hint="--common")
+    identity = _identity(user_agent, preset, accept_language, header) if setting else None
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            account = await store.get_tracker_account(tracker.id)
+            if common or setting:
+                account = await store.set_account_identity(tracker.id, identity)
+            shown = await store.identity_for(account)
+        _show_identity(
+            state, shown, {"identity": "its own" if account.identity is not None else "common"}
+        )
 
     run(body)
 

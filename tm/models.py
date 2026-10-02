@@ -270,6 +270,7 @@ ENGINE_GAZELLE = "gazelle"
 ENGINE_UNIT3D = "unit3d"
 ENGINE_XBTIT = "xbtit"
 ENGINE_CUSTOM = "custom"
+ENGINE_MAM = "mam"
 AUTH_API_KEY = "api_key"
 AUTH_PASSWORD = "password"
 AUTH_COOKIE = "cookie"
@@ -280,6 +281,7 @@ ENGINE_AUTHS = {
     ENGINE_UNIT3D: (AUTH_PASSWORD, AUTH_COOKIE),
     ENGINE_XBTIT: (AUTH_PASSWORD, AUTH_COOKIE),
     ENGINE_CUSTOM: (AUTH_PASSWORD, AUTH_COOKIE),
+    ENGINE_MAM: (AUTH_COOKIE,),
 }
 
 RULE_LABEL = "label"
@@ -340,28 +342,6 @@ class Recipe(APIModel):
     fields: dict[str, RecipeRule] = Field(default_factory=dict)
 
 
-class TrackerAccount(APIModel):
-    """Your account on a tracker's site. The secret — API key, password or
-    cookie — and the session a login returned never leave the store."""
-
-    engine: str = ""
-    base_url: str = ""
-    auth: str = ""
-    username: str = ""
-    secret: str = Field(default="", exclude=True)
-    session: dict[str, str] = Field(default_factory=dict, exclude=True)
-    has_secret: bool = False
-    undecryptable: bool = omit_empty(False)
-    enabled: bool = True
-    # Through FlareSolverr's browser, for a site behind a bot check.
-    via_flaresolverr: bool = False
-    # The custom engine's recipe.
-    recipe: Recipe | None = omit_empty(None)
-    last_attempt_at: int = omit_empty(0)
-    last_success_at: int = omit_empty(0)
-    last_error: str = omit_empty("")
-
-
 #: Headers the connection or the login sets, which a setting must not.
 MANAGED_HEADERS = frozenset(
     {
@@ -404,6 +384,30 @@ class SiteIdentity(APIModel):
     # Added after the rest, one "Name: value" per line; one may replace a
     # header the identity would send.
     extra_headers: str = ""
+
+
+class TrackerAccount(APIModel):
+    """Your account on a tracker's site. The secret — API key, password or
+    cookie — and the session a login returned never leave the store."""
+
+    engine: str = ""
+    base_url: str = ""
+    auth: str = ""
+    username: str = ""
+    secret: str = Field(default="", exclude=True)
+    session: dict[str, str] = Field(default_factory=dict, exclude=True)
+    has_secret: bool = False
+    undecryptable: bool = omit_empty(False)
+    enabled: bool = True
+    # Through FlareSolverr's browser, for a site behind a bot check.
+    via_flaresolverr: bool = False
+    # The custom engine's recipe.
+    recipe: Recipe | None = omit_empty(None)
+    # Its own browser identity; None uses the common one.
+    identity: SiteIdentity | None = None
+    last_attempt_at: int = omit_empty(0)
+    last_success_at: int = omit_empty(0)
+    last_error: str = omit_empty("")
 
 
 class TrackerStats(APIModel):

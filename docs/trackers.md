@@ -114,6 +114,14 @@ You pick the site's **engine**, which decides how tm logs in and where it reads:
 | **Gazelle** (Orpheus, Redacted…) | an **API key** from your profile (best: no password stored), or **username and password** | `ajax.php?action=index` and `action=user`: upload, download, ratio, required ratio, class, bonus points where the fork reports them, seeding and leeching unless your paranoia hides them |
 | **UNIT3D** | **username and password**, or a **session cookie** pasted from your browser | the ratio bar on every logged-in page: upload, download, ratio, buffer, bonus points, seeding, leeching; active warnings from your profile |
 | **XBTIT** (xbtitFM) | **username and password**, or a **session cookie** | the labelled figures of the home page's user block and the control panel (`index.php?page=usercp`, whose figures win): upload, download, ratio, bonus, seeding, leeching |
+| **MyAnonamouse** | its **mam_id** cookie | `jsonLoad.php?snatch_summary`: upload, download, ratio, class, seed bonus, seeding, leeching, and torrents in the hit-and-run window you no longer seed |
+
+MyAnonamouse has no login for programs. In its **Preferences → Security**, create a
+session for the IP this server reaches MAM from — or for its ASN, if that IP changes —
+and paste its `mam_id`, alone or as `mam_id=…`; MAM refuses it from anywhere else, and
+the error says so. Each answer sets a fresh `mam_id`: tm keeps it and sends it next
+time, and goes back to the pasted one when it is refused. Seeding counts satisfied,
+unsatisfied and in-window torrents; a ratio of ∞ (nothing downloaded) is no ratio.
 
 XBTIT has neither an API nor one layout, so its reader goes by the pages' text: a label —
 in English, French or Italian (*Uploaded*, *UL*, *Envoyé*, *Reçu*, *Ratio*, *Seedbonus*,
@@ -158,6 +166,16 @@ Safari's shorter set. It browses as a browser would: the first page is opened di
 (`same-origin` or `cross-site`), and a login form posts with its `Origin`. Web firewalls
 in front of trackers refuse a "browser" without them. `Accept-Encoding` stays
 `gzip, deflate`, what tm can read: a browser also claims `br` and `zstd`.
+
+**Per tracker.** The identity in Settings → Trackers is the common one. A tracker's
+**Site account** tab can give it **its own** instead — tm's own name for a site that
+dislikes pretending, a Chrome for one that wants Chrome, the browser you made its cookie
+in — with its own languages and extra headers (`tm tracker account identity <slug>
+--preset chrome`, `--own` for tm's own name, `--common` to go back). Changing it drops
+the saved session, which a site may tie to the browser that made it. The **Firefox** and
+**Chrome** presets are current releases on Windows; **Use this browser's** copies yours.
+Through FlareSolverr, its browser presents itself, and the identity applies only to a
+torrent fetched directly.
 
 **Extra headers**, one `Name: value` per line (`tm tracker browser set -H "DNT: 1"`,
 repeatable), come last and replace any header of the same name the identity would send.

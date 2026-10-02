@@ -356,6 +356,21 @@ function trackersCard() {
 
 // ── Ratio on tracker sites ────────────────────────────────────────────────
 
+/** One point a day: the day's last reading with a ratio, placed at that
+ *  day's noon, so every tracker's points line up on the same days. */
+function daily(readings) {
+  const days = new Map();
+  for (const s of readings) {
+    if (s.ratio === null || s.ratio === undefined) continue;
+    const noon = new Date(s.at * 1000);
+    noon.setHours(12, 0, 0, 0);
+    const t = noon.getTime() / 1000;
+    const kept = days.get(t);
+    if (!kept || s.at >= kept.at) days.set(t, s);
+  }
+  return [...days].sort(([a], [b]) => a - b).map(([t, s]) => ({ t, value: s.ratio }));
+}
+
 /** Every tracker's ratio on one chart, on a log scale: ratios run from
  *  below 1 into the hundreds. */
 function ratiosCard() {
@@ -363,8 +378,9 @@ function ratiosCard() {
   const card = el('div', { class: 'card viz', id: 'ratio-history' },
     el('h2', {}, 'Ratio on tracker sites'),
     el('p', { class: 'hint' },
-      `As each tracker's site reports it, read once a day; the last ${RATIO_DAYS} days, on a `
-      + 'log scale. Five lines at most are coloured — at first the lowest ratios; click a '
+      `As each tracker's site reports it, one point a day — the day's last reading; the last `
+      + `${RATIO_DAYS} days, on a log scale.`
+      + ' Five lines at most are coloured — at first the lowest ratios; click a '
       + 'tracker to colour it.'));
   if (!lastRatios.length) {
     card.append(el('p', { class: 'hint' }, 'No reading yet: the first comes within a day, '
@@ -377,9 +393,7 @@ function ratiosCard() {
       key: k.slug,
       name: k.name,
       required: latest.required_ratio || 0,
-      points: k.readings
-        .filter((s) => s.ratio !== null && s.ratio !== undefined)
-        .map((s) => ({ t: s.at, value: s.ratio })),
+      points: daily(k.readings),
     };
   }), { timeLabel: fmt.day }));
   return card;

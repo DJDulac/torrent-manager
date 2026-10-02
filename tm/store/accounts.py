@@ -31,7 +31,8 @@ from tm.store.base import InvalidError, NotFoundError, StoreBase, now
 __all__ = ["AccountQueries", "normalise_site_url"]
 
 _COLUMNS = """engine, base_url, auth, username, secret_enc, session_enc, enabled,
-              last_attempt_at, last_success_at, last_error, via_flaresolverr, recipe"""
+              last_attempt_at, last_success_at, last_error, via_flaresolverr, recipe,
+              identity"""
 _STATS = """at, uploaded, downloaded, ratio, required_ratio, buffer, bonus, seeding,
             leeching, hit_and_runs, user_class"""
 
@@ -45,6 +46,32 @@ def normalise_site_url(url: str) -> str:
     if parts.query or parts.fragment:
         raise InvalidError("the site address takes no query or fragment")
     return value
+
+
+def clean_identity(identity: SiteIdentity) -> SiteIdentity:
+    """An identity as it is kept: trimmed, blank header lines dropped. A
+    header value cannot hold a line break: one would let a stored setting
+    write headers of its own."""
+    clean = SiteIdentity(
+        user_agent=identity.user_agent.strip(),
+        accept_language=identity.accept_language.strip(),
+        extra_headers="\n".join(
+            line.strip() for line in identity.extra_headers.splitlines() if line.strip()
+        ),
+    )
+    try:
+        header_lines(clean.extra_headers)
+    except ValueError as err:
+        raise InvalidError(f"extra headers: {err}") from err
+    if len(clean.extra_headers) > 4000:
+        raise InvalidError("extra headers: at most 4000 characters")
+    for label, value in (
+        ("User-Agent", clean.user_agent),
+        ("Accept-Language", clean.accept_language),
+    ):
+        if any(c in value for c in "\r\n\0") or len(value) > 512:
+            raise InvalidError(f"the {label} must be one line, at most 512 characters")
+    return clean
 
 
 def _check_recipe(recipe: Recipe | None, auth: str) -> None:
@@ -121,6 +148,7 @@ class AccountQueries(StoreBase):
             last_error=row[9] or "",
             via_flaresolverr=bool(row[10]),
             recipe=Recipe.model_validate_json(row[11]) if row[11] else None,
+            identity=SiteIdentity.model_validate_json(row[12]) if row[12] else None,
         )
         if open_secrets and self.box is not None:
             try:
@@ -358,27 +386,9 @@ class AccountQueries(StoreBase):
         return SiteIdentity(user_agent=row[0], accept_language=row[1], extra_headers=row[2])
 
     async def set_site_identity(self, identity: SiteIdentity) -> SiteIdentity:
-        """Replace it. A header value cannot hold a line break: one would
-        let a stored setting write headers of its own."""
-        clean = SiteIdentity(
-            user_agent=identity.user_agent.strip(),
-            accept_language=identity.accept_language.strip(),
-            extra_headers="\n".join(
-                line.strip() for line in identity.extra_headers.splitlines() if line.strip()
-            ),
-        )
-        try:
-            header_lines(clean.extra_headers)
-        except ValueError as err:
-            raise InvalidError(f"extra headers: {err}") from err
-        if len(clean.extra_headers) > 4000:
-            raise InvalidError("extra headers: at most 4000 characters")
-        for label, value in (
-            ("User-Agent", clean.user_agent),
-            ("Accept-Language", clean.accept_language),
-        ):
-            if any(c in value for c in "\r\n\0") or len(value) > 512:
-                raise InvalidError(f"the {label} must be one line, at most 512 characters")
+        """Replace the common identity, the one every tracker without its
+        own presents."""
+        clean = clean_identity(identity)
         await self.execute(
             """INSERT INTO site_identity (id, user_agent, accept_language, extra_headers)
                VALUES (1, ?, ?, ?)
@@ -388,6 +398,31 @@ class AccountQueries(StoreBase):
             (clean.user_agent, clean.accept_language, clean.extra_headers),
         )
         return clean
+
+    async def set_account_identity(
+        self, tracker_id: int, identity: SiteIdentity | None
+    ) -> TrackerAccount:
+        """Give the tracker its own identity, or None to use the common one.
+        A change drops the saved session: a site may tie one to the browser
+        that made it."""
+        clean = clean_identity(identity) if identity is not None else None
+        value = clean.model_dump_json() if clean is not None else ""
+        if (
+            await self.execute(
+                """UPDATE tracker_accounts SET identity = ?,
+                     session_enc = CASE WHEN identity = ? THEN session_enc ELSE NULL END
+                   WHERE tracker_id = ?""",
+                (value, value, tracker_id),
+            )
+            == 0
+        ):
+            raise NotFoundError("no account is set for this tracker")
+        self.bump_revision()
+        return await self.get_tracker_account(tracker_id)
+
+    async def identity_for(self, account: TrackerAccount) -> SiteIdentity:
+        """What ``account``'s site is shown: its own identity, or the common one."""
+        return account.identity if account.identity is not None else await self.site_identity()
 
     async def flaresolverr_url(self) -> str:
         """Where FlareSolverr answers; '' when it is not set."""

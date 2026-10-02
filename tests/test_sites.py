@@ -19,6 +19,7 @@ from tests.fake_sites import (
     TITLED_BAR,
     FakeFlareSolverr,
     FakeGazelle,
+    FakeMam,
     FakeUnit3d,
     FakeXbtit,
 )
@@ -1246,3 +1247,209 @@ def test_the_commands(tmp_path, monkeypatch) -> None:
 async def test_forgetting_an_account_that_is_not_there(store: Store, tracker: int) -> None:
     with pytest.raises(NotFoundError):
         await store.delete_tracker_account(tracker)
+
+
+# ── MyAnonamouse ─────────────────────────────────────────────────────────
+
+
+async def mam_account(store: Store, tracker: int, value: str = "pasted-mam-id") -> None:
+    await store.set_tracker_account(
+        tracker,
+        engine="mam",
+        base_url="https://www.myanonamouse.test",
+        auth="cookie",
+        secret_value=value,
+    )
+
+
+async def test_mam_is_read_with_its_mam_id(store: Store, tracker: int) -> None:
+    site = FakeMam()
+    await mam_account(store, tracker)
+    stats = await SiteStats(store, transport=site.transport()).refresh(tracker)
+    assert (stats.uploaded, stats.downloaded, stats.ratio) == (3 * TIB, 2 * TIB, 1.5)
+    assert (stats.bonus, stats.user_class) == (9269, "Power User")
+    assert (stats.seeding, stats.leeching, stats.hit_and_runs) == (45, 1, 1)
+    assert site.seen == ["pasted-mam-id"]
+
+
+async def test_mam_keeps_the_mam_id_each_answer_sets(store: Store, tracker: int) -> None:
+    site = FakeMam(rotating=True)
+    await mam_account(store, tracker)
+    worker = SiteStats(store, transport=site.transport())
+    await worker.refresh(tracker)
+    await worker.refresh(tracker)
+    assert site.seen == ["pasted-mam-id", "fresh%2B1"], "the fresh one, as set"
+    account = await store.get_tracker_account(tracker, open_secrets=True)
+    assert account.session == {"mam_id": "fresh%2B2"}
+
+
+async def test_mam_falls_back_to_the_pasted_mam_id(store: Store, tracker: int) -> None:
+    site = FakeMam()
+    await mam_account(store, tracker)
+    await store.save_site_session(tracker, {"mam_id": "long-gone"})
+    stats = await SiteStats(store, transport=site.transport()).refresh(tracker)
+    assert stats.ratio == 1.5 and site.seen == ["long-gone", "pasted-mam-id"]
+
+
+async def test_a_refused_mam_id_says_where_sessions_are_made(store: Store, tracker: int) -> None:
+    site = FakeMam(mam_id="another")
+    await mam_account(store, tracker)
+    with pytest.raises(SiteError, match="Preferences → Security") as caught:
+        await SiteStats(store, transport=site.transport()).refresh(tracker)
+    assert caught.value.reason == "auth"
+
+
+async def test_mam_with_nothing_downloaded_has_no_ratio(store: Store, tracker: int) -> None:
+    site = FakeMam()
+    site.downloaded, site.summary = 0, {}
+    await mam_account(store, tracker)
+    stats = await SiteStats(store, transport=site.transport()).refresh(tracker)
+    assert stats.ratio is None and stats.uploaded == 3 * TIB
+    assert (stats.seeding, stats.leeching, stats.hit_and_runs) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    ["pasted-mam-id", " mam_id=pasted-mam-id ", "Cookie: uid=1; mam_id=pasted-mam-id; x=y"],
+)
+def test_a_mam_id_is_pasted_alone_or_as_a_cookie(pasted: str) -> None:
+    from tm.sites.mam import mam_cookie
+
+    assert mam_cookie(pasted) == "pasted-mam-id"
+
+
+def test_pasted_cookies_without_a_mam_id_are_refused() -> None:
+    from tm.sites.mam import mam_cookie
+
+    with pytest.raises(SiteError, match="no mam_id"):
+        mam_cookie("uid=1; pass=2")
+
+
+async def test_mam_takes_only_a_mam_id(store: Store, tracker: int) -> None:
+    with pytest.raises(InvalidError, match="mam logs in with cookie"):
+        await store.set_tracker_account(
+            tracker,
+            engine="mam",
+            base_url="https://www.myanonamouse.test",
+            auth="password",
+            username="me",
+            secret_value="pw",
+        )
+
+
+# ── A tracker's own browser identity ─────────────────────────────────────
+
+
+async def test_a_tracker_can_present_its_own_identity(store: Store, tracker: int) -> None:
+    """Its own identity wins over the common one — tm's own name included
+    — and going back to the common one follows it again."""
+    from tm.models import SiteIdentity
+
+    await store.set_site_identity(SiteIdentity(user_agent=FIREFOX, accept_language="fr"))
+    site = FakeUnit3d()
+    await unit3d_account(store, tracker, "password", "pw")
+    worker = SiteStats(store, transport=site.transport(), login_delay=DELAY)
+
+    await store.set_account_identity(tracker, SiteIdentity(user_agent=CHROME))
+    await worker.refresh(tracker)
+    assert set(site.seen) == {(CHROME, "")}, "its own, all of it: no common language"
+
+    site.seen.clear()
+    await store.set_account_identity(tracker, SiteIdentity())
+    await worker.refresh(tracker)
+    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{__version__}"}
+
+    site.seen.clear()
+    await store.set_account_identity(tracker, None)
+    await worker.refresh(tracker)
+    assert set(site.seen) == {(FIREFOX, "fr")}
+
+
+async def test_changing_the_identity_drops_the_session(store: Store, tracker: int) -> None:
+    from tm.models import SiteIdentity
+
+    await unit3d_account(store, tracker, "password", "pw")
+    await store.save_site_session(tracker, {"laravel_session": "s"})
+    same = await store.set_account_identity(tracker, None)
+    assert (await store.get_tracker_account(tracker, open_secrets=True)).session, "unchanged"
+    assert same.identity is None
+
+    own = await store.set_account_identity(tracker, SiteIdentity(user_agent=CHROME))
+    assert own.identity == SiteIdentity(user_agent=CHROME)
+    assert not (await store.get_tracker_account(tracker, open_secrets=True)).session
+
+    await unit3d_account(store, tracker, "password", "pw")
+    kept = await store.get_tracker_account(tracker)
+    assert kept.identity == SiteIdentity(user_agent=CHROME), "saving the account keeps it"
+
+
+async def test_a_tracker_identity_is_checked_and_needs_an_account(
+    store: Store, tracker: int
+) -> None:
+    from tm.models import SiteIdentity
+
+    with pytest.raises(NotFoundError):
+        await store.set_account_identity(tracker, SiteIdentity())
+    await unit3d_account(store, tracker, "password", "pw")
+    with pytest.raises(InvalidError, match="set by tm itself"):
+        await store.set_account_identity(tracker, SiteIdentity(extra_headers="Cookie: a=b"))
+
+
+async def test_a_tracker_identity_over_http(api: httpx.AsyncClient, tracker: int) -> None:
+    await api.put("/api/v1/site-identity", json={"user_agent": FIREFOX, "accept_language": "fr"})
+    assert (await api.get("/api/v1/trackers/site/account/identity")).status_code == 404
+    await api.put(
+        "/api/v1/trackers/site/account",
+        json={"engine": "gazelle", "base_url": "https://gz.test", "auth": "api_key", "secret": "k"},
+    )
+    common = (await api.get("/api/v1/trackers/site/account/identity")).json()
+    assert common["own"] is False and common["user_agent"] == FIREFOX
+    assert set(common["presets"]) == {"firefox", "chrome"}
+
+    own = await api.put(
+        "/api/v1/trackers/site/account/identity",
+        json={"own": True, "user_agent": CHROME, "extra_headers": "DNT: 1"},
+    )
+    body = own.json()
+    assert body["own"] is True and body["accept_language"] == ""
+    assert body["headers"][0][0] == "sec-ch-ua" and body["headers"][-1] == ["DNT", "1"]
+    account = (await api.get("/api/v1/trackers/site/account")).json()
+    assert account["identity"]["user_agent"] == CHROME
+
+    back = await api.put(
+        "/api/v1/trackers/site/account/identity", json={"own": False, "user_agent": CHROME}
+    )
+    assert back.json()["own"] is False and back.json()["user_agent"] == FIREFOX
+    refused = await api.put(
+        "/api/v1/trackers/site/account/identity", json={"extra_headers": "Host: x"}
+    )
+    assert refused.status_code == 422
+
+
+def test_a_tracker_identity_from_the_command_line(tmp_path) -> None:
+    from tm.sites import PRESETS
+
+    runner = CliRunner()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"database:\n  path: {tmp_path / 'tm.db'}\nlog:\n  level: error\n")
+
+    def tm(*args: str):
+        return runner.invoke(app, ["--config", str(config), *args], input="cookie=1\n")
+
+    assert tm("migrate").exit_code == 0
+    assert tm("tracker", "add", "u3", "--name", "U3", "--site-url", "https://u.test").exit_code == 0
+    made = tm("tracker", "account", "set", "u3", "--engine", "unit3d", "--auth", "cookie")
+    assert made.exit_code == 0, made.output
+    assert tm("tracker", "browser", "set", "--preset", "firefox").exit_code == 0
+
+    shown = tm("tracker", "account", "identity", "u3").stdout
+    assert "identity:        common" in shown and PRESETS["firefox"] in shown
+    chrome = tm("tracker", "account", "identity", "u3", "--preset", "chrome", "-H", "DNT: 1")
+    assert chrome.exit_code == 0, chrome.output
+    assert "identity:        its own" in chrome.stdout and "sec-ch-ua:" in chrome.stdout
+    tms = tm("tracker", "account", "identity", "u3", "--own").stdout
+    assert f"torrent-manager/{__version__} (tm's own)" in tms
+    back = tm("tracker", "account", "identity", "u3", "--common").stdout
+    assert "identity:        common" in back and PRESETS["firefox"] in back
+    assert tm("tracker", "account", "identity", "u3", "--preset", "opera").exit_code != 0
+    assert tm("tracker", "account", "identity", "u3", "--common", "--own").exit_code != 0

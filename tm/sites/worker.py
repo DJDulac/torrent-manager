@@ -168,7 +168,7 @@ class SiteStats:
                     number,
                     transport=self.transport,
                     login_delay=self.login_delay,
-                    identity=await self.store.site_identity(),
+                    identity=await self.store.identity_for(account),
                 )
             except httpx.HTTPError as err:
                 raise SiteError(f"cannot reach {account.base_url}: {err}", "network") from err
@@ -207,7 +207,7 @@ class SiteStats:
         as the browser identity, or through FlareSolverr's browser — which
         is its own identity — for a site behind a bot check."""
         if not account.via_flaresolverr:
-            yield self.transport, await self.store.site_identity()
+            yield self.transport, await self.store.identity_for(account)
             return
         url = await self.store.flaresolverr_url()
         if not url:

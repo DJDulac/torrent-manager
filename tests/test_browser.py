@@ -916,6 +916,60 @@ def test_every_trackers_ratio_on_one_log_chart(browser: object, server: dict[str
     page.context.close()
 
 
+def test_the_ratio_chart_has_one_point_a_day(browser: object, server: dict[str, str]) -> None:
+    """Readings of the same day are one point, the day's last; every
+    tracker's points line up on the same days, and the tooltip gives one."""
+    from datetime import datetime, timedelta
+
+    morning = datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+
+    def at(days_ago: int, hours: int = 0) -> int:
+        return int((morning - timedelta(days=days_ago, hours=-hours)).timestamp())
+
+    items = [
+        {
+            "slug": "a",
+            "name": "Tracker A",
+            "readings": [
+                {"at": at(3), "ratio": 1.0},
+                {"at": at(2), "ratio": 1.1},
+                {"at": at(2, 6), "ratio": 1.2},
+                {"at": at(2, 12), "ratio": 1.3},
+                {"at": at(1), "ratio": 1.4},
+                {"at": at(1, 2), "ratio": None},
+            ],
+        },
+        {
+            "slug": "b",
+            "name": "Tracker B",
+            "readings": [{"at": at(2, 3), "ratio": 5.0}, {"at": at(1, 9), "ratio": 6.0}],
+        },
+    ]
+    page, problems = _signed_in(browser, server, 1280)
+    page.route("**/api/v1/site-stats*", lambda route: route.fulfill(json={"items": items}))
+    page.goto(f"{server['base']}/overview")
+    card = page.locator("#ratio-history")
+    dots = card.locator("svg g[data-series='a'] circle")
+    playwright_api.expect(dots).to_have_count(3)
+    a_days = dots.evaluate_all("ds => ds.map(d => d.dataset.t)")
+    b_days = card.locator("svg g[data-series='b'] circle").evaluate_all(
+        "ds => ds.map(d => d.dataset.t)"
+    )
+    assert b_days == a_days[1:], "the same days, at the same place"
+    playwright_api.expect(card.locator(".ratio-key[data-series='a'] b")).to_have_text("1.40")
+
+    card.locator("svg").scroll_into_view_if_needed()
+    box = card.locator("svg").bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.55, box["y"] + box["height"] / 2)
+    tooltip = card.locator(".chart-tooltip")
+    playwright_api.expect(tooltip.locator(".row")).to_have_count(2)
+    playwright_api.expect(tooltip).to_contain_text("1.30"), "the day's last reading"
+    playwright_api.expect(tooltip.locator(".when")).not_to_contain_text(":")
+    playwright_api.expect(card.locator("svg circle.at")).to_have_count(2)
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 def test_the_download_tab(browser: object, server: dict[str, str]) -> None:
     """No account, an engine that cannot download, and the UNIT3D flow:
     look up, choose instance and category, add. tm's own lookup and add
@@ -1397,3 +1451,51 @@ def test_a_page_rides_out_a_server_restart(
             if process is not None and process.poll() is None:
                 process.send_signal(signal.SIGINT)
                 process.wait(timeout=30)
+
+
+def test_a_tracker_gets_an_identity_of_its_own(browser: object, server: dict[str, str]) -> None:
+    """The common identity until it is given its own — a preset, tm's own
+    — and back to the common one."""
+    slug = server["read_tracker"]
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/settings/trackers/{slug}/account")
+    card = page.locator("#tracker-identity")
+    mode = card.get_by_label("This tracker presents")
+    ua = card.get_by_label("User-Agent", exact=True)
+    playwright_api.expect(mode).to_have_value("common")
+    playwright_api.expect(ua).to_be_disabled()
+
+    mode.select_option("own")
+    card.get_by_role("button", name="Chrome").click()
+    playwright_api.expect(ua).to_have_value(re.compile(r"Chrome/\d+"))
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Its own identity saved")
+    playwright_api.expect(card.get_by_label("Headers sent")).to_contain_text("sec-ch-ua-platform")
+
+    card.get_by_role("button", name="tm's own").click()
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(card.get_by_label("Headers sent")).to_contain_text(
+        "User-Agent: torrent-manager/"
+    )
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        account = client.get(f"/api/v1/trackers/{slug}/account").json()
+        assert account["identity"] == {
+            "user_agent": "",
+            "accept_language": "",
+            "extra_headers": "",
+        }
+
+    page.reload()
+    playwright_api.expect(mode).to_have_value("own")
+    mode.select_option("common")
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text(
+        "It uses the common identity"
+    )
+    playwright_api.expect(ua).to_be_disabled()
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        assert client.get(f"/api/v1/trackers/{slug}/account").json()["identity"] is None
+    assert not problems, "\n".join(problems)
+    page.context.close()

@@ -35,7 +35,7 @@ from tm.models import (
     TrackerAccount,
 )
 from tm.qbit import Config as QbitConfig
-from tm.sites import USER_AGENT, headers_for
+from tm.sites import PRESETS, USER_AGENT, headers_for
 from tm.sites.flaresolverr import FlareSolverr
 from tm.sse import parse_last_event_id
 from tm.store import DuplicateError, NotFoundError, normalise_host, normalise_site_url
@@ -492,6 +492,7 @@ def _identity_json(identity: SiteIdentity) -> dict[str, Any]:
     return {
         **identity.model_dump(),
         "default_user_agent": USER_AGENT,
+        "presets": PRESETS,
         "headers": [[name, value] for name, value in headers_for(identity).items()],
     }
 
@@ -597,6 +598,36 @@ async def delete_account(slug: str, deps: DepsDep) -> dict[str, bool]:
     return {"ok": True}
 
 
+@read.get("/trackers/{slug}/account/identity")
+async def get_account_identity(slug: str, deps: DepsDep) -> dict[str, Any]:
+    """The identity the tracker's site is shown — its own (``own``) or
+    the common one — and the headers that go out with it."""
+    tracker = await deps.store.get_tracker(slug)
+    account = await deps.store.get_tracker_account(tracker.id)
+    return {
+        "own": account.identity is not None,
+        **_identity_json(await deps.store.identity_for(account)),
+    }
+
+
+class AccountIdentityBody(SiteIdentityBody):
+    # False goes back to the common identity; the rest is then ignored.
+    own: bool = True
+
+
+@write.put("/trackers/{slug}/account/identity")
+async def set_account_identity(
+    slug: str, body: AccountIdentityBody, deps: DepsDep
+) -> dict[str, Any]:
+    tracker = await deps.store.get_tracker(slug)
+    identity = SiteIdentity(**body.model_dump(exclude={"own"})) if body.own else None
+    account = await deps.store.set_account_identity(tracker.id, identity)
+    return {
+        "own": account.identity is not None,
+        **_identity_json(await deps.store.identity_for(account)),
+    }
+
+
 # ── The workbench: building a recipe by trying it ────────────────────────
 
 
@@ -636,13 +667,12 @@ async def _bench(
         raise ValidationError("a recipe logs in with a password or a cookie")
     tracker = await deps.store.get_tracker(slug)
     secret = body.secret
-    if not secret:
-        try:
-            stored = await deps.store.get_tracker_account(tracker.id, open_secrets=True)
-        except NotFoundError:
-            stored = None
-        if stored is not None and stored.auth == body.auth:
-            secret = stored.secret
+    try:
+        stored = await deps.store.get_tracker_account(tracker.id, open_secrets=True)
+    except NotFoundError:
+        stored = None
+    if not secret and stored is not None and stored.auth == body.auth:
+        secret = stored.secret
     if secret_needed and not secret:
         raise ValidationError(
             f"the {'cookie' if body.auth == AUTH_COOKIE else 'password'} is needed"
@@ -654,6 +684,7 @@ async def _bench(
         username=body.username.strip(),
         secret=secret,
         via_flaresolverr=body.via_flaresolverr,
+        identity=stored.identity if stored is not None else None,
     )
 
 

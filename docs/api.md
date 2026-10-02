@@ -218,13 +218,18 @@ DELETE /api/v1/trackers/{slug}/hosts/{host}  unbind one of this tracker's hosts
 GET    /api/v1/flaresolverr              {url}: where FlareSolverr answers, '' unset
 PUT    /api/v1/flaresolverr              {url}; empty unsets it
 POST   /api/v1/flaresolverr/test         {url?}: {url, version} when a FlareSolverr answers there (the stored one without url); 502 otherwise
-GET    /api/v1/site-identity             the User-Agent, Accept-Language and extra headers sent to tracker sites,
-                                         tm's default, and headers: [[name, value], …] as the first request sends them
+GET    /api/v1/site-identity             the common User-Agent, Accept-Language and extra headers sent to tracker sites,
+                                         tm's default, presets {firefox, chrome}, and headers: [[name, value], …] as the
+                                         first request sends them
 PUT    /api/v1/site-identity             {user_agent, accept_language, extra_headers}; empty is tm's own;
                                          extra_headers is one "Name: value" per line (422 for a header tm sets)
 GET    /api/v1/trackers/{slug}/account   your account on its site: engine, base_url, auth, username, has_secret, last_* — never the secret
 PUT    /api/v1/trackers/{slug}/account   {engine, base_url, auth, username, secret, enabled, via_flaresolverr, recipe}; an empty secret keeps the stored one; engine custom needs a recipe
 DELETE /api/v1/trackers/{slug}/account   forget it (readings stay)
+GET    /api/v1/trackers/{slug}/account/identity  what its site is shown: own (its own or the common one), and the
+                                         identity as /site-identity gives it
+PUT    /api/v1/trackers/{slug}/account/identity  {own, user_agent, accept_language, extra_headers}; own false goes back to
+                                         the common one; a change drops the saved session; 404 without an account
 POST   /api/v1/trackers/{slug}/account/refresh  log in and read now; a refusal is a 502 saying why
 POST   /api/v1/trackers/{slug}/workbench/page     {base_url, auth, username, secret, via_flaresolverr, logged_in, url, session} → status, final_url, title, logged_in, forms, candidates, text (masked)
 POST   /api/v1/trackers/{slug}/workbench/login    {…, login: {url, form, username_field, password_field}} → {logged_in, cookies} or {logged_in: false, error}; the session is kept 30 minutes
