@@ -58,6 +58,12 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
     if p is None or not p.tracked:
         return Verdict(risk=RISK_NONE)
 
+    # Trackers only record a snatch once data has been downloaded, so a
+    # torrent that never got a byte owes nothing yet. Cross-seeds (complete,
+    # zero downloaded) still owe their seed.
+    if t.downloaded <= 0 and t.progress <= 0:
+        return Verdict(risk=RISK_NONE, reason="nothing downloaded yet")
+
     inputs = inputs or Inputs()
     now = int(inputs.now or time.time())
 

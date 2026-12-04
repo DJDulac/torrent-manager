@@ -121,6 +121,24 @@ def test_a_met_obligation_is_never_breached_however_late() -> None:
     assert verdict.risk == RISK_NONE
 
 
+def test_a_torrent_that_never_downloaded_owes_nothing() -> None:
+    verdict = evaluate(
+        torrent(state="stalledDL", downloaded=0, progress=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, min_seed_time=3 * DAY, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_cross_seed_with_no_download_still_owes_its_seed() -> None:
+    verdict = evaluate(
+        torrent(downloaded=0, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_BREACHED
+
+
 # ── At risk ──────────────────────────────────────────────────────────────
 
 
