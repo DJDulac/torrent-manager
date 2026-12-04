@@ -12,7 +12,7 @@ import { api } from './api.js';
 import * as fmt from './format.js';
 import { openDialog, toast, reportError } from './actions.js';
 import { policySummary, ratioText, siteRatio } from './trackers.js';
-import { ratioChart } from './viz.js';
+import { ratioChart, ratioOf } from './viz.js';
 import { ENGINE_HINTS, workbench } from './site-workbench.js';
 
 // A tracker's answer for one subcategory, with what each means for the
@@ -835,7 +835,7 @@ function siteAccountCard(tracker, account, history, solver = '') {
       ? el('div', { class: 'site-history' },
         el('h3', {}, 'Ratio over time'),
         ratioChart(history.slice().reverse().map((s) => ({
-          t: s.at, value: s.ratio, required: s.required_ratio,
+          t: s.at, value: ratioOf(s), required: s.required_ratio,
         })), { timeLabel: fmt.day, name: `${tracker.name} ratio` }),
         el('h3', {}, 'Latest readings'),
         statsTable(history.slice(0, 10)))
