@@ -144,7 +144,7 @@ def serve(
 
         # Seeded with the store's revision so a client reconnecting from
         # before a restart is told to resync rather than trusted.
-        hub = Hub(start_revision=store.revision)
+        hub = Hub(backlog=cfg.server.sse_backlog, start_revision=store.revision)
         clients = Pool()
         scanner = Scanner(store, hub, clients, cfg.content, cfg.poll.timeout.total_seconds())
         pollers = Poller(store, hub, clients, cfg.poll)
