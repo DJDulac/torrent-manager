@@ -170,7 +170,10 @@ class View:
         """Merge a sync payload.
 
         Returns the raw changed fields per hash — so an SSE delta carries
-        only what actually moved — and the hashes that disappeared.
+        only what actually moved — and the v1 infohashes of the torrents that
+        disappeared. qBittorrent keys a hybrid torrent by its truncated v2
+        hash, but the store keys every torrent by v1, so a removal reported
+        under the qBittorrent id would match no row.
         """
         if data.full_update:
             # A full update is authoritative: anything absent from it is gone.
@@ -180,7 +183,7 @@ class View:
             for torrent_hash, fields in data.torrents.items():
                 self._raw[torrent_hash] = dict(fields)
                 changed[torrent_hash] = fields
-            removed = [h for h in old if h not in self._raw]
+            removed = [torrent_from(h, old[h]).hash for h in old if h not in self._raw]
             self._rid = data.rid
             return changed, removed
 
@@ -203,8 +206,7 @@ class View:
         removed = []
         for torrent_hash in data.torrents_removed:
             if torrent_hash in self._raw:
-                del self._raw[torrent_hash]
-                removed.append(torrent_hash)
+                removed.append(torrent_from(torrent_hash, self._raw.pop(torrent_hash)).hash)
         self._rid = data.rid
         return changed, removed
 
