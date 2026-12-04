@@ -402,6 +402,151 @@ export function timeSeries(series, { height = 190, title, valueLabel, timeLabel,
       points.map((p, i) => [timeLabel(p.t, true), ...series.map((s) => valueLabel(s.points[i].value))]).reverse()));
 }
 
+// ── Stacked bars over time ────────────────────────────────────────────────
+
+/** One bar per hour, stacked by series, for part-to-whole over time.
+    `series` is [{ label, colour, points: [{ t, value }] }], every series
+    aligned on the same hours, bottom series first. */
+export function stackedBars(series, { height = 190, title, valueLabel, timeLabel, tableLabel = 'Show as a table' } = {}) {
+  const root = el('div', { class: 'chart' });
+  const tooltip = el('div', { class: 'chart-tooltip', hidden: true });
+  const hours = series.length ? series[0].points.map((p) => p.t) : [];
+
+  if (hours.length < 2) {
+    return el('div', {},
+      el('p', { class: 'hint' },
+        'Not enough history yet. The hourly rollup runs on the hour, so this fills in as the instance keeps polling.'));
+  }
+
+  const totals = hours.map((_, i) => series.reduce((n, s) => n + s.points[i].value, 0));
+
+  const draw = (width) => {
+    const plotW = Math.max(120, width - M.left - M.right);
+    const plotH = height - M.top - M.bottom;
+    const axis = byteAxis(Math.max(...totals));
+    const top = axis.top * axis.div;
+    const y = (v) => M.top + plotH - (top > 0 ? (v / top) * plotH : 0);
+    const base = M.top + plotH;
+
+    const slot = plotW / hours.length;
+    // A 1px gap between bars while they are wide enough to keep one.
+    const barW = slot > 4 ? slot - 1 : slot;
+    const x = (i) => M.left + i * slot;
+
+    const grid = svg('g', { class: 'grid' },
+      axis.ticks.map((t) => svg('line', {
+        x1: M.left, x2: M.left + plotW,
+        y1: y(t * axis.div), y2: y(t * axis.div),
+      })));
+    const yTicks = svg('g', {},
+      axis.ticks.map((t) => svg('text', {
+        class: 'tick', x: M.left - 6, y: y(t * axis.div) + 3, 'text-anchor': 'end',
+      }, axis.label(t))));
+
+    const xIndexes = [0, Math.floor((hours.length - 1) / 2), hours.length - 1];
+    const xTicks = svg('g', {},
+      xIndexes.map((i, n) => svg('text', {
+        class: 'tick', x: x(i) + barW / 2, y: height - 6,
+        'text-anchor': n === 0 ? 'start' : n === 2 ? 'end' : 'middle',
+      }, timeLabel(hours[i]))));
+
+    const bars = hours.map((_, i) => {
+      let acc = 0;
+      return svg('g', { class: 'stack' }, series.map((s) => {
+        const v = s.points[i].value;
+        if (v <= 0) return null;
+        const y0 = y(acc);
+        acc += v;
+        return svg('rect', {
+          x: x(i), y: y(acc), width: barW, height: Math.max(0, y0 - y(acc)), fill: s.colour,
+        });
+      }));
+    });
+
+    const highlight = svg('rect', {
+      class: 'stack-highlight', x: 0, y: M.top, width: barW, height: plotH, opacity: 0,
+    });
+
+    const chart = svg('svg', {
+      viewBox: `0 0 ${width} ${height}`, width: '100%', height,
+      role: 'img',
+      'aria-label': `${title}. ${series.map((s) => `${s.label}: ${valueLabel(s.points.reduce((n, p) => n + p.value, 0))}`).join('; ')}.`,
+    },
+      grid, yTicks, xTicks, highlight, bars,
+      svg('g', { class: 'axis' }, svg('line', { x1: M.left, x2: M.left + plotW, y1: base, y2: base })),
+      svg('rect', { class: 'hit', x: M.left, y: M.top, width: plotW, height: plotH }));
+
+    const nearest = (clientX) => {
+      const box = chart.getBoundingClientRect();
+      const px = ((clientX - box.left) / box.width) * width;
+      return Math.max(0, Math.min(hours.length - 1, Math.floor((px - M.left) / slot)));
+    };
+
+    const show = (i) => {
+      highlight.setAttribute('x', x(i));
+      highlight.setAttribute('opacity', 1);
+      // Top of the stack first, matching the order the eye reads the bar.
+      const rows = series.slice().reverse().filter((s) => s.points[i].value > 0);
+      fill(tooltip,
+        rows.map((s) => el('div', { class: 'row' },
+          el('span', { class: 'swatch', style: `background: ${s.colour}`, 'aria-hidden': 'true' }),
+          s.label,
+          el('b', {}, valueLabel(s.points[i].value)))),
+        el('div', { class: 'row total' }, 'Total', el('b', {}, valueLabel(totals[i]))),
+        el('div', { class: 'when' }, timeLabel(hours[i], true)));
+      tooltip.hidden = false;
+
+      const box = chart.getBoundingClientRect();
+      const left = ((x(i) + barW) / width) * box.width;
+      tooltip.style.left = `${Math.min(Math.max(left + 12, 0), box.width - 200)}px`;
+      tooltip.style.top = `${Math.max((y(totals[i]) / height) * box.height - 12, 0)}px`;
+      root.dataset.index = String(i);
+    };
+    const hide = () => {
+      highlight.setAttribute('opacity', 0);
+      tooltip.hidden = true;
+    };
+
+    chart.addEventListener('pointermove', (e) => show(nearest(e.clientX)));
+    chart.addEventListener('pointerleave', hide);
+    root.addEventListener('focus', () => show(hours.length - 1));
+    root.addEventListener('blur', hide);
+    root.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const current = Number(root.dataset.index || hours.length - 1);
+      show(Math.max(0, Math.min(hours.length - 1, current + (e.key === 'ArrowRight' ? 1 : -1))));
+    });
+
+    return chart;
+  };
+
+  root.tabIndex = 0;
+  root.appendChild(draw(720));
+  root.appendChild(tooltip);
+
+  const observer = new ResizeObserver((entries) => {
+    const width = Math.round(entries[0].contentRect.width);
+    if (width < 80 || String(width) === root.dataset.width) return;
+    root.dataset.width = String(width);
+    root.replaceChildren(draw(width), tooltip);
+  });
+  observer.observe(root);
+
+  const legend = el('div', { class: 'series-legend' },
+    series.map((s) => el('span', { class: 'series-key' },
+      el('span', { class: 'swatch', style: `background: ${s.colour}`, 'aria-hidden': 'true' }),
+      s.label)));
+
+  return el('div', {}, legend, root,
+    tableView(tableLabel, ['Hour', ...series.map((s) => s.label), 'Total'],
+      hours.map((t, i) => [
+        timeLabel(t, true),
+        ...series.map((s) => valueLabel(s.points[i].value)),
+        valueLabel(totals[i]),
+      ]).reverse()));
+}
+
 // ── Ratio over time ───────────────────────────────────────────────────────
 
 const RATIO_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];

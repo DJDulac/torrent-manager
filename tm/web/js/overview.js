@@ -17,7 +17,7 @@
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import { distribution, meter, ratioLines, tableView, tile, timeSeries } from './viz.js';
+import { distribution, meter, ratioLines, stackedBars, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -114,6 +114,7 @@ function render(data) {
     heroCard(data, totals),
     tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange),
     throughputCard(perHour, downPerHour, uploadedInRange, downloadedInRange, data.range),
+    trackerUploadCard(data.tracker_series || [], data.series || [], data.range),
     distributionCard(totals),
     attentionCard(totals),
     instancesCard(data),
@@ -216,6 +217,58 @@ function hourlyDeltas(series, field) {
     });
   }
   return out;
+}
+
+// ── Upload per tracker ────────────────────────────────────────────────────
+
+const TOP_TRACKERS = 5;
+
+/** Hourly upload stacked by tracker: the biggest few by name, the rest
+    folded into one band so the colours stay distinguishable. */
+function trackerUploadCard(trackerSeries, instanceSeries, rangeKey) {
+  // Align every tracker on the instance's hours, so a tracker with a gap
+  // in its rollups reads as zero for that hour rather than shifting.
+  const hours = instanceSeries.map((p) => p.t);
+  const perTracker = trackerSeries.map((k) => {
+    const byHour = new Map(k.points.map((p) => [p.t, p.uploaded]));
+    const points = hours.slice(1).map((t, i) => {
+      const prev = byHour.get(hours[i]);
+      const cur = byHour.get(t);
+      const value = prev === undefined || cur === undefined ? 0 : Math.max(0, cur - prev);
+      return { t, value };
+    });
+    return { label: k.name || k.slug, points, total: points.reduce((n, p) => n + p.value, 0) };
+  }).filter((k) => k.total > 0).sort((a, b) => b.total - a.total);
+
+  const top = perTracker.slice(0, TOP_TRACKERS);
+  const rest = perTracker.slice(TOP_TRACKERS);
+  const stacks = top.map((k, n) => ({ ...k, colour: `var(--series-${n + 1})` }));
+  if (rest.length) {
+    stacks.push({
+      label: `${fmt.plural(rest.length, 'other tracker')}`,
+      colour: 'var(--viz-deemph)',
+      points: rest[0].points.map((p, i) => ({ t: p.t, value: rest.reduce((n, k) => n + k.points[i].value, 0) })),
+      total: rest.reduce((n, k) => n + k.total, 0),
+    });
+  }
+
+  const card = el('div', { class: 'card viz' },
+    el('h2', {}, 'Upload per tracker'),
+    el('p', { class: 'hint' },
+      stacks.length
+        ? `Where the ${fmt.bytes(stacks.reduce((n, s) => n + s.total, 0))} uploaded over `
+          + `${rangeLabel(rangeKey)} went, hour by hour. `
+          + stacks.map((s) => `${s.label} ${fmt.bytes(s.total)}`).join(', ') + '.'
+        : `Nothing uploaded over ${rangeLabel(rangeKey)}.`));
+  if (stacks.length) {
+    // Biggest at the bottom, where its bars sit on the axis and compare.
+    card.appendChild(stackedBars(stacks, {
+      title: 'Upload per tracker per hour',
+      valueLabel: (v) => fmt.bytes(v),
+      timeLabel: (t, long) => formatHour(t, long, rangeKey),
+    }));
+  }
+  return card;
 }
 
 // ── Distributions ─────────────────────────────────────────────────────────
