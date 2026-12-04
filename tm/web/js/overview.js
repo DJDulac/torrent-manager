@@ -374,7 +374,8 @@ function daily(readings) {
 /** Every tracker's ratio on one chart, on a log scale: ratios run from
  *  below 1 into the hundreds. */
 function ratiosCard() {
-  if (!cached.trackers.some((k) => k.account)) return null;
+  // A reading typed in by hand counts as much as a site account.
+  if (!cached.trackers.some((k) => k.account || k.site_stats)) return null;
   const card = el('div', { class: 'card viz', id: 'ratio-history' },
     el('h2', {}, 'Ratio on tracker sites'),
     el('p', { class: 'hint' },
