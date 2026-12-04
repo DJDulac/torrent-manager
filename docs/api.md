@@ -250,6 +250,8 @@ PUT    /api/v1/trackers/{slug}/subcategories  {states: {subcategory id: allowed|
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
 GET    /api/v1/trackers/{slug}/categories
 GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
+GET    /api/v1/trackers/health           each site and announce host: up now, uptime 24 h / 7 d / 30 d, the week hour by hour
+POST   /api/v1/trackers/health/run       probe now
 GET    /api/v1/trackers/{slug}/usage      qBittorrent categories and tags in use
 GET    /api/v1/trackers/{slug}/upload     that tracker's upload rules
 PUT    /api/v1/trackers/{slug}/upload     set them

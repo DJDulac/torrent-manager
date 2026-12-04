@@ -46,6 +46,7 @@ from tm.store.filter import (
     decode_cursor,
     encode_cursor,
 )
+from tm.store.health import HealthQueries
 from tm.store.history import SAMPLE_BUCKET, HistoryQueries, RollupPoint, Stats
 from tm.store.hosts import host_from_announce, is_unregistered, normalise_host, registrable_domain
 from tm.store.images import ImageDomainQueries
@@ -93,6 +94,7 @@ class Store(
     AccountQueries,
     CrossSeedQueries,
     DiskQueries,
+    HealthQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -120,6 +122,7 @@ __all__ = [
     "Filter",
     "GroupFilter",
     "GroupPage",
+    "HealthQueries",
     "ImportCounts",
     "InvalidError",
     "LibraryQueries",

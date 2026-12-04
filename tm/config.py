@@ -127,6 +127,15 @@ class Disk(_Section):
     )
 
 
+class Health(_Section):
+    """Probing each tracker's site and announce hosts: whether they answer,
+    and how fast. ``interval`` 0 turns it off."""
+
+    interval: Duration = timedelta(minutes=5)
+    timeout: Duration = timedelta(seconds=15)
+    retain: Duration = timedelta(days=90)
+
+
 class Actions(_Section):
     require_delete_confirmation: bool = True
     max_batch: int = 500
@@ -156,6 +165,7 @@ class Config(_Section):
     poll: Poll = Field(default_factory=Poll)
     content: Content = Field(default_factory=Content)
     disk: Disk = Field(default_factory=Disk)
+    health: Health = Field(default_factory=Health)
     actions: Actions = Field(default_factory=Actions)
     log: Log = Field(default_factory=Log)
     metrics: Metrics = Field(default_factory=Metrics)
