@@ -25,7 +25,7 @@ from tm.models import (
     TorrentTracker,
     state_group,
 )
-from tm.qbit import BannedError, Client, UnauthorisedError
+from tm.qbit import BannedError, Client, QbitError, UnauthorisedError, qbit_id
 from tm.qbit import Config as QbitConfig
 from tm.qbit import Pool as ClientPool
 from tm.qbit.view import FIELD_MAP, View
@@ -299,8 +299,14 @@ class _Worker:
         hashes = await self.poller.store.stale_attributions(
             self.instance.id, cutoff, ATTRIBUTION_BATCH
         )
-        for torrent_hash in hashes:
-            announces = await client.trackers(torrent_hash)
+        for torrent_hash, hash_v2 in hashes:
+            try:
+                announces = await client.trackers(qbit_id(torrent_hash, hash_v2))
+            except QbitError as err:
+                # One torrent qBittorrent will not answer for must not hold
+                # up the batch: it sorts first, so it would every cycle.
+                self._log.warning("reading a torrent's trackers", hash=torrent_hash, error=str(err))
+                continue
             await self.poller.store.set_torrent_trackers(
                 TorrentRef(instance=self.instance.id, hash=torrent_hash),
                 [

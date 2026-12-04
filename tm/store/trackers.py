@@ -413,19 +413,22 @@ class TrackerQueries(StoreBase):
             for row in rows
         ]
 
-    async def stale_attributions(self, instance_id: int, before: int, limit: int) -> list[str]:
-        """Torrents whose announce list has not been fetched recently.
+    async def stale_attributions(
+        self, instance_id: int, before: int, limit: int
+    ) -> list[tuple[str, str]]:
+        """Torrents whose announce list has not been fetched recently, as
+        (infohash, infohash_v2).
 
         The poller works through these on the slow cadence, since each
         needs a per-torrent call.
         """
         rows = await self.fetch_all(
-            """SELECT infohash FROM torrents
+            """SELECT infohash, infohash_v2 FROM torrents
                WHERE instance_id = ? AND trackers_at < ?
                ORDER BY trackers_at ASC LIMIT ?""",
             (instance_id, before, limit),
         )
-        return [row[0] for row in rows]
+        return [(row[0], row[1] or "") for row in rows]
 
     # ── Risk ─────────────────────────────────────────────────────────────
 

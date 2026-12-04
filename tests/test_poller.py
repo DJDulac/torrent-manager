@@ -399,3 +399,39 @@ async def test_reconcile_is_idempotent(polling: Poller) -> None:
     await polling._reconcile()
     assert next(iter(polling._workers.values()))[0] is first
     await polling._stop_all()
+
+
+async def test_attribution_reaches_hybrid_torrents_and_survives_a_404(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    from tm.models import TorrentRef
+
+    v2 = "bbbb2222" * 8
+    # qBittorrent keys a hybrid torrent by its truncated v2 infohash.
+    fake.torrents = {
+        v2[:40]: {
+            "infohash_v1": "bbbb1111",
+            "infohash_v2": v2,
+            "name": "Hybrid",
+            "size": 1,
+            "state": "uploading",
+        },
+        "cccc1111": {"infohash_v1": "cccc1111", "name": "Plain", "size": 1, "state": "uploading"},
+    }
+    worker = await worker_for(polling)
+    await worker.poll()
+    instance_id = (await store.list_instances())[0].id
+    for torrent_hash in ("bbbb1111", "cccc1111"):
+        announces = await store.torrent_trackers(
+            TorrentRef(instance=instance_id, hash=torrent_hash)
+        )
+        assert [a.host for a in announces] == ["tracker.example"], torrent_hash
+
+    # A torrent qBittorrent no longer answers for does not stop the others.
+    del fake.torrents["cccc1111"]
+    fake.torrents["dddd1111"] = {"infohash_v1": "dddd1111", "name": "New", "size": 1}
+    await store.execute("UPDATE torrents SET trackers_at = 0")
+    worker.last_tracker = 0
+    await worker.poll()
+    announces = await store.torrent_trackers(TorrentRef(instance=instance_id, hash="dddd1111"))
+    assert [a.host for a in announces] == ["tracker.example"]

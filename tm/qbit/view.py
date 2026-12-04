@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["FIELD_MAP", "Torrent", "View"]
+__all__ = ["FIELD_MAP", "Torrent", "View", "qbit_id"]
 
 
 @dataclass(slots=True)
@@ -108,6 +108,13 @@ def _float(fields: dict[str, Any], key: str) -> float:
 
 def _split_commas(value: str) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()] if value.strip() else []
+
+
+def qbit_id(infohash: str, infohash_v2: str = "") -> str:
+    """The id qBittorrent's per-torrent endpoints take for a torrent tm
+    knows by its v1 infohash: the v2 infohash truncated to 40 characters
+    when the torrent has one (hybrid or v2-only), else the v1 infohash."""
+    return infohash_v2[:40] if infohash_v2 else infohash
 
 
 def torrent_from(torrent_hash: str, fields: dict[str, Any]) -> Torrent:
