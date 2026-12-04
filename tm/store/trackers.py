@@ -122,6 +122,31 @@ class Coverage:
         }
 
 
+@dataclass(slots=True)
+class IdleContent:
+    """A content that uploaded next to nothing over the window."""
+
+    content_key: str
+    name: str
+    size: int
+    uploaded: int
+    torrents: int
+    trackers: list[str]
+    #: Some torrent of it still owes its tracker seeding.
+    obligation: bool
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "content_key": self.content_key,
+            "name": self.name,
+            "size": self.size,
+            "uploaded": self.uploaded,
+            "torrents": self.torrents,
+            "trackers": self.trackers,
+            "obligation": self.obligation,
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class RiskUpdate:
     """One computed risk verdict."""
@@ -323,6 +348,70 @@ class TrackerQueries(StoreBase):
                     out.overlap[slug][other] += 1
         out.trackers = sorted(by_slug.values(), key=lambda t: (-t.contents, t.name.lower()))
         return out
+
+    async def idle_contents(
+        self, window: int, threshold: float = 0.01
+    ) -> tuple[list[IdleContent], int, int]:
+        """Contents held for longer than the window that uploaded less than
+        ``threshold`` of their size during it, largest first; with how many
+        contents were measured and their total size.
+
+        Upload is the growth of each torrent's counter across its daily
+        readings in the window, summed over every torrent of the content: a file seeded
+        through four trackers earns through all four.
+        """
+        since = now() - window
+        grown = {
+            (row[0], row[1]): row[2]
+            for row in await self.fetch_all(
+                """SELECT instance_id, infohash, MAX(uploaded) - MIN(uploaded)
+                   FROM torrent_daily WHERE day >= ?
+                   GROUP BY instance_id, infohash""",
+                ((since // 86400) * 86400,),
+            )
+        }
+        rows = await self.fetch_all(
+            """SELECT t.instance_id, t.infohash, COALESCE(ct.layout_key, ''), t.name, t.size,
+                      t.added_on, t.risk, COALESCE(k.name, '')
+               FROM torrents t
+               LEFT JOIN torrent_content ct ON ct.infohash = t.infohash
+               LEFT JOIN trackers k ON k.id = t.tracker_id"""
+        )
+        groups: dict[str, IdleContent] = {}
+        oldest: dict[str, int] = {}
+        for instance_id, infohash, key, name, size, added_on, risk, tracker in rows:
+            group_key = key or f"{instance_id}:{infohash}"
+            entry = groups.get(group_key)
+            if entry is None:
+                entry = groups[group_key] = IdleContent(
+                    content_key=key,
+                    name=name,
+                    size=0,
+                    uploaded=0,
+                    torrents=0,
+                    trackers=[],
+                    obligation=False,
+                )
+                oldest[group_key] = added_on
+            entry.size = max(entry.size, size)
+            entry.uploaded += grown.get((instance_id, infohash), 0)
+            entry.torrents += 1
+            if tracker and tracker not in entry.trackers:
+                entry.trackers.append(tracker)
+            entry.obligation = entry.obligation or risk not in ("", "none")
+            oldest[group_key] = min(oldest[group_key], added_on)
+
+        idle = [
+            g
+            for key, g in groups.items()
+            if g.size > 0 and g.uploaded < threshold * g.size and oldest[key] <= since
+        ]
+        idle.sort(key=lambda g: -g.size)
+        return idle, len(groups), sum(g.size for g in groups.values())
+
+    async def daily_history_since(self) -> int:
+        """The first day with a daily reading, or 0 when there is none."""
+        return int(await self.fetch_value("SELECT COALESCE(MIN(day), 0) FROM torrent_daily") or 0)
 
     async def add_tracker_host(self, tracker_id: int, host: str) -> None:
         """Bind an announce host to a tracker.

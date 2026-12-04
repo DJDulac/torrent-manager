@@ -295,3 +295,69 @@ function overlapMatrix(data) {
         }, pct(shared, row.contents));
       }))))));
 }
+
+// ── Idle content ──────────────────────────────────────────────────────────
+
+const IDLE_SHOWN = 25;
+const IDLE_WINDOWS = [['14d', '14 days'], ['30d', '30 days'], ['90d', '90 days']];
+let idleWindow = '14d';
+
+/** What takes room and earns nothing: contents that uploaded under 1% of
+    their size over the window, largest first. Nothing is removed from
+    here; each row leads to its torrents. */
+export async function loadIdle() {
+  const card = $('#idle-card');
+  let data;
+  try {
+    data = await api.get('idle', { window: idleWindow });
+  } catch {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const days = Math.round(data.window_seconds / 86400);
+  const short = data.history_days < days;
+  const rows = data.items.slice(0, IDLE_SHOWN);
+  fill(card,
+    el('h2', {}, 'Idle content'),
+    el('div', { class: 'viz-filters' },
+      el('span', { class: 'label' }, 'Over'),
+      IDLE_WINDOWS.map(([key, label]) => el('button', {
+        class: 'small',
+        'aria-pressed': key === idleWindow ? 'true' : 'false',
+        onClick: () => { idleWindow = key; loadIdle(); },
+      }, label))),
+    el('p', { class: 'hint' },
+      `${fmt.plural(data.idle, 'content')} (${fmt.bytes(data.idle_size)} of ${fmt.bytes(data.size)}) `
+      + `uploaded less than 1% of their size over the last ${days} days, across every tracker `
+      + 'that carries them. Contents added within that window are left out. A badge marks those '
+      + 'still owing seed time to a tracker.'
+      + (short ? ` Daily history only goes back ${fmt.plural(data.history_days, 'day')} so far, `
+        + 'so the upload is measured over that.' : '')),
+    rows.length ? el('div', { class: 'table-scroll' }, el('table', { class: 'grid' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'Content'),
+        el('th', { class: 'num' }, 'Size'),
+        el('th', { class: 'num' }, `Uploaded, ${days} days`),
+        el('th', {}, 'Trackers'))),
+      el('tbody', {}, rows.map((c) => el('tr', {},
+        el('td', {},
+          c.content_key
+            ? el('a', {
+              href: router.href('torrents', { query: new URLSearchParams({ content_key: c.content_key }) }),
+              'data-route': '',
+              title: `${fmt.plural(c.torrents, 'torrent')} carry this content`,
+            }, c.name)
+            : c.name,
+          c.obligation
+            ? el('span', { class: 'badge warn', style: 'margin-left:var(--sp-2)' }, 'still owed')
+            : null),
+        el('td', { class: 'num' }, fmt.bytes(c.size)),
+        el('td', { class: 'num' }, c.uploaded ? fmt.bytes(c.uploaded) : '0'),
+        el('td', {}, c.trackers.join(', ') || '—')))))) : null,
+    data.idle > IDLE_SHOWN
+      ? el('p', { class: 'hint', style: 'margin-top:var(--sp-3)' },
+        `The ${IDLE_SHOWN} largest shown, of ${data.idle}.`)
+      : null);
+}
+
