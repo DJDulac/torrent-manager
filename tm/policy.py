@@ -107,14 +107,14 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
             reason=f"obligation open but torrent is {t.state} ({_shortfall(t, p)})",
         )
 
-    # Running out of window with no realistic path to the ratio.
+    # Running out of window with no realistic path to the obligation.
     if p.hnr_window is not None and t.added_on > 0:
         window = float(p.hnr_window)
         remaining = float(t.added_on + p.hnr_window - now)
         if (
             window > 0
             and remaining / window < AT_RISK_FRACTION
-            and not _projected_to_meet(t, p, inputs, int(remaining))
+            and not _on_track(t, p, inputs, int(remaining))
         ):
             return Verdict(
                 risk=RISK_AT_RISK,
@@ -131,6 +131,19 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
                 risk=RISK_WATCH, reason=f"{human_duration(remaining_seed)} of seed time to go"
             )
     return Verdict(risk=RISK_WATCH, reason=_shortfall(t, p))
+
+
+def _on_track(t: Torrent, p: Policy, inputs: Inputs, remaining: int) -> bool:
+    """Whether a seeding torrent will close its obligation before the window
+    ends: the ratio from the observed upload rate, the seed time from the
+    clock, which a seeding torrent gains one second per second."""
+    ratio_ok = p.min_ratio is not None and (
+        t.ratio >= p.min_ratio or _projected_to_meet(t, p, inputs, remaining)
+    )
+    time_ok = p.min_seed_time is not None and t.seeding_time + remaining >= p.min_seed_time
+    if p.require_both:
+        return (p.min_ratio is None or ratio_ok) and (p.min_seed_time is None or time_ok)
+    return ratio_ok or time_ok
 
 
 def _projected_to_meet(t: Torrent, p: Policy, inputs: Inputs, remaining: int) -> bool:

@@ -172,6 +172,7 @@ def serve(
             tmdb=tmdb,
             sites=sites,
             crossseed=crossseed,
+            risk=risk,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
