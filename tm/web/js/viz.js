@@ -210,13 +210,19 @@ export function tableView(summary, headers, rows) {
 
 const M = { top: 12, right: 60, bottom: 22, left: 52 };
 
-/** A single-series area+line chart with a crosshair, a tooltip, an
-    endpoint label and a table view.
-    No legend: one series, so the title already says what is plotted.
-    `points` is [{ t, value }] with t in unix seconds. */
-export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableLabel = 'Show as a table' } = {}) {
+/** An area+line chart of one or more series on one shared axis, with a
+    crosshair, a tooltip, endpoint labels and a table view.
+    Series share the axis, so they must share a unit. One series draws an
+    area and needs no legend; several draw lines only, in categorical
+    slots, with a legend.
+    `series` is [{ key, label, points: [{ t, value }] }] with t in unix
+    seconds; every series carries the same timestamps. */
+export function timeSeries(series, { height = 190, title, valueLabel, timeLabel, tableLabel = 'Show as a table' } = {}) {
   const root = el('div', { class: 'chart' });
   const tooltip = el('div', { class: 'chart-tooltip', hidden: true });
+  const points = series[0].points;
+  const single = series.length === 1;
+  const colourOf = (i) => (single ? 'var(--seq-450)' : `var(--series-${i + 1})`);
 
   if (points.length < 2) {
     return el('div', {},
@@ -227,17 +233,29 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
   const draw = (width) => {
     const plotW = Math.max(120, width - M.left - M.right);
     const plotH = height - M.top - M.bottom;
-    const max = Math.max(...points.map((p) => p.value));
+    const max = Math.max(...series.flatMap((s) => s.points.map((p) => p.value)));
     const axis = byteAxis(max);
     const top = axis.top * axis.div;
 
     const x = (i) => M.left + (points.length === 1 ? 0 : (i / (points.length - 1)) * plotW);
     const y = (v) => M.top + plotH - (top > 0 ? (v / top) * plotH : 0);
-
-    const coords = points.map((p, i) => [x(i), y(p.value)]);
-    const line = coords.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
     const base = M.top + plotH;
-    const area = `M${coords[0][0].toFixed(1)},${base} ${line.slice(1)} L${coords[coords.length - 1][0].toFixed(1)},${base} Z`;
+
+    const drawn = series.map((s, n) => {
+      const coords = s.points.map((p, i) => [x(i), y(p.value)]);
+      const line = coords.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+      const area = `M${coords[0][0].toFixed(1)},${base} ${line.slice(1)} L${coords[coords.length - 1][0].toFixed(1)},${base} Z`;
+      return { s, n, coords, line, area, colour: colourOf(n) };
+    });
+
+    // End labels sit at their line's last value, pushed apart when two
+    // would overlap.
+    const ends = drawn
+      .map((d) => ({ d, y: d.coords[d.coords.length - 1][1] }))
+      .sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i += 1) {
+      ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 12);
+    }
 
     const grid = svg('g', { class: 'grid' },
       axis.ticks.map((t) => svg('line', {
@@ -257,25 +275,35 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
         'text-anchor': n === 0 ? 'start' : n === 2 ? 'end' : 'middle',
       }, timeLabel(points[i].t))));
 
-    const [endX, endY] = coords[coords.length - 1];
-    const endValue = valueLabel(points[points.length - 1].value);
     const crosshair = svg('line', { class: 'crosshair', y1: M.top, y2: base, x1: 0, x2: 0, opacity: 0 });
-    const cursor = svg('circle', { class: 'end-dot', r: 4, cx: 0, cy: 0, opacity: 0 });
+    const cursors = drawn.map((d) => svg('circle', {
+      class: 'end-dot', r: 4, cx: 0, cy: 0, opacity: 0, style: `fill: ${d.colour}`,
+    }));
+
+    const summary = series.map((s) => {
+      const peak = Math.max(...s.points.map((p) => p.value));
+      return `${s.label}: peak ${valueLabel(peak)}, latest ${valueLabel(s.points[s.points.length - 1].value)}`;
+    }).join('; ');
 
     const chart = svg('svg', {
       viewBox: `0 0 ${width} ${height}`, width: '100%', height,
       role: 'img',
-      'aria-label': `Upload per hour. Peak ${valueLabel(max)}, latest ${endValue}.`,
+      'aria-label': `${title}. ${summary}.`,
     },
       grid, yTicks, xTicks,
       svg('g', { class: 'axis' }, svg('line', { x1: M.left, x2: M.left + plotW, y1: base, y2: base })),
-      svg('path', { class: 'area', d: area }),
-      svg('path', { class: 'line', d: line }),
+      single ? svg('path', { class: 'area', d: drawn[0].area }) : null,
+      drawn.map((d) => svg('path', { class: 'line', d: d.line, style: `stroke: ${d.colour}` })),
       crosshair,
-      // The endpoint is the one direct label; the axis carries the rest.
-      svg('circle', { class: 'end-dot', cx: endX, cy: endY, r: 4 }),
-      svg('text', { class: 'end-label', x: endX + 8, y: endY + 4 }, endValue),
-      cursor,
+      // The endpoints are the direct labels; the axis carries the rest.
+      drawn.map((d) => {
+        const [endX, endY] = d.coords[d.coords.length - 1];
+        return svg('circle', { class: 'end-dot', cx: endX, cy: endY, r: 4, style: `fill: ${d.colour}` });
+      }),
+      ends.map(({ d, y: labelY }) => svg('text', {
+        class: 'end-label', x: d.coords[d.coords.length - 1][0] + 8, y: labelY + 4,
+      }, valueLabel(d.s.points[d.s.points.length - 1].value))),
+      cursors,
       svg('rect', {
         class: 'hit', x: M.left, y: M.top, width: plotW, height: plotH,
       }));
@@ -288,7 +316,7 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
       const px = ratio * width;
       let best = 0;
       let bestDist = Infinity;
-      coords.forEach(([cx], i) => {
+      drawn[0].coords.forEach(([cx], i) => {
         const d = Math.abs(cx - px);
         if (d < bestDist) { bestDist = d; best = i; }
       });
@@ -296,29 +324,41 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
     };
 
     const show = (i) => {
-      const [cx, cy] = coords[i];
+      const cx = drawn[0].coords[i][0];
       crosshair.setAttribute('x1', cx);
       crosshair.setAttribute('x2', cx);
       crosshair.setAttribute('opacity', 1);
-      cursor.setAttribute('cx', cx);
-      cursor.setAttribute('cy', cy);
-      cursor.setAttribute('opacity', 1);
+      drawn.forEach((d, n) => {
+        cursors[n].setAttribute('cx', cx);
+        cursors[n].setAttribute('cy', d.coords[i][1]);
+        cursors[n].setAttribute('opacity', 1);
+      });
 
-      fill(tooltip,
-        el('div', { class: 'value' }, valueLabel(points[i].value)),
-        el('div', { class: 'when' },
-          el('span', { class: 'key', 'aria-hidden': 'true' }), timeLabel(points[i].t, true)));
+      if (single) {
+        fill(tooltip,
+          el('div', { class: 'value' }, valueLabel(points[i].value)),
+          el('div', { class: 'when' },
+            el('span', { class: 'key', 'aria-hidden': 'true' }), timeLabel(points[i].t, true)));
+      } else {
+        fill(tooltip,
+          drawn.map((d) => el('div', { class: 'row' },
+            el('span', { class: 'swatch', style: `background: ${d.colour}`, 'aria-hidden': 'true' }),
+            d.s.label,
+            el('b', {}, valueLabel(d.s.points[i].value)))),
+          el('div', { class: 'when' }, timeLabel(points[i].t, true)));
+      }
       tooltip.hidden = false;
 
+      const topY = Math.min(...drawn.map((d) => d.coords[i][1]));
       const box = chart.getBoundingClientRect();
       const left = (cx / width) * box.width;
-      tooltip.style.left = `${Math.min(Math.max(left + 12, 0), box.width - 140)}px`;
-      tooltip.style.top = `${Math.max((cy / height) * box.height - 12, 0)}px`;
+      tooltip.style.left = `${Math.min(Math.max(left + 12, 0), box.width - 160)}px`;
+      tooltip.style.top = `${Math.max((topY / height) * box.height - 12, 0)}px`;
       root.dataset.index = String(i);
     };
     const hide = () => {
       crosshair.setAttribute('opacity', 0);
-      cursor.setAttribute('opacity', 0);
+      cursors.forEach((c) => c.setAttribute('opacity', 0));
       tooltip.hidden = true;
     };
 
@@ -352,9 +392,14 @@ export function timeSeries(points, { height = 190, valueLabel, timeLabel, tableL
   });
   observer.observe(root);
 
-  return el('div', {}, root,
-    tableView(tableLabel, ['Hour', 'Uploaded'],
-      points.slice().reverse().map((p) => [timeLabel(p.t, true), valueLabel(p.value)])));
+  const legend = single ? null : el('div', { class: 'series-legend' },
+    series.map((s, n) => el('span', { class: 'series-key' },
+      el('span', { class: 'swatch', style: `background: ${colourOf(n)}`, 'aria-hidden': 'true' }),
+      s.label)));
+
+  return el('div', {}, legend, root,
+    tableView(tableLabel, ['Hour', ...series.map((s) => s.label)],
+      points.map((p, i) => [timeLabel(p.t, true), ...series.map((s) => valueLabel(s.points[i].value))]).reverse()));
 }
 
 // ── Ratio over time ───────────────────────────────────────────────────────

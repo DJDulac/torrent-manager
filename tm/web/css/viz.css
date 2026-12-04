@@ -302,7 +302,9 @@
 .chart .multi-point.at, .chart .multi-dot.at { r: 4; stroke: var(--viz-surface); stroke-width: 1.5; }
 .chart-tooltip .row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .chart-tooltip .row b { margin-left: auto; font-variant-numeric: tabular-nums; }
-.chart-tooltip .swatch, .ratio-key .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.chart-tooltip .swatch, .ratio-key .swatch, .series-key .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.series-legend { display: flex; gap: var(--sp-3); margin-bottom: var(--sp-2); font-size: var(--fs-sm); color: var(--text-muted); }
+.series-key { display: inline-flex; align-items: center; gap: var(--sp-1); }
 .ratio-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-2); }
 .ratio-key { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 2px var(--sp-2);
   border: 1px solid var(--border); border-radius: var(--radius); background: transparent;

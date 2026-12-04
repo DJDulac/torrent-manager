@@ -97,12 +97,13 @@ async def test_the_series_is_cumulative_and_client_differenceable(
     client: httpx.AsyncClient, store: Store, seeded
 ) -> None:
     """The client differences consecutive points for per-hour throughput, so
-    the points have to carry `t` and `uploaded` and be ordered."""
+    the points have to carry `t`, `uploaded` and `downloaded` and be ordered."""
     await store.write_rollups()
     payload = (await client.get("/api/v1/overview")).json()
     for point in payload["series"]:
         assert "t" in point
         assert "uploaded" in point
+        assert "downloaded" in point
     times = [p["t"] for p in payload["series"]]
     assert times == sorted(times)
 
