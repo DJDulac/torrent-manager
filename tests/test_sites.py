@@ -1453,3 +1453,23 @@ def test_a_tracker_identity_from_the_command_line(tmp_path) -> None:
     assert "identity:        common" in back and PRESETS["firefox"] in back
     assert tm("tracker", "account", "identity", "u3", "--preset", "opera").exit_code != 0
     assert tm("tracker", "account", "identity", "u3", "--common", "--own").exit_code != 0
+
+
+async def test_a_reading_typed_in_by_hand(api: httpx.AsyncClient, tracker: int) -> None:
+    computed = await api.post(
+        "/api/v1/trackers/site/stats", json={"uploaded": 3 * GIB, "downloaded": 2 * GIB}
+    )
+    assert computed.status_code == 200, computed.text
+    assert computed.json()["ratio"] == 1.5 and computed.json()["at"] > 0
+
+    dated = await api.post(
+        "/api/v1/trackers/site/stats",
+        json={"at": now() - 10 * 86400, "ratio": 0.9, "required_ratio": 0.6},
+    )
+    assert dated.status_code == 200, dated.text
+    history = (await api.get("/api/v1/trackers/site/stats")).json()["items"]
+    assert [h["ratio"] for h in history] == [1.5, 0.9]
+    assert (await api.get("/api/v1/trackers/site")).json()["site_stats"]["ratio"] == 1.5
+
+    for bad in ({}, {"ratio": -1}, {"uploaded": GIB}, {"ratio": 1, "at": now() + 7 * 86400}):
+        assert (await api.post("/api/v1/trackers/site/stats", json=bad)).status_code == 422, bad

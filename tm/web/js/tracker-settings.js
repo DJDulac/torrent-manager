@@ -840,8 +840,58 @@ function siteAccountCard(tracker, account, history, solver = '') {
         el('h3', {}, 'Latest readings'),
         statsTable(history.slice(0, 10)))
       : null,
+    el('h3', {}, 'Record a reading by hand'),
+    manualReadingForm(tracker, reload),
     el('h3', {}, 'Account'),
     form);
+}
+
+const GIB = 1024 ** 3;
+
+// For a site tm cannot read: the figures from its profile page, typed in.
+function manualReadingForm(tracker, reload) {
+  const today = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const day = el('input', { type: 'date', value: iso(today), max: iso(today), required: true });
+  const ratio = el('input', { type: 'number', step: '0.001', min: '0' });
+  const uploaded = el('input', { type: 'number', step: '0.01', min: '0' });
+  const downloaded = el('input', { type: 'number', step: '0.01', min: '0' });
+  const required = el('input', { type: 'number', step: '0.01', min: '0' });
+  const gib = (v) => (v === '' ? null : Math.round(Number(v) * GIB));
+
+  const form = el('form', {},
+    el('div', { class: 'field-row' },
+      el('label', {}, 'Date', day),
+      el('label', {}, 'Ratio', ratio),
+      el('label', {}, 'Required ratio', required)),
+    el('div', { class: 'field-row' },
+      el('label', {}, 'Uploaded (GiB)', uploaded),
+      el('label', {}, 'Downloaded (GiB)', downloaded)),
+    el('p', { class: 'hint' },
+      'Leave the ratio blank to compute it from uploaded and downloaded.'),
+    el('div', { class: 'card-actions' },
+      el('button', { class: 'primary small', type: 'submit' }, 'Add reading')));
+  on(form, 'submit', async (e) => {
+    e.preventDefault();
+    const [y, m, d] = day.value.split('-').map(Number);
+    const picked = new Date(y, m - 1, d, 12);
+    const at = iso(picked) === iso(new Date()) ? 0 : Math.floor(picked.getTime() / 1000);
+    try {
+      await api.post(`trackers/${encodeURIComponent(tracker.slug)}/stats`, {
+        at,
+        ratio: numOrNull(ratio.value),
+        uploaded: gib(uploaded.value),
+        downloaded: gib(downloaded.value),
+        required_ratio: numOrNull(required.value),
+      });
+      toast('ok', 'Reading added');
+      onChanged();
+      reload();
+    } catch (err) {
+      reportError(err, 'Could not add the reading');
+    }
+  });
+  return form;
 }
 
 function statsTable(history) {

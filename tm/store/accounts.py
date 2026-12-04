@@ -307,7 +307,12 @@ class AccountQueries(StoreBase):
         )
         return [int(r[0]) for r in rows]
 
-    async def record_site_stats(self, tracker_id: int, stats: TrackerStats) -> TrackerStats:
+    async def record_site_stats(
+        self, tracker_id: int, stats: TrackerStats, *, from_site: bool = True
+    ) -> TrackerStats:
+        """Store a reading. ``from_site=False`` is one typed in by hand: it
+        says nothing about whether tm can log into the site, so the
+        account's last attempt and error are left as they are."""
         stats.at = stats.at or now()
         async with self.transaction() as conn:
             await conn.execute(
@@ -328,11 +333,12 @@ class AccountQueries(StoreBase):
                     stats.user_class,
                 ),
             )
-            await conn.execute(
-                """UPDATE tracker_accounts SET last_attempt_at = ?, last_success_at = ?,
-                     last_error = '' WHERE tracker_id = ?""",
-                (stats.at, stats.at, tracker_id),
-            )
+            if from_site:
+                await conn.execute(
+                    """UPDATE tracker_accounts SET last_attempt_at = ?, last_success_at = ?,
+                         last_error = '' WHERE tracker_id = ?""",
+                    (stats.at, stats.at, tracker_id),
+                )
         self.bump_revision()
         return stats
 
