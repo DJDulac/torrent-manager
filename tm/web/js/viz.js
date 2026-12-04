@@ -521,8 +521,10 @@ const ratioLabel = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replac
     run from below 1 to the hundreds, and a linear axis would flatten most
     of them against the floor.
 
-    `series` is [{ key, name, required, points: [{ t, value }] }], points
-    oldest first, each drawn as a dot. Points of different series meant to
+    `series` is [{ key, name, required, points: [{ t, value }], estimate }],
+    points oldest first, each drawn as a dot. An optional `estimate`
+    ({ t, value }) extends the line, dashed, to a ratio projected since
+    the last point. Points of different series meant to
     be read together share their t: the tooltip gives the ones at the
     nearest t. At most five lines are coloured — the categorical slots
     are never cycled — the rest drawn in the de-emphasis grey: by default
@@ -532,9 +534,11 @@ const ratioLabel = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replac
 export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show as a table' } = {}) {
   const lines = series
     .map((s) => ({ ...s, data: s.points.filter((p) => p.value > 0) }))
-    .filter((s) => s.data.length);
+    .filter((s) => s.data.length)
+    .map((s) => ({ ...s, estimate: s.estimate && s.estimate.value > 0 ? s.estimate : null }));
   if (!lines.length) return el('p', { class: 'hint' }, 'No reading with a ratio yet.');
-  const latest = (s) => s.data[s.data.length - 1].value;
+  const latest = (s) => (s.estimate ? s.estimate.value : s.data[s.data.length - 1].value);
+  const ends = (s) => (s.estimate ? [...s.data, s.estimate] : s.data);
   const below = (s) => s.required && latest(s) < s.required;
 
   // The picked lines, in the order they were picked: a sixth releases the
@@ -548,11 +552,11 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
   const legend = el('div', { class: 'ratio-legend', role: 'group', 'aria-label': 'Trackers' });
   const margin = { top: 12, right: 16, bottom: 22, left: 40 };
 
-  const values = lines.flatMap((s) => s.data.map((p) => p.value));
+  const values = lines.flatMap((s) => ends(s).map((p) => p.value));
   const lo = Math.max(0.01, Math.min(...values) / 1.3);
   const hi = Math.max(lo * 10, Math.max(...values) * 1.3);
   const t0 = Math.min(...lines.map((s) => s.data[0].t));
-  const t1 = Math.max(...lines.map((s) => s.data[s.data.length - 1].t));
+  const t1 = Math.max(...lines.map((s) => ends(s)[ends(s).length - 1].t));
   const ticks = logAxis(lo, hi);
 
   const colourOf = (s) => {
@@ -595,6 +599,20 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
         const last = s.data.length - 1;
         return svg('g', { 'data-series': s.key, class: strong ? 'series strong' : 'series' },
           svg('path', { class: 'multi-line', d, style: `stroke: ${colourOf(s)}` }),
+          s.estimate ? svg('path', {
+            class: 'multi-line estimate',
+            d: `M${x(s.data[last].t).toFixed(1)},${y(s.data[last].value).toFixed(1)} `
+              + `L${x(s.estimate.t).toFixed(1)},${y(s.estimate.value).toFixed(1)}`,
+            style: `stroke: ${colourOf(s)}`,
+          }) : null,
+          s.estimate ? svg('circle', {
+            class: 'multi-dot estimate',
+            cx: x(s.estimate.t).toFixed(1),
+            cy: y(s.estimate.value).toFixed(1),
+            r: strong ? 3.5 : 2.5,
+            'data-t': s.estimate.t,
+            style: `stroke: ${colourOf(s)}`,
+          }) : null,
           s.data.map((p, i) => svg('circle', {
             class: i === last ? 'multi-dot' : 'multi-point',
             cx: x(p.t).toFixed(1),
@@ -608,11 +626,12 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
       svg('rect', { class: 'hit', x: margin.left, y: margin.top, width: plotW, height: plotH }));
 
     // Every t a point is at, to snap the pointer to.
-    const times = [...new Set(lines.flatMap((s) => s.data.map((p) => p.t)))].sort((a, b) => a - b);
+    const times = [...new Set(lines.flatMap((s) => ends(s).map((p) => p.t)))].sort((a, b) => a - b);
     const at = (t) => lines
       .map((s) => {
         const p = s.data.find((q) => q.t === t);
-        return p ? { s, v: p.value } : null;
+        if (p) return { s, v: p.value };
+        return s.estimate && s.estimate.t === t ? { s, v: s.estimate.value, estimated: true } : null;
       })
       .filter(Boolean)
       .sort((a, b) => b.v - a.v);
@@ -638,9 +657,9 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
       const rows = at(t).slice(0, 10);
       fill(tooltip,
         el('div', { class: 'when' }, timeLabel(t)),
-        rows.map(({ s, v }) => el('div', { class: 'row' },
+        rows.map(({ s, v, estimated }) => el('div', { class: 'row' },
           el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
-          el('span', {}, s.name), el('b', {}, v.toFixed(2)))));
+          el('span', {}, s.name), el('b', {}, `${estimated ? '≈' : ''}${v.toFixed(2)}`))));
       tooltip.hidden = !rows.length;
       tooltip.style.left = `${Math.min(Math.max((x(t) / width) * box.width + 12, 0), box.width - 200)}px`;
       tooltip.style.top = '8px';
@@ -663,7 +682,7 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
       },
         el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
         el('span', { class: 'name' }, s.name),
-        el('b', {}, latest(s).toFixed(2)),
+        el('b', {}, `${s.estimate ? '≈' : ''}${latest(s).toFixed(2)}`),
         below(s) ? el('span', { class: 'needs' }, `▲ needs ${s.required}`) : null);
       item.addEventListener('click', () => {
         picked = on ? picked.filter((k) => k !== s.key) : [...picked, s.key].slice(-SLOTS);
