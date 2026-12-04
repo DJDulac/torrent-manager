@@ -841,12 +841,26 @@ function siteAccountCard(tracker, account, history, solver = '') {
         statsTable(history.slice(0, 10)))
       : null,
     el('h3', {}, 'Record a reading by hand'),
+    estimateLine(tracker.ratio_estimate),
     manualReadingForm(tracker, reload),
     el('h3', {}, 'Account'),
     form);
 }
 
 const GIB = 1024 ** 3;
+
+function estimateLine(e) {
+  if (!e) {
+    return el('p', { class: 'hint' },
+      'Give uploaded and downloaded, not only the ratio, and tm estimates the ratio from then on '
+      + 'with the traffic it sees on this tracker\'s torrents.');
+  }
+  return el('p', {},
+    'Estimated now: ', el('b', {}, e.ratio === null ? '—' : `≈${e.ratio.toFixed(2)}`),
+    ` — your reading of ${fmt.ago(e.base_at)}, plus ${fmt.bytes(e.gained_uploaded)} uploaded and `
+    + `${fmt.bytes(e.gained_downloaded)} downloaded seen since. Freeleech, bonuses and torrents `
+    + 'outside qBittorrent make it drift: add a new reading now and then.');
+}
 
 // For a site tm cannot read: the figures from its profile page, typed in.
 function manualReadingForm(tracker, reload) {
@@ -906,7 +920,8 @@ function statsTable(history) {
       el('th', { class: 'num' }, 'Seeding'), el('th', { class: 'num' }, 'Leeching'),
       el('th', { class: 'num', title: 'Hit-and-run warnings' }, 'H&R'))),
     el('tbody', {}, history.map((s) => el('tr', {},
-      el('td', { title: fmt.datetime(s.at) }, fmt.ago(s.at)),
+      el('td', { title: fmt.datetime(s.at) }, fmt.ago(s.at),
+        s.manual ? el('span', { class: 'badge muted' }, 'by hand') : null),
       el('td', { class: 'num' }, ratioText(s)),
       el('td', { class: 'num' }, s.required_ratio ? String(s.required_ratio) : '—'),
       el('td', { class: 'num' }, size(s.uploaded)),
