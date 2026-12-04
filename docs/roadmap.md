@@ -140,7 +140,6 @@ Not planned, with the reason. Revisit only if the reason stops being true.
 | Idea | Why not now |
 | --- | --- |
 | Multi-user with roles | The stated deployment is one operator. Roles touch every query and every endpoint; adding them later to a working single-user app is far cheaper than carrying them through M1–M5. |
-| Docker image | The single static binary plus one SQLite file already deploys anywhere. A Dockerfile is ten lines whenever someone wants it, and not a design constraint. |
 | Multiple Prowlarr servers | No current need. The schema's single-row `prowlarr` table is the only thing that would change, and by then the requirements would be clearer. |
 | Transmission / Deluge / rTorrent support | The client abstraction would have to be designed against a second implementation to be any good, and speculatively generalising `internal/qbit` before that is how bad abstractions happen. |
 | RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |

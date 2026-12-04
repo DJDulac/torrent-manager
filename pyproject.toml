@@ -61,15 +61,13 @@ browser = ["playwright>=1.47"]
 [project.scripts]
 tm = "tm.cli:main"
 
-[tool.hatch.build.targets.wheel]
-packages = ["tm"]
-
 # The frontend and the schema ship inside the package, the way go:embed put
 # them inside the binary: `tm serve` must work from an installed wheel with
-# no repository checkout next to it.
-[tool.hatch.build.targets.wheel.force-include]
-"tm/web" = "tm/web"
-"tm/migrations" = "tm/migrations"
+# no repository checkout next to it. `packages` takes every file under tm/,
+# not only the Python — tm/web and tm/migrations included; listing them
+# again under force-include adds each file twice, which hatchling refuses.
+[tool.hatch.build.targets.wheel]
+packages = ["tm"]
 
 [tool.ruff]
 line-length = 100

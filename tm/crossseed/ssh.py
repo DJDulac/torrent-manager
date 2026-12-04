@@ -17,11 +17,16 @@ import contextlib
 import posixpath
 import secrets
 import stat
+import warnings
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
 
-import asyncssh
+# asyncssh still names DSA keys, which recent cryptography warns about on
+# import — on every `tm` command. tm makes and accepts no DSA key.
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", message=".*DSA is deprecated.*")
+    import asyncssh
 
 from tm.crossseed.paths import PathMap
 from tm.models import InstanceSSH

@@ -26,6 +26,23 @@ $ make venv     # create .venv and install
 $ make check    # lint, types, tests, frontend parse
 ```
 
+### In a container
+
+Each release tag publishes an image for amd64 and arm64, and a GitHub release:
+
+```console
+$ docker run -d --name tm -p 127.0.0.1:8080:8080 -v tm-data:/data \
+    ghcr.io/the-sblah/torrent-manager:latest
+$ docker exec -it tm tm user set-password     # the account to sign in with
+```
+
+Everything it keeps is in `/data`: the database, its encryption key (made on first run,
+next to it — back them up together, or give the key as `TM_SECURITY_SECRET_KEY`), and
+the posters. It runs as uid/gid 1000, listens on 8080 inside the container, and is
+configured with `TM_` variables — see [configuration.md](docs/configuration.md). Publish
+it on loopback or behind a reverse proxy that terminates TLS: it holds every passkey you
+own. Its health check is `/api/v1/healthz`.
+
 ## Documentation
 
 | Document | What it covers |

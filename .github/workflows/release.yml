@@ -1,0 +1,149 @@
+# A tag vMAJOR.MINOR.PATCH is a release: once the checks pass, it publishes
+# ghcr.io/<owner>/torrent-manager — MAJOR.MINOR.PATCH, MAJOR.MINOR, MAJOR and
+# latest, for amd64 and arm64 — then a GitHub release with the wheel, the
+# source archive and the changes since the previous tag. The tag is the
+# version: each job stamps it into the package before building anything.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Checked as it will be built: with the tag's version in it.
+      - name: Stamp the version
+        run: python -m tools.stamp_version "$GITHUB_REF_NAME"
+
+      # What `make check` runs: lint, types, tests, the frontend's parse.
+      # The browser tests need Chromium and skip without it.
+      - name: Check
+        run: make check
+
+  image:
+    name: Build and push
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image is built from this checkout: `tm version` says the tag.
+      - name: Stamp the version
+        run: python3 -m tools.stamp_version "$GITHUB_REF_NAME"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/torrent-manager
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+          flavor: |
+            latest=true
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            REVISION=${{ github.sha }}
+            VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: GitHub release
+    # Once the image is there: the release points people at it.
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag and commit, for the changes since the previous tag.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Stamp the version
+        run: python -m tools.stamp_version "$GITHUB_REF_NAME"
+
+      - name: Build the wheel and the source archive
+        run: |
+          python -m pip install --quiet build
+          python -m build --outdir dist
+
+      - name: Write the notes
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/torrent-manager
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$tag^" 2>/dev/null || true)
+          {
+            echo "## Container image"
+            echo
+            echo '```console'
+            echo "docker pull ${IMAGE,,}:$version"
+            echo '```'
+            echo
+            echo "For amd64 and arm64. See the README for running it."
+            echo
+            if [ -n "$previous" ]; then
+              echo "## Changes since $previous"
+              echo
+              git log --no-merges --pretty='- %s (%h)' "$previous..$tag"
+            else
+              echo "## Changes"
+              echo
+              git log --no-merges --pretty='- %s (%h)' "$tag"
+            fi
+          } > notes.md
+          cat notes.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md

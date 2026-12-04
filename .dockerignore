@@ -1,0 +1,8 @@
+# An allowlist: the image is built from the package and nothing else — never
+# a local tm.db, its key, a backup or a sync folder that happens to be here.
+*
+!pyproject.toml
+!README.md
+!tm/
+**/__pycache__
+**/*.py[cod]

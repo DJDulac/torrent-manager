@@ -155,3 +155,30 @@ A release is `pip install .`, which installs the `tm` console script with the fr
 and migrations inside the wheel as package data. Unlike the Go build there is no
 single-file binary; if you want one, PyInstaller over `tm/__main__.py` works and is the
 obvious addition.
+
+### Releasing
+
+A release is a tag, and nothing else: no commit bumps a version first. Pushing
+`vX.Y.Z` to GitHub runs `.github/workflows/release.yml`:
+
+1. **Check.** The tag's version is stamped into the package
+   (`python -m tools.stamp_version vX.Y.Z` writes it into `tm/__init__.py` and
+   `pyproject.toml`), then `make check` runs. A failure publishes nothing.
+2. **Image.** `ghcr.io/<owner>/torrent-manager` for `linux/amd64` and `linux/arm64`,
+   tagged `X.Y.Z`, `X.Y`, `X` (not for 0.x) and `latest`, labelled with the commit;
+   `tm version` in it says `X.Y.Z` and the commit.
+3. **GitHub release** for the tag, once the image is pushed: the wheel and the source
+   archive attached, the `docker pull` line, and every commit since the previous
+   `v*.*.*` tag.
+
+```console
+$ git tag v0.6.1 && git push github v0.6.1
+```
+
+The version in the source is a placeholder between releases; a build from a checkout
+says `0.1.0`.
+
+The `Dockerfile` builds the wheel into a virtualenv and copies only that into a slim
+Python image; `.dockerignore` is an allowlist — `pyproject.toml`, `README.md` and `tm/` —
+so a local `tm.db`, its key or a backup can never be built into an image.
+`docker build -t tm .` builds the same image locally.
