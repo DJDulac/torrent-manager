@@ -29,7 +29,7 @@ from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.cli import EXIT_AUTH, EXIT_CONFIG, _register_subcommands, app
 from tm.config import Config
-from tm.models import Tracker
+from tm.models import Tracker, TrackerStats
 from tm.qbit import Pool
 from tm.sites import SiteError, parse_number, parse_size
 from tm.sites.unit3d import parse_cookie
@@ -1473,3 +1473,35 @@ async def test_a_reading_typed_in_by_hand(api: httpx.AsyncClient, tracker: int) 
 
     for bad in ({}, {"ratio": -1}, {"uploaded": GIB}, {"ratio": 1, "at": now() + 7 * 86400}):
         assert (await api.post("/api/v1/trackers/site/stats", json=bad)).status_code == 422, bad
+
+
+async def test_a_hand_typed_reading_is_projected_with_the_traffic_since(
+    store: Store, tracker: int
+) -> None:
+    from tm.store.history import RollupPoint
+
+    base = (now() // 3600) * 3600 - 10 * 3600
+    await store.record_site_stats(
+        tracker,
+        TrackerStats(at=base + 60, uploaded=10 * GIB, downloaded=5 * GIB, ratio=2.0),
+        from_site=False,
+    )
+    # Running totals: two rises, then a removed torrent lowers them.
+    for i, (up, down) in enumerate([(100, 50), (102, 51), (90, 40), (91, 40)]):
+        await store.write_rollup_at(
+            "tracker",
+            tracker,
+            base + i * 3600,
+            RollupPoint(uploaded=up * GIB, downloaded=down * GIB),
+        )
+    listed = {t.id: t for t in await store.list_trackers()}[tracker]
+    estimate = listed.ratio_estimate
+    assert estimate is not None and listed.site_stats is not None and listed.site_stats.manual
+    assert (estimate.gained_uploaded, estimate.gained_downloaded) == (3 * GIB, GIB)
+    assert estimate.ratio == round(13 / 6, 3)
+
+    # A reading from the site, or one with no volumes, is shown as it is.
+    await store.record_site_stats(tracker, TrackerStats(at=now(), uploaded=GIB, downloaded=GIB))
+    assert {t.id: t for t in await store.list_trackers()}[tracker].ratio_estimate is None
+    await store.record_site_stats(tracker, TrackerStats(at=now() + 1, ratio=1.0), from_site=False)
+    assert {t.id: t for t in await store.list_trackers()}[tracker].ratio_estimate is None
