@@ -9,9 +9,10 @@
 //   chart impersonates a series, and a series colour on a status
 //   impersonates a state.
 //
-//   Up and down throughput are two tiles, never one chart with two
+//   Live up and down speeds are two tiles, never one chart with two
 //   y-scales. Two measures of different magnitude on one plot invent a
-//   correlation that is not in the data.
+//   correlation that is not in the data. Hourly upload and download share
+//   one chart because they share one byte axis.
 
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
@@ -104,13 +105,15 @@ function renderRangeControls() {
 
 function render(data) {
   const totals = data.totals || {};
-  const perHour = hourlyDeltas(data.series || []);
+  const perHour = hourlyDeltas(data.series || [], 'uploaded');
+  const downPerHour = hourlyDeltas(data.series || [], 'downloaded');
   const uploadedInRange = perHour.reduce((n, p) => n + p.value, 0);
+  const downloadedInRange = downPerHour.reduce((n, p) => n + p.value, 0);
 
   fill($('#overview-body'),
     heroCard(data, totals),
     tilesCard(data, totals, perHour, uploadedInRange),
-    throughputCard(perHour, uploadedInRange, data.range),
+    throughputCard(perHour, downPerHour, uploadedInRange, downloadedInRange, data.range),
     distributionCard(totals),
     attentionCard(totals),
     instancesCard(data),
@@ -182,14 +185,18 @@ function tilesCard(data, totals, perHour, uploadedInRange) {
 
 // ── Throughput ────────────────────────────────────────────────────────────
 
-function throughputCard(perHour, uploadedInRange, rangeKey) {
+function throughputCard(upPerHour, downPerHour, uploadedInRange, downloadedInRange, rangeKey) {
   return el('div', { class: 'card viz' },
-    el('h2', {}, 'Upload per hour'),
+    el('h2', {}, 'Upload and download per hour'),
     el('p', { class: 'hint' },
-      `${fmt.bytes(uploadedInRange)} uploaded over ${rangeLabel(rangeKey)}, `
-      + 'from the hourly rollups. Counters that go backwards — a recheck, a '
-      + 'removal, a statistics reset — are read as zero rather than as a spike.'),
-    timeSeries(perHour, {
+      `${fmt.bytes(uploadedInRange)} uploaded and ${fmt.bytes(downloadedInRange)} downloaded `
+      + `over ${rangeLabel(rangeKey)}, from the hourly rollups. Counters that go backwards — `
+      + 'a recheck, a removal, a statistics reset — are read as zero rather than as a spike.'),
+    timeSeries([
+      { key: 'uploaded', label: 'Uploaded', points: upPerHour },
+      { key: 'downloaded', label: 'Downloaded', points: downPerHour },
+    ], {
+      title: 'Upload and download per hour',
       valueLabel: (v) => fmt.bytes(v),
       timeLabel: (t, long) => formatHour(t, long, rangeKey),
     }));
@@ -197,12 +204,12 @@ function throughputCard(perHour, uploadedInRange, rangeKey) {
 
 /** Difference the cumulative rollups into per-hour throughput, clamping
     negatives: the totals come from the instances, and they reset. */
-function hourlyDeltas(series) {
+function hourlyDeltas(series, field) {
   const out = [];
   for (let i = 1; i < series.length; i += 1) {
     out.push({
       t: series[i].t,
-      value: Math.max(0, series[i].uploaded - series[i - 1].uploaded),
+      value: Math.max(0, (series[i][field] || 0) - (series[i - 1][field] || 0)),
     });
   }
   return out;
