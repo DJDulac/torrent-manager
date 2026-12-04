@@ -380,10 +380,10 @@ export function ratioAxis(max, targetLines = 4) {
 export function ratioChart(points, {
   height = 190, compact = false, timeLabel, name = 'Ratio', tableLabel = 'Show as a table',
 } = {}) {
-  const data = points.filter((p) => p.value !== null && p.value !== undefined);
+  const data = points.filter((p) => p.value !== null && p.value !== undefined).map(capped);
   if (data.length < 2) {
     return el('p', { class: 'hint' }, data.length
-      ? `One reading so far (${data[0].value.toFixed(2)}): the line starts with the next one.`
+      ? `One reading so far (${ratioText(data[0].value)}): the line starts with the next one.`
       : 'No reading with a ratio yet.');
   }
   const required = [...data].reverse().find((p) => p.required)?.required || 0;
@@ -416,7 +416,7 @@ export function ratioChart(points, {
     const chart = svg('svg', {
       viewBox: `0 0 ${width} ${height}`, width: '100%', height,
       role: 'img',
-      'aria-label': `${name}: ${latest.toFixed(2)} now, from ${data[0].value.toFixed(2)} `
+      'aria-label': `${name}: ${ratioText(latest)} now, from ${ratioText(data[0].value)} `
         + `${timeLabel(data[0].t, true)}${required ? `; ${required} required` : ''}.`,
     },
       svg('g', { class: 'grid' }, axis.ticks.map((t) => svg('line', {
@@ -439,7 +439,7 @@ export function ratioChart(points, {
       svg('path', { class: 'line', d: line }),
       crosshair,
       svg('circle', { class: below ? 'end-dot below' : 'end-dot', cx: endX, cy: endY, r: 4 }),
-      svg('text', { class: 'end-label', x: endX + 8, y: endY + 4 }, latest.toFixed(2)),
+      svg('text', { class: 'end-label', x: endX + 8, y: endY + 4 }, ratioText(latest)),
       cursor,
       svg('rect', { class: 'hit', x: margin.left, y: margin.top, width: plotW, height: plotH }));
 
@@ -455,7 +455,7 @@ export function ratioChart(points, {
       for (const [k, v] of [['x1', cx], ['x2', cx], ['opacity', 1]]) crosshair.setAttribute(k, v);
       for (const [k, v] of [['cx', cx], ['cy', cy], ['opacity', 1]]) cursor.setAttribute(k, v);
       fill(tooltip,
-        el('div', { class: 'value' }, data[i].value.toFixed(2)),
+        el('div', { class: 'value' }, ratioText(data[i].value)),
         el('div', { class: 'when' }, timeLabel(data[i].t, true)));
       tooltip.hidden = false;
       const box = chart.getBoundingClientRect();
@@ -494,7 +494,7 @@ export function ratioChart(points, {
 
   return el('div', { class: 'viz' }, root,
     tableView(tableLabel, ['Read', 'Ratio', 'Required'],
-      data.slice().reverse().map((p) => [timeLabel(p.t, true), p.value.toFixed(2), p.required ? String(p.required) : '—'])));
+      data.slice().reverse().map((p) => [timeLabel(p.t, true), ratioText(p.value), p.required ? String(p.required) : '—'])));
 }
 
 // ── Ratios of every tracker, on one log scale ─────────────────────────────
@@ -532,11 +532,38 @@ const ratioLabel = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replac
     the five with the lowest ratio now, the ones worth watching; the legend
     picks others. A ratio of 0 has no place on a log scale and is left out
     of the line. */
+/** Nothing downloaded makes the site's ratio infinite, which a chart cannot
+    place; it is drawn as if 1 GiB had been downloaded instead. */
+const NOTHING_DOWNLOADED_AS = 1024 ** 3;
+
+export function ratioOf(s) {
+  if (s.ratio !== null && s.ratio !== undefined) return s.ratio;
+  if (s.downloaded === 0 && s.uploaded > 0) return s.uploaded / NOTHING_DOWNLOADED_AS;
+  return null;
+}
+
+/** Ratios above this are drawn at it: a tracker at 150 would otherwise
+    squash every other line into the bottom of the chart. */
+export const RATIO_CAP = 25;
+
+function capped(p) {
+  return p && p.value > RATIO_CAP ? { ...p, value: RATIO_CAP } : p;
+}
+
+function ratioText(v) {
+  return v >= RATIO_CAP ? `≥${RATIO_CAP}` : v.toFixed(2);
+}
+
+/** An estimated ratio reads "≈"; one at the cap already says it is a bound. */
+function approxRatio(v, estimated) {
+  return v >= RATIO_CAP ? ratioText(v) : `${estimated ? '≈' : ''}${ratioText(v)}`;
+}
+
 export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show as a table' } = {}) {
   const lines = series
-    .map((s) => ({ ...s, data: s.points.filter((p) => p.value > 0) }))
+    .map((s) => ({ ...s, data: s.points.filter((p) => p.value > 0).map(capped) }))
     .filter((s) => s.data.length)
-    .map((s) => ({ ...s, estimate: s.estimate && s.estimate.value > 0 ? s.estimate : null }));
+    .map((s) => ({ ...s, estimate: s.estimate && s.estimate.value > 0 ? capped(s.estimate) : null }));
   if (!lines.length) return el('p', { class: 'hint' }, 'No reading with a ratio yet.');
   const latest = (s) => (s.estimate ? s.estimate.value : s.data[s.data.length - 1].value);
   const ends = (s) => (s.estimate ? [...s.data, s.estimate] : s.data);
@@ -581,7 +608,7 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
     const chart = svg('svg', {
       viewBox: `0 0 ${width} ${height}`, width: '100%', height, role: 'img',
       'aria-label': `Ratio of ${lines.length} trackers on their sites, on a log scale: `
-        + lines.map((s) => `${s.name} ${latest(s).toFixed(2)}`).join(', ') + '.',
+        + lines.map((s) => `${s.name} ${ratioText(latest(s))}`).join(', ') + '.',
     },
       svg('g', { class: 'grid' }, ticks.map((v) => svg('line', {
         x1: margin.left, x2: margin.left + plotW, y1: y(v), y2: y(v),
@@ -660,7 +687,7 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
         el('div', { class: 'when' }, timeLabel(t)),
         rows.map(({ s, v, estimated }) => el('div', { class: 'row' },
           el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
-          el('span', {}, s.name), el('b', {}, `${estimated ? '≈' : ''}${v.toFixed(2)}`))));
+          el('span', {}, s.name), el('b', {}, approxRatio(v, estimated)))));
       tooltip.hidden = !rows.length;
       tooltip.style.left = `${Math.min(Math.max((x(t) / width) * box.width + 12, 0), box.width - 200)}px`;
       tooltip.style.top = '8px';
@@ -683,7 +710,7 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
       },
         el('span', { class: 'swatch', style: `background: ${colourOf(s)}` }),
         el('span', { class: 'name' }, s.name),
-        el('b', {}, `${s.estimate ? '≈' : ''}${latest(s).toFixed(2)}`),
+        el('b', {}, approxRatio(latest(s), s.estimate)),
         below(s) ? el('span', { class: 'needs' }, `▲ needs ${s.required}`) : null);
       item.addEventListener('click', () => {
         picked = on ? picked.filter((k) => k !== s.key) : [...picked, s.key].slice(-SLOTS);
@@ -728,7 +755,7 @@ export function ratioLines(series, { height = 240, timeLabel, tableLabel = 'Show
     tableView(tableLabel, ['Tracker', 'Now', 'Lowest', 'Highest', 'Required'],
       lines.slice().sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
         const vs = s.data.map((p) => p.value);
-        return [s.name, latest(s).toFixed(2), Math.min(...vs).toFixed(2), Math.max(...vs).toFixed(2),
+        return [s.name, ratioText(latest(s)), ratioText(Math.min(...vs)), ratioText(Math.max(...vs)),
           s.required ? String(s.required) : '—'];
       })));
   return root;

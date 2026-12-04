@@ -16,7 +16,7 @@
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import { distribution, meter, ratioLines, tableView, tile, timeSeries } from './viz.js';
+import { distribution, meter, ratioLines, ratioOf, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -361,14 +361,14 @@ function trackersCard() {
 function daily(readings) {
   const days = new Map();
   for (const s of readings) {
-    if (s.ratio === null || s.ratio === undefined) continue;
+    if (ratioOf(s) === null) continue;
     const noon = new Date(s.at * 1000);
     noon.setHours(12, 0, 0, 0);
     const t = noon.getTime() / 1000;
     const kept = days.get(t);
     if (!kept || s.at >= kept.at) days.set(t, s);
   }
-  return [...days].sort(([a], [b]) => a - b).map(([t, s]) => ({ t, value: s.ratio }));
+  return [...days].sort(([a], [b]) => a - b).map(([t, s]) => ({ t, value: ratioOf(s) }));
 }
 
 /** Every tracker's ratio on one chart, on a log scale: ratios run from
