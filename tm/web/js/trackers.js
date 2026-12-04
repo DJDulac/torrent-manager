@@ -301,6 +301,15 @@ function overlapMatrix(data) {
 const IDLE_SHOWN = 25;
 const IDLE_WINDOWS = [['14d', '14 days'], ['30d', '30 days'], ['90d', '90 days']];
 let idleWindow = '14d';
+let idleData = null;
+let idleSort = { key: 'size', desc: true };
+
+const IDLE_SORTS = {
+  name: (c) => c.name.toLowerCase(),
+  size: (c) => c.size,
+  uploaded: (c) => c.uploaded,
+  trackers: (c) => c.trackers.join(', ').toLowerCase(),
+};
 
 /** What takes room and earns nothing: contents that uploaded under 1% of
     their size over the window, largest first. Nothing is removed from
@@ -314,10 +323,41 @@ export async function loadIdle() {
     card.hidden = true;
     return;
   }
+  idleData = data;
+  renderIdle();
+}
+
+function sortIdle(key) {
+  // A text column reads best A to Z first, a figure largest first.
+  idleSort = idleSort.key === key
+    ? { key, desc: !idleSort.desc }
+    : { key, desc: key === 'size' || key === 'uploaded' };
+  renderIdle();
+}
+
+function idleHeader(key, label, num) {
+  const sorted = idleSort.key === key;
+  return el('th', {
+    class: `sortable${num ? ' num' : ''}`,
+    'aria-sort': sorted ? (idleSort.desc ? 'descending' : 'ascending') : null,
+    tabindex: 0,
+    onClick: () => sortIdle(key),
+    onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sortIdle(key); } },
+  }, label);
+}
+
+function renderIdle() {
+  const card = $('#idle-card');
+  const data = idleData;
   card.hidden = false;
   const days = Math.round(data.window_seconds / 86400);
   const short = data.history_days < days;
-  const rows = data.items.slice(0, IDLE_SHOWN);
+  const value = IDLE_SORTS[idleSort.key];
+  const rows = data.items.slice().sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    const order = x < y ? -1 : x > y ? 1 : 0;
+    return idleSort.desc ? -order : order;
+  }).slice(0, IDLE_SHOWN);
   fill(card,
     el('h2', {}, 'Idle content'),
     el('div', { class: 'viz-filters' },
@@ -334,14 +374,17 @@ export async function loadIdle() {
       + 'still owing seed time to a tracker.'
       + (short ? ` Daily history only goes back ${fmt.plural(data.history_days, 'day')} so far, `
         + 'so the upload is measured over that.' : '')),
-    rows.length ? el('div', { class: 'table-scroll' }, el('table', { class: 'grid' },
+    rows.length ? el('div', { class: 'table-scroll' }, el('table', { class: 'grid idle' },
+      el('colgroup', {},
+        el('col', {}), el('col', { class: 'w-size' }), el('col', { class: 'w-up' }),
+        el('col', { class: 'w-trackers' })),
       el('thead', {}, el('tr', {},
-        el('th', {}, 'Content'),
-        el('th', { class: 'num' }, 'Size'),
-        el('th', { class: 'num' }, `Uploaded, ${days} days`),
-        el('th', {}, 'Trackers'))),
+        idleHeader('name', 'Content'),
+        idleHeader('size', 'Size', true),
+        idleHeader('uploaded', `Uploaded, ${days} days`, true),
+        idleHeader('trackers', 'Trackers'))),
       el('tbody', {}, rows.map((c) => el('tr', {},
-        el('td', {},
+        el('td', { title: c.name },
           c.content_key
             ? el('a', {
               href: router.href('torrents', { query: new URLSearchParams({ content_key: c.content_key }) }),
@@ -354,10 +397,10 @@ export async function loadIdle() {
             : null),
         el('td', { class: 'num' }, fmt.bytes(c.size)),
         el('td', { class: 'num' }, c.uploaded ? fmt.bytes(c.uploaded) : '0'),
-        el('td', {}, c.trackers.join(', ') || '—')))))) : null,
+        el('td', { title: c.trackers.join(', ') }, c.trackers.join(', ') || '—')))))) : null,
     data.idle > IDLE_SHOWN
       ? el('p', { class: 'hint', style: 'margin-top:var(--sp-3)' },
-        `The ${IDLE_SHOWN} largest shown, of ${data.idle}.`)
+        `The first ${IDLE_SHOWN} shown, of ${data.idle}.`)
       : null);
 }
 

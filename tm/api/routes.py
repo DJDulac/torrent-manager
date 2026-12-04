@@ -381,7 +381,7 @@ async def idle(request: Request, deps: DepsDep) -> dict[str, Any]:
         "size": measured_size,
         "idle": len(contents),
         "idle_size": sum(c.size for c in contents),
-        "items": [c.as_json() for c in contents[:100]],
+        "items": [c.as_json() for c in contents],
     }
 
 
