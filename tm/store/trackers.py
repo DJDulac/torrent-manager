@@ -134,6 +134,8 @@ class IdleContent:
     trackers: list[str]
     #: Some torrent of it still owes its tracker seeding.
     obligation: bool
+    #: Every torrent carrying it, so the UI can act on the content.
+    refs: list[TorrentRef] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -144,6 +146,7 @@ class IdleContent:
             "torrents": self.torrents,
             "trackers": self.trackers,
             "obligation": self.obligation,
+            "refs": [r.model_dump() for r in self.refs],
         }
 
 
@@ -396,6 +399,7 @@ class TrackerQueries(StoreBase):
             entry.size = max(entry.size, size)
             entry.uploaded += grown.get((instance_id, infohash), 0)
             entry.torrents += 1
+            entry.refs.append(TorrentRef(instance=instance_id, hash=infohash))
             if tracker and tracker not in entry.trackers:
                 entry.trackers.append(tracker)
             entry.obligation = entry.obligation or risk not in ("", "none")
