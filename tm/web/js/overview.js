@@ -388,13 +388,21 @@ function ratiosCard() {
       + 'or use Refresh now on a tracker\'s page.'));
     return card;
   }
+  const now = Math.floor(Date.now() / 1000);
   card.append(ratioLines(lastRatios.map((k) => {
     const latest = k.readings[k.readings.length - 1];
+    const points = daily(k.readings);
+    // A hand-typed reading is projected to now; drawn dashed until the
+    // next reading replaces it.
+    const e = cached.trackers.find((t) => t.slug === k.slug)?.ratio_estimate;
+    const last = points[points.length - 1];
+    const estimate = e && e.ratio > 0 && last && now > last.t ? { t: now, value: e.ratio } : null;
     return {
       key: k.slug,
       name: k.name,
       required: latest.required_ratio || 0,
-      points: daily(k.readings),
+      points,
+      estimate,
     };
   }), { timeLabel: fmt.day }));
   return card;
