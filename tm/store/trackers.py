@@ -189,6 +189,11 @@ class TrackerQueries(StoreBase):
         self.bump_revision()
         return tracker_id
 
+    async def prowlarr_slugs(self) -> dict[int, str]:
+        """The slug each Prowlarr indexer is already stored under."""
+        rows = await self.fetch_all("SELECT prowlarr_id, slug FROM trackers WHERE prowlarr_id > 0")
+        return {int(prowlarr_id): slug for prowlarr_id, slug in rows}
+
     async def delete_tracker(self, slug: str) -> None:
         """Remove a tracker.
 
