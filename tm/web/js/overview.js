@@ -112,7 +112,7 @@ function render(data) {
 
   fill($('#overview-body'),
     heroCard(data, totals),
-    tilesCard(data, totals, perHour, uploadedInRange),
+    tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange),
     throughputCard(perHour, downPerHour, uploadedInRange, downloadedInRange, data.range),
     distributionCard(totals),
     attentionCard(totals),
@@ -142,7 +142,7 @@ function heroCard(data, totals) {
 
 // ── Tiles ─────────────────────────────────────────────────────────────────
 
-function tilesCard(data, totals, perHour, uploadedInRange) {
+function tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange) {
   const enabled = data.poll.instances_enabled || 0;
   const ok = data.poll.instances_ok || 0;
   const fraction = enabled > 0 ? ok / enabled : 1;
@@ -160,6 +160,9 @@ function tilesCard(data, totals, perHour, uploadedInRange) {
       tile({
         label: 'Downloaded',
         value: fmt.bytes(totals.downloaded || 0),
+        delta: `+${fmt.bytes(downloadedInRange)} in ${rangeLabel(data.range)}`,
+        deltaDirection: downloadedInRange > 0 ? 'up' : '',
+        trend: downPerHour.map((p) => p.value),
       }),
       tile({
         label: 'Upload now',
