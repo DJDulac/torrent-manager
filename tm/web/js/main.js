@@ -16,6 +16,7 @@ import * as trackerSettings from './tracker-settings.js';
 import * as trackersPage from './trackers.js';
 import * as overview from './overview.js';
 import * as content from './content.js';
+import * as crossSeed from './cross-seed.js';
 import * as libraryAdmin from './library-admin.js';
 import * as library from './library.js';
 import * as imagePolicy from './image-policy.js';
@@ -75,6 +76,7 @@ async function init() {
   // A restarted server: instances, trackers and the summary may all have
   // moved while it was down.
   stream.onReconnect(() => refreshReference());
+  stream.onCrossSeed(() => crossSeed.refresh());
   stream.onContent(() => {
     // Only the scan banner needs to move; re-rendering the whole list
     // under the operator would be worse than a slightly stale count.
@@ -120,9 +122,12 @@ async function applyRoute(route) {
     if (tab === 'library' || tab === 'tmdb') libraryAdmin.refresh();
     if (tab === 'audit') refreshAudit();
     if (tab === 'images') imagePolicy.renderSettings();
+    if (tab === 'cross-seed') crossSeed.renderSettings();
+    if (tab === 'instances') crossSeed.renderSsh(instances);
     if (tab === 'trackers') trackerSettings.show(route.param.split('/').slice(1).join('/'));
   }
   if (route.view === 'content') content.load({ open: route.param });
+  if (route.view === 'cross-seed') crossSeed.load();
   if (route.view === 'library') library.load(route.param, route.query);
 
   // The drawer follows the query rather than the path: it overlays the

@@ -43,6 +43,8 @@ class Deps:
     tmdb: Any = None
     # Reads your stats on tracker sites; see tm.sites.worker.
     sites: Any = None
+    # Finds held content on other trackers; see tm.crossseed.worker.
+    crossseed: Any = None
 
     async def aclose(self) -> None:
         """Release everything this owns, in dependency order.

@@ -33,7 +33,7 @@ __all__ = ["APP_ROUTES", "asset_root", "is_app_route", "static_handler"]
 #:
 #: A test keeps this list in step with the frontend's own router.
 APP_ROUTES = frozenset(
-    {"overview", "torrents", "library", "trackers", "content", "search", "settings"}
+    {"overview", "torrents", "library", "trackers", "content", "search", "cross-seed", "settings"}
 )
 
 

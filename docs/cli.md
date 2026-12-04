@@ -75,6 +75,12 @@ $ tm instance add    --name seedbox-nl --url https://box.example:8080 --username
 $ tm instance edit   seedbox-nl --poll-interval 10s --enabled=false
 $ tm instance test   seedbox-nl
 $ tm instance remove seedbox-nl [--purge]
+$ tm instance ssh key                               # tm's public key, for authorized_keys
+$ tm instance ssh set seedbox-nl --host seedbox.example --user tm \
+    --map "/downloads => /mnt/pool/downloads" --data-root /downloads/library \
+    --link-dir /downloads/cross-seed
+$ tm instance ssh test seedbox-nl                   # records the host key; checks the folders
+$ tm instance ssh show seedbox-nl
 ```
 
 `add` and `edit` prompt for the password interactively. `test` performs the same check as
@@ -158,6 +164,19 @@ already — two scanners are safe, since the writes are idempotent, but they dup
 work — and `--force` overrides that.
 
 See [content.md](content.md) for what the scan costs and why it is pausable.
+
+### `tm cross-seed`
+
+Finds held content on other trackers. See [cross-seed.md](cross-seed.md).
+
+```console
+$ tm cross-seed run -t blutopia -t aither [-i seedbox-nl] [-c tv] [--data] [--again] [--foreground]
+$ tm cross-seed status | pause | resume | cancel
+$ tm cross-seed matches [--state pending]
+$ tm cross-seed approve 12 13 | reject 15
+$ tm cross-seed settings [--auto-proven/--no-auto-proven] [--label none|tag|category|both] \
+    [--tag cross-seed] [--category xseed] [--delay 30] [--research-days 7] [--min-size-mib 50]
+```
 
 ### `tm library`
 

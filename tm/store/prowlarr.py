@@ -169,4 +169,6 @@ SEALED = (
     ("tracker_uploads", "tracker_id", "announce_enc", "upload"),
     ("tracker_accounts", "tracker_id", "secret_enc", "tracker-account"),
     ("tracker_accounts", "tracker_id", "session_enc", "tracker-session"),
+    ("cross_seed_matches", "id", "torrent_enc", "cross-seed-torrent"),
+    ("ssh_identity", "id", "private_enc", "ssh-key"),
 )

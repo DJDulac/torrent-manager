@@ -206,6 +206,12 @@ POST   /api/v1/instances                 create (tests connectivity first)
 PUT    /api/v1/instances/{id}            update
 DELETE /api/v1/instances/{id}            removes the instance and its mirrored rows
 POST   /api/v1/instances/{id}/test       re-run the connectivity check
+GET    /api/v1/instances/{id}/ssh        how tm reaches its storage: host, port, user, mappings, data_roots,
+                                         link_dir, host_key (recorded by a test)
+PUT    /api/v1/instances/{id}/ssh        {host, port, user, mappings, data_roots, link_dir}; an empty host forgets it
+POST   /api/v1/instances/{id}/ssh/test   connect (recording the host key), check data roots and that the link
+                                         folder takes hardlinks: {ok, host_key, checks: [{name, ok, detail}]}
+GET    /api/v1/ssh/key                   tm's public key, for authorized_keys; made the first time it is asked for
 GET    /api/v1/instances/{id}/preferences  save paths, categories, tags, speed limits
 
 GET    /api/v1/trackers                  with torrent counts, totals, risk rollup
@@ -454,6 +460,26 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 
 Errors add three codes: `validation` (422) for content filed on a top-level category and
 the like; `tmdb_not_configured` (503); `tmdb_error` (502).
+
+## Cross-seed
+
+See [cross-seed.md](cross-seed.md). A match's `.torrent` is never served.
+
+```
+GET    /api/v1/cross-seed                the run going, the last runs, the trackers a run can search,
+                                         match counts by state, ssh_instances, running (the worker is up)
+GET    /api/v1/cross-seed/settings       auto_proven, partial, partial_threshold, small_file_bytes,
+PUT    /api/v1/cross-seed/settings       size_tolerance, delay_s, research_days, min_size_bytes, label, tag, category
+POST   /api/v1/cross-seed/runs           {trackers: [slug], instances?, categories?, torrents?, data?, again?} → 201;
+                                         422 for a tracker Prowlarr cannot search, or a run already going
+GET    /api/v1/cross-seed/runs/{id}      the run, and what became of each content it looked at
+POST   /api/v1/cross-seed/runs/{id}/pause | /resume | /cancel
+GET    /api/v1/cross-seed/matches?state=&run=&limit=   matches, newest first; state repeats
+POST   /api/v1/cross-seed/matches/approve  {ids} — pending, failed or rejected → approved: added, rechecked
+POST   /api/v1/cross-seed/matches/reject   {ids}; both answer {changed, unchanged}
+```
+
+The stream sends `cross_seed` when a run moves on or a match changes.
 
 ## `GET /api/v1/events` — SSE stream
 

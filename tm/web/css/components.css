@@ -438,3 +438,26 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .wb-steps { margin: var(--sp-2) 0; padding-left: var(--sp-5); }
 .wb-steps li { overflow-wrap: anywhere; margin-bottom: var(--sp-1); }
 .workbench details pre { max-height: 20rem; overflow: auto; }
+
+/* Cross-seed */
+.cs-start fieldset { border: 0; padding: 0; margin: 0 0 var(--sp-3); }
+.cs-start legend { font-weight: 600; margin-bottom: var(--sp-1); }
+.cs-choices { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.cs-progress .cs-bar { height: 8px; border-radius: 4px; background: var(--bg-sunken); overflow: hidden; }
+.cs-progress .cs-bar span { display: block; height: 100%; background: var(--accent); }
+.cs-kind.cs-proven { background: var(--ok-soft); color: var(--ok); }
+.cs-kind.cs-exact { background: var(--info-soft); color: var(--info); }
+.cs-kind.cs-partial { background: var(--warn-soft); color: var(--warn); }
+.cs-evidence { margin-top: var(--sp-1); font-size: var(--fs-sm); }
+.cs-evidence ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); overflow-wrap: anywhere; }
+.cs-row-actions { white-space: nowrap; }
+.cs-state-seeding { color: var(--ok); }
+.cs-state-failed { color: var(--danger); }
+#cross-seed-settings h3 { margin: var(--sp-4) 0 var(--sp-2); font-size: var(--fs-md); }
+#cross-seed-settings .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--sp-2) var(--sp-3); }
+#instance-ssh .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--sp-2) var(--sp-3); }
+#instance-ssh pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ssh-checks { list-style: none; padding: 0; margin: var(--sp-2) 0 0; }
+.ssh-checks li { overflow-wrap: anywhere; }
+.ssh-checks li.ok b { color: var(--ok); }
+.ssh-checks li.bad b { color: var(--danger); }

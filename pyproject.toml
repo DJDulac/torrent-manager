@@ -35,6 +35,9 @@ dependencies = [
     "guessit>=3.8",
     # Parses multipart uploads: .torrent files added from the web UI.
     "python-multipart>=0.0.9",
+    # SFTP to an instance's storage, for cross-seed: listing data folders and
+    # making hardlinks. EPL-2.0 or GPL-2.0+, used unmodified as a library.
+    "asyncssh>=2.14",
 ]
 
 [project.optional-dependencies]

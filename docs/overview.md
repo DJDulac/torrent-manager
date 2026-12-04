@@ -28,6 +28,9 @@ anything about trackers beyond an announce URL.
    chosen instance, with category, tags and save path picked at grab time.
 5. **Controls.** Fans write actions — start/stop, recheck, reannounce, delete, category,
    tags, move, limits — back out to the owning instance.
+7. **Cross-seeds.** Searches the trackers you choose for content you already hold, and
+   adds what it finds pointed at your data — proven matches on their own, the others
+   once you approve and a recheck agrees. See [cross-seed.md](cross-seed.md).
 6. **Organises.** Files what you hold — and a catalogue of what you have tracked — into a
    tracker-style library: categories, one row per title, and for each title which
    trackers have it, which you ignore, and which do not. See [library.md](library.md).
@@ -45,8 +48,10 @@ finish, and each is a separate, mature tool already.
 - **Not an RSS or automation engine.** No auto-download rules; qBittorrent and the *arr
   stack already do this. Torrent Manager is interactive.
 - **Not a BitTorrent client.** It never speaks the BitTorrent protocol, never listens for
-  peers, and never touches torrent data itself. Every byte of file I/O belongs to
-  qBittorrent.
+  peers, and never reads or writes torrent data itself: every byte of it belongs to
+  qBittorrent. The one exception is narrow and opt-in — [cross-seed](cross-seed.md), given
+  SSH to an instance's storage, lists folders and makes hardlinks in a link folder you
+  name; it never modifies, moves or deletes your files, and removes only links it made.
 - **Not multi-tenant.** One operator, one account. No roles, no per-user visibility.
 - **Not an uploader.** It reads your own stats on a tracker's website when you give it
   an account there — Gazelle and UNIT3D sites, once a day; see

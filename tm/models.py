@@ -911,3 +911,131 @@ def state_group(state: str) -> str:
 def active(state: str) -> bool:
     """Whether a state means the torrent is doing something a tracker sees."""
     return state_group(state) in ("downloading", "seeding")
+
+
+# ── Cross-seed ───────────────────────────────────────────────────────────
+
+#: How a release found on another tracker compares with what is held.
+#: proven: the same piece hashes — byte-identical, nothing to check.
+#: exact: the same files at the same sizes; a recheck decides.
+#: partial: most of it, small files missing or extra; needs hardlinks.
+MATCH_PROVEN = "proven"
+MATCH_EXACT = "exact"
+MATCH_PARTIAL = "partial"
+MATCH_NONE = "none"
+
+MATCH_PENDING = "pending"
+MATCH_APPROVED = "approved"
+MATCH_REJECTED = "rejected"
+MATCH_INJECTING = "injecting"
+MATCH_CHECKING = "checking"
+MATCH_SEEDING = "seeding"
+MATCH_FAILED = "failed"
+MATCH_NO_MATCH = "no_match"
+MATCH_STATES = (
+    MATCH_PENDING,
+    MATCH_APPROVED,
+    MATCH_REJECTED,
+    MATCH_INJECTING,
+    MATCH_CHECKING,
+    MATCH_SEEDING,
+    MATCH_FAILED,
+    MATCH_NO_MATCH,
+)
+
+RUN_RUNNING = "running"
+RUN_PAUSED = "paused"
+RUN_CANCELLED = "cancelled"
+RUN_DONE = "done"
+RUN_FAILED = "failed"
+
+LABELS = ("none", "tag", "category", "both")
+
+
+class CrossSeedSettings(APIModel):
+    """How cross-seed runs search, what they add on their own, and how what
+    they add is labelled in qBittorrent."""
+
+    auto_proven: bool = True
+    partial: bool = False
+    partial_threshold: float = 0.98
+    small_file_bytes: int = 1024 * 1024
+    size_tolerance: float = 0.02
+    delay_s: int = 30
+    research_days: int = 7
+    min_size_bytes: int = 50 * 1024 * 1024
+    label: str = "tag"
+    tag: str = "cross-seed"
+    category: str = "cross-seed"
+
+
+class CrossSeedFilters(APIModel):
+    """What a run looks at: torrents (of these instances and categories;
+    empty is every one), and the data folders of instances with SSH."""
+
+    instances: list[int] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    torrents: bool = True
+    data: bool = False
+
+
+class CrossSeedRun(APIModel):
+    id: int = 0
+    state: str = RUN_RUNNING
+    trackers: list[int] = Field(default_factory=list)
+    filters: CrossSeedFilters = Field(default_factory=CrossSeedFilters)
+    again: bool = False
+    position: int = 0
+    total: int = 0
+    searched: int = 0
+    skipped: int = 0
+    found: int = 0
+    error: str = omit_empty("")
+    started_at: int = 0
+    finished_at: int = omit_empty(0)
+
+
+class CrossSeedMatch(APIModel):
+    """A release on another tracker, and how it compares with what is held.
+    Its .torrent never leaves the store."""
+
+    id: int = 0
+    run_id: int = omit_empty(0)
+    source_key: str = ""
+    instance: int = 0
+    instance_name: str = omit_empty("")
+    source_hash: str = omit_empty("")
+    source_name: str = ""
+    save_path: str = ""
+    tracker: TrackerRef | None = omit_empty(None)
+    title: str = ""
+    size: int = 0
+    infohash: str = omit_empty("")
+    kind: str = MATCH_NONE
+    renamed: bool = False
+    state: str = MATCH_PENDING
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    error: str = omit_empty("")
+    created_at: int = 0
+    updated_at: int = 0
+
+
+class InstanceSSH(APIModel):
+    """How tm reaches an instance's storage over SSH. Paths are written as
+    qBittorrent sees them; ``mappings`` says where that is on the host."""
+
+    host: str = ""
+    port: int = 22
+    user: str = ""
+    #: One "qBittorrent path => host path" per line.
+    mappings: str = ""
+    #: Folders whose entries are looked for on other trackers, one a line.
+    data_roots: str = ""
+    #: Where hardlinks for partial matches go: on the data's filesystem.
+    link_dir: str = ""
+    #: The host key recorded on the first successful test; read-only.
+    host_key: str = ""
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.host and self.user)

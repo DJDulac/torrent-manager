@@ -1499,3 +1499,170 @@ def test_a_tracker_gets_an_identity_of_its_own(browser: object, server: dict[str
         assert client.get(f"/api/v1/trackers/{slug}/account").json()["identity"] is None
     assert not problems, "\n".join(problems)
     page.context.close()
+
+
+def test_the_cross_seed_page(browser: object, server: dict[str, str]) -> None:
+    """Start a run over chosen trackers, decide on what it found; the
+    cross-seed API is answered here, as it would search real trackers."""
+    page, problems = _signed_in(browser, server, 1280)
+    started: list[dict] = []
+    decided: list[tuple[str, dict]] = []
+    match = {
+        "id": 7,
+        "source_key": "k",
+        "instance": 1,
+        "instance_name": "box",
+        "source_name": "Show.S01",
+        "save_path": "/data/tv",
+        "tracker": {"slug": "fr", "name": "FR Tracker"},
+        "title": "Show.S01.FRENCH",
+        "size": 4 * 1024**3,
+        "kind": "exact",
+        "renamed": True,
+        "state": "pending",
+        "evidence": {"mapping": [["Show.S01.FRENCH/e1.mkv", "Show.S01/e1.mkv"]], "missing": []},
+        "created_at": 1,
+        "updated_at": 1,
+    }
+    failed = {
+        **match,
+        "id": 8,
+        "title": "Other.Release",
+        "state": "failed",
+        "error": "the recheck found 97.0% of it, not 100.0%: removed, data untouched",
+    }
+    overview = {
+        "active": None,
+        "runs": [],
+        "running": True,
+        "counts": {"pending": 1},
+        "trackers": [{"slug": "fr", "name": "FR Tracker"}, {"slug": "hd", "name": "HD Tracker"}],
+    }
+
+    def matches(route: object) -> None:
+        pending = "state=pending" in route.request.url  # type: ignore[attr-defined]
+        route.fulfill(json={"items": [match] if pending else [failed]})  # type: ignore[attr-defined]
+
+    def start(route: object) -> None:
+        started.append(json.loads(route.request.post_data))  # type: ignore[attr-defined]
+        route.fulfill(status=201, json={"id": 1, "state": "running", "total": 12, "trackers": [2]})  # type: ignore[attr-defined]
+
+    def decide(route: object) -> None:
+        url = route.request.url  # type: ignore[attr-defined]
+        decided.append((url.rsplit("/", 1)[-1], json.loads(route.request.post_data)))  # type: ignore[attr-defined]
+        route.fulfill(json={"changed": [7, 8], "unchanged": []})  # type: ignore[attr-defined]
+
+    page.route("**/api/v1/cross-seed", lambda route: route.fulfill(json=overview))
+    page.route("**/api/v1/cross-seed/matches?*", matches)
+    page.route("**/api/v1/cross-seed/runs", start)
+    page.route("**/api/v1/cross-seed/matches/approve", decide)
+    page.goto(f"{server['base']}/cross-seed")
+    run = page.locator("#cross-seed-run")
+    run.get_by_role("button", name="Start a run").click()
+    playwright_api.expect(page.locator(".toast.error").last).to_contain_text("at least one tracker")
+    run.get_by_label("HD Tracker").check()
+    run.get_by_label("Categories").fill("tv, films")
+    run.get_by_role("button", name="Start a run").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("12 contents")
+    assert started == [
+        {
+            "trackers": ["hd"],
+            "instances": [],
+            "categories": ["tv", "films"],
+            "torrents": True,
+            "data": False,
+            "again": False,
+        }
+    ]
+
+    pending = page.locator("#cross-seed-pending")
+    playwright_api.expect(pending).to_contain_text("Show.S01.FRENCH")
+    playwright_api.expect(pending.locator(".cs-kind")).to_have_text("Exact · renamed")
+    pending.locator("summary").click()
+    playwright_api.expect(pending).to_contain_text("Show.S01.FRENCH/e1.mkv → Show.S01/e1.mkv")
+    pending.get_by_label("Select all").check()
+    pending.get_by_role("button", name="Approve selected").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("adds and rechecks")
+    assert decided[0] == ("approve", {"ids": [7]})
+    recent = page.locator("#cross-seed-recent")
+    playwright_api.expect(recent).to_contain_text("data untouched")
+    recent.get_by_role("button", name="Try again").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("Approved")
+    assert decided[1] == ("approve", {"ids": [8]})
+
+    page.goto(f"{server['base']}/settings/cross-seed")
+    settings = page.locator("#cross-seed-settings")
+    settings.get_by_label("Label").select_option("both")
+    playwright_api.expect(settings.get_by_label("Category", exact=True)).to_be_visible()
+    settings.get_by_label("Seconds between searches").fill("45")
+    settings.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text(
+        "Cross-seed settings saved"
+    )
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        saved = client.get("/api/v1/cross-seed/settings").json()
+        assert (saved["label"], saved["delay_s"]) == ("both", 45)
+        client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
+        client.put("/api/v1/cross-seed/settings", json={**saved, "label": "tag", "delay_s": 30})
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
+def test_an_instance_gets_ssh_for_cross_seed(browser: object, server: dict[str, str]) -> None:
+    """The key to install, the settings saved, and a test's report; the test
+    endpoint is answered here — there is no SSH host to reach."""
+    page, problems = _signed_in(browser, server, 1280)
+    tested: list[str] = []
+
+    def test(route: object) -> None:
+        tested.append(route.request.url)  # type: ignore[attr-defined]
+        route.fulfill(  # type: ignore[attr-defined]
+            json={
+                "ok": False,
+                "host_key": "ssh-ed25519 AAAAhostkey",
+                "checks": [
+                    {"name": "connection", "ok": True, "detail": "ssh-ed25519 AAAAhostkey"},
+                    {
+                        "name": "link folder /data/xs",
+                        "ok": False,
+                        "detail": "cannot hardlink in /data/xs: Operation not supported",
+                    },
+                ],
+            }
+        )
+
+    page.route("**/api/v1/instances/*/ssh/test", test)
+    page.goto(f"{server['base']}/settings/instances")
+    card = page.locator("#instance-ssh")
+    playwright_api.expect(card.get_by_label("tm public key")).to_contain_text("ssh-ed25519 ")
+    card.get_by_label("SSH host").fill("seedbox.example")
+    card.get_by_label("SSH user").fill("tm")
+    card.get_by_label("Path mappings").fill("/data => /mnt/data")
+    card.get_by_label("Link folder").fill("/elsewhere/xs")
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.error").last).to_contain_text("no mapping covers")
+    card.get_by_label("Link folder").fill("/data/xs")
+    card.get_by_role("button", name="Save").click()
+    playwright_api.expect(page.locator(".toast.ok").last).to_contain_text("SSH saved")
+    card.get_by_role("button", name="Test").click()
+    playwright_api.expect(card.locator(".ssh-checks li.bad")).to_contain_text(
+        "Operation not supported"
+    )
+    playwright_api.expect(card).to_contain_text("Host key recorded: ssh-ed25519 AAAAhostkey")
+    assert len(tested) == 1
+
+    page.goto(f"{server['base']}/cross-seed")
+    data = page.locator("#cross-seed-run").get_by_label("Their data folders, over SSH")
+    if page.locator("#cross-seed-run form").count():
+        playwright_api.expect(data).to_be_enabled()
+    with httpx.Client(base_url=server["base"]) as client:
+        client.post("/api/v1/auth/login", json={"username": "admin", "password": PASSWORD})
+        instance = client.get("/api/v1/instances").json()["items"][0]["id"]
+        saved = client.get(f"/api/v1/instances/{instance}/ssh").json()
+        assert (saved["host"], saved["link_dir"]) == ("seedbox.example", "/data/xs")
+        client.headers["X-CSRF-Token"] = client.cookies["tm_csrf"]
+        client.put(f"/api/v1/instances/{instance}/ssh", json={}).raise_for_status()
+    unexpected = [p for p in problems if "/ssh" not in p and "status of 422" not in p]
+    assert not unexpected, "\n".join(unexpected)
+    page.context.close()

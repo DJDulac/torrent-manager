@@ -12,7 +12,7 @@
 // HTML — which matters, because these files are served byte-for-byte as
 // they are committed.
 
-const ROUTES = ['overview', 'torrents', 'library', 'trackers', 'content', 'search', 'settings'];
+const ROUTES = ['overview', 'torrents', 'library', 'trackers', 'content', 'search', 'cross-seed', 'settings'];
 const DEFAULT_ROUTE = 'overview';
 
 // Pages that address something within them: /content/<group key>,

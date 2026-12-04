@@ -99,6 +99,8 @@ class Meta:
     #: the same pieces cover byte-identical data.
     pieces: bytes = b""
     private: bool = False
+    #: One file and no folder: its path is its name, and nothing is above it.
+    single_file: bool = False
     announce: list[str] = field(default_factory=list)
     #: The byte range of the info dictionary within the file that was
     #: parsed. Anything rewriting a .torrent must copy these bytes verbatim
@@ -112,6 +114,11 @@ class Meta:
         removed. This is what identity must be computed over; ``files`` is
         the full list, for display."""
         return [f for f in self.files if not f.is_padding]
+
+    def disk_path(self, f: File) -> str:
+        """Where ``f`` sits under a save path, laid out as the .torrent
+        says: below the torrent's folder, unless it is a single file."""
+        return f.name if self.single_file else "/".join([self.name, *f.path])
 
     @property
     def piece_count(self) -> int:
@@ -168,6 +175,7 @@ def parse_meta(data: bytes) -> Meta:
     out.private = private == 1
 
     out.files = _file_list(info, out.name)
+    out.single_file = not isinstance(info.get(b"files"), list)
     out.total_length = sum(f.length for f in out.files)
     out.announce = _announce_list(root)
     return out

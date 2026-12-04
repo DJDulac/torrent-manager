@@ -130,6 +130,7 @@ def _register_subcommands() -> None:
     from tm.cli import (  # noqa: F401
         backup,
         content,
+        crossseed,
         demo,
         doctor,
         instance,

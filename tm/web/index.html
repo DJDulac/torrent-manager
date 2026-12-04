@@ -25,6 +25,7 @@
       <a data-view="trackers" data-route href="trackers">Trackers</a>
       <a data-view="library" data-route href="library">Library</a>
       <a data-view="search" data-route href="search">Search</a>
+      <a data-view="cross-seed" data-route href="cross-seed">Cross-seed</a>
       <a data-view="settings" data-route href="settings">Settings</a>
     </nav>
     <span class="spacer"></span>
@@ -208,6 +209,11 @@
       </div>
     </section>
 
+    <!-- Cross-seed: held content found on other trackers -->
+    <section class="view padded" id="view-cross-seed" hidden>
+      <div id="cross-seed-root"><p class="hint">Loading…</p></div>
+    </section>
+
     <!-- Search -->
     <section class="view padded" id="view-search" hidden>
       <div class="card">
@@ -265,21 +271,31 @@
         <a data-tab="tmdb" data-route href="settings/tmdb">TMDB</a>
         <a data-tab="images" data-route href="settings/images">Images</a>
         <a data-tab="prowlarr" data-route href="settings/prowlarr">Prowlarr</a>
+        <a data-tab="cross-seed" data-route href="settings/cross-seed">Cross-seed</a>
         <a data-tab="account" data-route href="settings/account">Account</a>
         <a data-tab="audit" data-route href="settings/audit">Recent actions</a>
       </nav>
-      <div class="card" data-tab-panel="instances" hidden>
-        <h2>qBittorrent instances</h2>
-        <p class="hint">Saving runs a connectivity check first: login, version probe, torrent
-          count. A failing instance is reported here rather than in a log line.</p>
-        <div class="table-scroll"><table class="grid" id="instance-table">
-          <thead><tr>
-            <th>Name</th><th>URL</th><th>State</th><th>Version</th>
-            <th class="num">Torrents</th><th class="num">Poll</th><th></th>
-          </tr></thead>
-          <tbody></tbody>
-        </table></div>
-        <div class="card-actions"><button class="primary small" id="instance-add">Add instance</button></div>
+      <div data-tab-panel="instances" hidden>
+        <div class="card">
+          <h2>qBittorrent instances</h2>
+          <p class="hint">Saving runs a connectivity check first: login, version probe, torrent
+            count. A failing instance is reported here rather than in a log line.</p>
+          <div class="table-scroll"><table class="grid" id="instance-table">
+            <thead><tr>
+              <th>Name</th><th>URL</th><th>State</th><th>Version</th>
+              <th class="num">Torrents</th><th class="num">Poll</th><th></th>
+            </tr></thead>
+            <tbody></tbody>
+          </table></div>
+          <div class="card-actions"><button class="primary small" id="instance-add">Add instance</button></div>
+        </div>
+        <div class="card" id="instance-ssh">
+          <h2>Storage over SSH</h2>
+          <p class="hint">For <a data-route href="cross-seed">cross-seed</a>: an instance whose
+            storage tm reaches over SSH can have its data folders looked for on other trackers,
+            and partial matches added through hardlinks.</p>
+          <div id="instance-ssh-body"><p class="hint">Loading…</p></div>
+        </div>
       </div>
       <div data-tab-panel="trackers" hidden>
         <div id="tracker-settings-list">
@@ -363,6 +379,12 @@
         <div id="image-domains"></div>
       </div>
 
+      <div class="card" data-tab-panel="cross-seed" hidden>
+        <h2>Cross-seed</h2>
+        <p class="hint">How runs from the <a data-route href="cross-seed">Cross-seed</a> page
+          search, what they add without asking, and how it is labelled.</p>
+        <div id="cross-seed-settings"><p class="hint">Loading…</p></div>
+      </div>
       <div class="card" data-tab-panel="prowlarr" hidden>
         <h2>Prowlarr</h2>
         <p class="hint">Optional. Provides tracker names, category taxonomy and search.

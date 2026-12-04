@@ -103,6 +103,17 @@ It prepares and never submits. See [upload.md](upload.md).
 
 See [frontend.md](frontend.md#routing).
 
+## M9 — Cross-seed ✅
+
+Once deferred ("getting it wrong re-downloads terabytes"); built so that cannot happen —
+nothing starts until a recheck finds all of it. See [cross-seed.md](cross-seed.md).
+
+- Runs over chosen trackers, one search per content, paced, resumable, pausable.
+- Proven (piece hashes), exact and renamed matches; partial ones through hardlinks.
+- Proven matches added on their own; the rest approved on the Cross-seed page.
+- The recheck gate: started at 100%, otherwise removed with the data left alone.
+- Storage over SSH (SFTP only): data folders as sources, hardlinks in a link folder.
+
 ## Known gaps
 
 Small things the implementation leaves out, as opposed to the deliberate non-goals below:
@@ -132,7 +143,6 @@ Not planned, with the reason. Revisit only if the reason stops being true.
 | Docker image | The single static binary plus one SQLite file already deploys anywhere. A Dockerfile is ten lines whenever someone wants it, and not a design constraint. |
 | Multiple Prowlarr servers | No current need. The schema's single-row `prowlarr` table is the only thing that would change, and by then the requirements would be clearer. |
 | Transmission / Deluge / rTorrent support | The client abstraction would have to be designed against a second implementation to be any good, and speculatively generalising `internal/qbit` before that is how bad abstractions happen. |
-| Automatic cross-seed injection | Getting it wrong re-downloads terabytes. Dedicated tools do this well; suggesting candidates is the safe and genuinely useful 80%. The piece-hash proof in M6 makes the suggestion much stronger without changing who decides. |
 | RSS / auto-download rules | Explicitly a non-goal. qBittorrent and the *arr stack own this. |
 | Submitting an upload automatically | Same reason: it needs a stored site login and a hand-written adapter per tracker. M7 prepares everything up to the submit button, which is the part that does not rot. |
 | OpenTelemetry tracing | Histograms plus `request_id`-correlated logs answer the same questions at this scale. |

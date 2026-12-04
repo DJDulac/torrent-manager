@@ -321,6 +321,22 @@ Your account on a tracker's website, and what was read there. See
 | `tracker_stats` | Every reading from a tracker's site; a figure the site does not show is NULL. |
 | `site_identity` | One row: the common User-Agent, Accept-Language and extra headers sent to tracker sites, none being tm's own; and FlareSolverr's address. A tracker account's `identity` (JSON, since 0016) replaces it for that site; '' uses it. |
 
+### Cross-seed
+
+See [cross-seed.md](cross-seed.md).
+
+| Table | Holds |
+| --- | --- |
+| `cross_seed_settings` | One row: what is added unasked, partial matching, pacing, labels. |
+| `cross_seed_runs` | A run: its trackers and filters (JSON), its state — a row, so `tm cross-seed pause` reaches a run inside `tm serve` — its place and counts. |
+| `cross_seed_run_sources` | What a run looks at, listed when it starts, one row per content in order, with what became of it. |
+| `cross_seed_searches` | When a content was last searched on a tracker, for the re-search window. |
+| `cross_seed_matches` | A release compared with what is held: kind, state, evidence (the file mapping, what is missing, the links made, as JSON), and its `.torrent` sealed like a password — it carries a passkey — dropped once seeding. |
+| `ssh_identity` | One row: tm's SSH key, the private half sealed. |
+
+`instances` gains the SSH columns (0018): host, port, user, the recorded host key, path
+mappings, data folders and the link folder.
+
 ### The library
 
 Owned data: it exists nowhere else. See [library.md](library.md) for what it means.

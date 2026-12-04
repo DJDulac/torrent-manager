@@ -149,6 +149,10 @@ class AddOptions:
     rename: str = ""
     limits: Limits = field(default_factory=Limits)
     auto_tmm: bool | None = None
+    #: Original, Subfolder or NoSubfolder; empty leaves it to the
+    #: instance's preference. A cross-seed sends Original, so the data it
+    #: points at is where the .torrent says, whatever the preference.
+    content_layout: str = ""
 
 
 def compare_versions(a: str, b: str) -> int:
@@ -457,6 +461,16 @@ class Client:
             raise QbitError("qbit: decoding files: expected an array")
         return raw
 
+    async def info(self, hashes: list[str]) -> list[dict[str, Any]]:
+        """These torrents as the instance has them now: state, progress,
+        save path. One missing from the answer is not on the instance."""
+        raw = self._json(
+            await self._do("GET", "torrents/info", {"hashes": _hash_list(hashes)}), "torrents"
+        )
+        if not isinstance(raw, list):
+            raise QbitError("qbit: decoding torrents: expected an array")
+        return raw
+
     async def export(self, torrent_hash: str) -> bytes:
         """The .torrent bytes for a torrent already on the instance.
 
@@ -487,6 +501,21 @@ class Client:
     async def recheck(self, hashes: list[str]) -> None:
         """Re-verify torrent data against its pieces."""
         await self._post("torrents/recheck", {"hashes": _hash_list(hashes)})
+
+    async def rename_file(self, torrent_hash: str, old_path: str, new_path: str) -> None:
+        """Point one of a torrent's files at another path under its save
+        path; a stopped torrent whose file is not there yet only changes
+        where it will look."""
+        await self._post(
+            "torrents/renameFile",
+            {"hash": torrent_hash, "oldPath": old_path, "newPath": new_path},
+        )
+
+    async def rename_folder(self, torrent_hash: str, old_path: str, new_path: str) -> None:
+        await self._post(
+            "torrents/renameFolder",
+            {"hash": torrent_hash, "oldPath": old_path, "newPath": new_path},
+        )
 
     async def reannounce(self, hashes: list[str]) -> None:
         """Force an announce to the trackers."""
@@ -627,6 +656,8 @@ class Client:
             fields["rename"] = opt.rename
         if opt.auto_tmm is not None:
             fields["autoTMM"] = "true" if opt.auto_tmm else "false"
+        if opt.content_layout:
+            fields["contentLayout"] = opt.content_layout
         if opt.limits.upload_bytes is not None:
             fields["upLimit"] = str(opt.limits.upload_bytes)
         if opt.limits.download_bytes is not None:

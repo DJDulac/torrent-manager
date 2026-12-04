@@ -375,7 +375,7 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
     the whole surface at once, including the verb, because a GET on a
     PUT-only path 404s just as thoroughly as a missing route.
     """
-    from tm.api import features, library
+    from tm.api import crossseed, features, library
     from tm.api.routes import public, read, write
 
     # api.upload is a multipart POST: the one that went missing unnoticed.
@@ -398,6 +398,8 @@ def test_every_path_the_frontend_calls_is_registered() -> None:
             features.write,
             library.read,
             library.write,
+            crossseed.read,
+            crossseed.write,
         )
         for route in router.routes
         for method in route.methods

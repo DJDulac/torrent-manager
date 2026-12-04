@@ -36,6 +36,7 @@ from tm.store import Filter
 __all__ = [
     "EVENT_ACTION",
     "EVENT_CONTENT",
+    "EVENT_CROSS_SEED",
     "EVENT_INSTANCE",
     "EVENT_RESYNC",
     "EVENT_SHUTDOWN",
@@ -55,6 +56,8 @@ EVENT_TRACKER = "tracker"
 EVENT_ACTION = "action"
 EVENT_RESYNC = "resync"
 EVENT_CONTENT = "content"
+#: A cross-seed run moved on, or a match changed.
+EVENT_CROSS_SEED = "cross_seed"
 #: The server is going away: close the stream, and come back later.
 EVENT_SHUTDOWN = "shutdown"
 

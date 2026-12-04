@@ -19,6 +19,7 @@ from tm.auth import Manager
 from tm.cli import EXIT_FAILURE, State, app
 from tm.config import Config
 from tm.content import Scanner
+from tm.crossseed.worker import CrossSeed
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
 from tm.library.lookup import TmdbLookup, poster_dir
@@ -152,6 +153,8 @@ def serve(
         library = LibrarySync(store)
         tmdb = TmdbLookup(store, poster_dir(cfg.database.path))
         sites = SiteStats(store, hub)
+        indexer = IndexerService(store)
+        crossseed = CrossSeed(store, hub, clients, indexer, cfg.poll.timeout.total_seconds())
         deps = Deps(
             store=store,
             auth=Manager(store, cfg.security, cfg.server.trusted_proxies),
@@ -162,12 +165,13 @@ def serve(
             commit=build_revision(),
             started=datetime.now(),
             actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
-            indexer=IndexerService(store),
+            indexer=indexer,
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
             library=library,
             tmdb=tmdb,
             sites=sites,
+            crossseed=crossseed,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
@@ -185,6 +189,8 @@ def serve(
                 ("tmdb-lookup", tmdb.run),
                 # Logs into tracker sites: outbound too.
                 ("site-stats", sites.run),
+                # Searches trackers and adds to instances: outbound too.
+                ("cross-seed", crossseed.run),
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")

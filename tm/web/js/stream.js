@@ -78,6 +78,10 @@ class Stream {
       for (const fn of this.contentListeners) fn(payload);
     });
 
+    source.addEventListener('cross_seed', () => {
+      for (const fn of this.crossSeedListeners) fn();
+    });
+
     source.addEventListener('action', (e) => {
       const payload = parse(e.data);
       if (payload) for (const fn of this.actionListeners) fn(payload);
@@ -146,10 +150,12 @@ class Stream {
   trackerListeners = new Set();
   actionListeners = new Set();
   contentListeners = new Set();
+  crossSeedListeners = new Set();
 
   onInstance(fn) { this.instanceListeners.add(fn); return () => this.instanceListeners.delete(fn); }
   onTracker(fn) { this.trackerListeners.add(fn); return () => this.trackerListeners.delete(fn); }
   onContent(fn) { this.contentListeners.add(fn); return () => this.contentListeners.delete(fn); }
+  onCrossSeed(fn) { this.crossSeedListeners.add(fn); return () => this.crossSeedListeners.delete(fn); }
   onAction(fn) { this.actionListeners.add(fn); return () => this.actionListeners.delete(fn); }
 
   reconnectListeners = new Set();
