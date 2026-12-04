@@ -47,6 +47,10 @@ class Inputs:
     upload_rate: float = 0.0
 
 
+#: Below this share of its size downloaded, a complete torrent owes nothing.
+NO_SNATCH_SHARE = 0.01
+
+
 def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verdict:
     """Compute a torrent's risk under a tracker policy.
 
@@ -59,10 +63,14 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
         return Verdict(risk=RISK_NONE)
 
     # Trackers only record a snatch once data has been downloaded, so a
-    # torrent that never got a byte owes nothing yet. Cross-seeds (complete,
-    # zero downloaded) still owe their seed.
+    # torrent that never got a byte owes nothing yet.
     if t.downloaded <= 0 and t.progress <= 0:
         return Verdict(risk=RISK_NONE, reason="nothing downloaded yet")
+    # A complete torrent that took next to nothing from the tracker is a
+    # cross-seed of data you already had (a partial match fetches at most a
+    # few small files): the tracker records no snatch, so no hit-and-run.
+    if t.progress >= 1 and t.size > 0 and t.downloaded < NO_SNATCH_SHARE * t.size:
+        return Verdict(risk=RISK_NONE, reason="cross-seeded: almost nothing downloaded here")
 
     inputs = inputs or Inputs()
     now = int(inputs.now or time.time())

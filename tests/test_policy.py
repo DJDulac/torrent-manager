@@ -130,9 +130,27 @@ def test_a_torrent_that_never_downloaded_owes_nothing() -> None:
     assert verdict.risk == RISK_NONE
 
 
-def test_a_cross_seed_with_no_download_still_owes_its_seed() -> None:
+def test_a_cross_seed_with_no_download_owes_nothing() -> None:
     verdict = evaluate(
         torrent(downloaded=0, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_partial_cross_seed_that_fetched_a_few_files_owes_nothing() -> None:
+    verdict = evaluate(
+        torrent(size=10_000, downloaded=50, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_real_download_still_owes_its_seed() -> None:
+    verdict = evaluate(
+        torrent(size=10_000, downloaded=10_000, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
         Policy(min_ratio=1.0, hnr_window=7 * DAY),
         at(),
     )
