@@ -367,3 +367,12 @@
 .overlap td { background: color-mix(in srgb, var(--seq-450) var(--share, 0%), transparent); }
 .overlap td.self { color: var(--text-muted); background: none; }
 .coverage .muted { color: var(--text-muted); }
+
+/* ── Idle content ────────────────────────────────────────────────────── */
+
+/* Fixed widths, so re-sorting does not reflow the columns. */
+table.idle { table-layout: fixed; width: 100%; min-width: 640px; }
+table.idle col.w-size { width: 7rem; }
+table.idle col.w-up { width: 10rem; }
+table.idle col.w-trackers { width: 30%; }
+table.idle td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
