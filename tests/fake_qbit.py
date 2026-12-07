@@ -36,6 +36,9 @@ class FakeQbit:
     #: someone else between a read and a write.
     hide_once: set[str] = field(default_factory=set)
 
+    #: hash → announce URLs, in place of the single default tracker.
+    announces: dict[str, list[str]] = field(default_factory=dict)
+
     requests: list[httpx.Request] = field(default_factory=list)
     logins: int = 0
 
@@ -153,7 +156,16 @@ class FakeQbit:
         if path == "torrents/export":
             return httpx.Response(200, content=self.export_data)
         if path == "torrents/trackers":
-            if request.url.params.get("hash") not in self.torrents:
+            torrent_hash = request.url.params.get("hash")
+            if torrent_hash in self.announces:
+                return httpx.Response(
+                    200,
+                    json=[
+                        {"url": url, "status": 2, "tier": 0, "num_peers": 0, "msg": ""}
+                        for url in self.announces[torrent_hash]
+                    ],
+                )
+            if torrent_hash not in self.torrents:
                 return httpx.Response(404, text="Not Found")
             return httpx.Response(
                 200,
