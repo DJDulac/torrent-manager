@@ -460,6 +460,9 @@ class Tracker(APIModel):
     policy: Policy | None = omit_empty(None)
     # When Prowlarr first saw its indexer fail; 0 while healthy.
     failing_since: int = omit_empty(0)
+    # Gone for good: its torrents are no live copy, and the library leaves
+    # it out of WITH / IGNORED / WITHOUT.
+    retired: bool = False
 
     # Aggregates.
     torrents: int = 0
@@ -790,6 +793,23 @@ class WorkRow(APIModel):
     episodes: int = 0
     trackers: TrackerCounts = Field(default_factory=TrackerCounts)
     locked: bool = False
+    # Bytes of its files on disk that no live torrent holds.
+    unseeded_size: int = 0
+
+
+class DiskStatus(APIModel):
+    """The last disk scan, and what it found unseeded."""
+
+    enabled: bool = False
+    running: bool = False
+    started_at: int = 0
+    finished_at: int = 0
+    items: int = 0
+    torrents: int = 0
+    missing: int = 0
+    error: str = ""
+    unseeded_items: int = 0
+    unseeded_size: int = 0
 
 
 class TrackerState(APIModel):

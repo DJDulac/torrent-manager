@@ -30,7 +30,8 @@ __all__ = [
 TRACKER_SELECT = """
     SELECT k.id, k.slug, k.name, k.site_url, k.prowlarr_id, k.prowlarr_synced,
            p.min_seed_time_s, p.min_ratio, p.hnr_window_s, p.target_ratio,
-           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,''), k.failing_since
+           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,''), k.failing_since,
+           k.retired
     FROM trackers k
     LEFT JOIN tracker_policies p ON p.tracker_id = k.id"""
 
@@ -168,6 +169,7 @@ def scan_tracker(row: sqlite3.Row) -> Tracker:
         prowlarr_id=row[4] or 0,
         prowlarr_synced=bool(row[5]),
         failing_since=row[13] or 0,
+        retired=bool(row[14]),
     )
     tracker.policy = Policy(
         min_seed_time=row[6],
@@ -276,6 +278,12 @@ class TrackerQueries(StoreBase):
         """The slug each Prowlarr indexer is already stored under."""
         rows = await self.fetch_all("SELECT prowlarr_id, slug FROM trackers WHERE prowlarr_id > 0")
         return {int(prowlarr_id): slug for prowlarr_id, slug in rows}
+
+    async def set_tracker_retired(self, tracker_id: int, retired: bool) -> None:
+        await self.execute(
+            "UPDATE trackers SET retired = ? WHERE id = ?", (int(retired), tracker_id)
+        )
+        self.bump_revision()
 
     async def delete_tracker(self, slug: str) -> None:
         """Remove a tracker.
