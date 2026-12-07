@@ -528,3 +528,40 @@ async def test_single_tracker_filter_keeps_content_only_one_tracker_carries(
 
     page = await store.query_torrents(Filter(single_tracker=True))
     assert {t.hash for t in page.items} == {"dddd4444"}
+
+
+# ── Daily readings and idle content ─────────────────────────────
+
+
+async def test_write_rollups_records_todays_daily_reading(store: Store, seeded) -> None:
+    await store.write_rollups()
+    await store.write_rollups()
+    rows = await store.fetch_all("SELECT COUNT(*), COUNT(DISTINCT day) FROM torrent_daily")
+    assert rows[0][1] == 1
+    assert rows[0][0] == len(await store.fetch_all("SELECT 1 FROM torrents"))
+
+
+async def test_idle_content_is_measured_from_daily_readings(store: Store, seeded) -> None:
+    a = seeded["a"].id
+    day = (int(time.time()) // 86400) * 86400
+    await store.execute("UPDATE torrents SET added_on = 0")
+    for days_ago, uploaded in ((10, 0), (0, 5)):
+        await store.execute(
+            "INSERT INTO torrent_daily VALUES (?,?,?,?,0)",
+            (a, "bbbb2222", day - days_ago * 86400, uploaded),
+        )
+    for days_ago, uploaded in ((10, 0), (0, 10_000_000_000)):
+        await store.execute(
+            "INSERT INTO torrent_daily VALUES (?,?,?,?,0)",
+            (a, "aaaa1111", day - days_ago * 86400, uploaded),
+        )
+
+    # Both instances' copies of the cross-seeded movie are one content.
+    await identify(store, "aaaa1111", "BIG")
+
+    idle, measured, _ = await store.idle_contents(14 * 86400)
+
+    names = {c.name for c in idle}
+    assert "Big.Movie.2024.1080p" not in names
+    assert measured >= 2
+    assert any(c.uploaded == 5 for c in idle)

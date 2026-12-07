@@ -159,9 +159,17 @@ class HistoryQueries(StoreBase):
     # ── Rollups ──────────────────────────────────────────────────────────
 
     async def write_rollups(self) -> None:
-        """Fold current totals into the hourly rollup tables."""
+        """Fold current totals into the hourly rollup tables, and each
+        torrent's counters into today's daily reading."""
         hour = (now() // 3600) * 3600
         async with self.transaction() as conn:
+            await conn.execute(
+                """INSERT INTO torrent_daily (instance_id, infohash, day, uploaded, downloaded)
+                   SELECT instance_id, infohash, ?, uploaded, downloaded FROM torrents WHERE 1
+                   ON CONFLICT(instance_id, infohash, day) DO UPDATE SET
+                       uploaded=excluded.uploaded, downloaded=excluded.downloaded""",
+                ((hour // 86400) * 86400,),
+            )
             for scope, column in (("instance", "instance_id"), ("tracker", "tracker_id")):
                 # The scope and column are from this fixed tuple, never from
                 # a caller, which is why interpolating them is safe here.
@@ -307,6 +315,7 @@ class HistoryQueries(StoreBase):
         for table, column, cutoff in (
             ("torrent_samples", "bucket", current - retain_samples),
             ("rollup_hourly", "hour", current - retain_rollups),
+            ("torrent_daily", "day", current - retain_rollups),
             ("audit_log", "at", current - retain_audit),
             ("sessions", "expires_at", current),
         ):
@@ -323,6 +332,15 @@ class HistoryQueries(StoreBase):
         # where the orphans go.
         out["torrent_content"] = await self.prune_orphan_content()
         out["content_drafts"] = await self.prune_orphan_drafts()
+
+        out["torrent_daily"] += await self.execute(
+            """DELETE FROM torrent_daily WHERE NOT EXISTS (
+                   SELECT 1 FROM torrents t
+                   WHERE t.instance_id = torrent_daily.instance_id
+                     AND t.infohash = torrent_daily.infohash)
+               AND day < ?""",
+            (current - retain_audit,),
+        )
 
         # Samples whose torrent is long gone: kept only while the audit
         # window can still explain what happened to it.
