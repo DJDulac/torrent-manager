@@ -7,6 +7,7 @@ import { $, el, fill } from './dom.js';
 import * as router from './router.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
+import * as actions from './actions.js';
 
 // Which trackers are expanded, kept across re-renders so a refresh does
 // not collapse the panel the operator is reading.
@@ -339,6 +340,9 @@ const IDLE_WINDOWS = [['14d', '14 days'], ['30d', '30 days'], ['90d', '90 days']
 let idleWindow = '14d';
 let idleData = null;
 let idleSort = { key: 'size', desc: true };
+/** Selected contents, by their key in the list, kept across re-sorts. */
+const idleSelected = new Set();
+const idleKey = (c) => c.content_key || c.refs.map((r) => `${r.instance}:${r.hash}`).join('|');
 
 const IDLE_SORTS = {
   name: (c) => c.name.toLowerCase(),
@@ -360,7 +364,19 @@ export async function loadIdle() {
     return;
   }
   idleData = data;
+  const keys = new Set(data.items.map(idleKey));
+  for (const k of [...idleSelected]) if (!keys.has(k)) idleSelected.delete(k);
   renderIdle();
+}
+
+async function removeIdleSelected() {
+  const chosen = idleData.items.filter((c) => idleSelected.has(idleKey(c)));
+  const targets = chosen.flatMap((c) => c.refs);
+  if (!targets.length) return;
+  await actions.run('delete', targets);
+  // The rows change once the instance confirms, on the next poll.
+  idleSelected.clear();
+  setTimeout(loadIdle, 5000);
 }
 
 function sortIdle(key) {
@@ -369,6 +385,19 @@ function sortIdle(key) {
     ? { key, desc: !idleSort.desc }
     : { key, desc: key === 'size' || key === 'uploaded' };
   renderIdle();
+}
+
+function idleSelectionBar() {
+  const chosen = idleData.items.filter((c) => idleSelected.has(idleKey(c)));
+  if (!chosen.length) return null;
+  const size = chosen.reduce((n, c) => n + c.size, 0);
+  const torrents = chosen.reduce((n, c) => n + c.refs.length, 0);
+  return el('div', { class: 'card-actions idle-selection' },
+    el('span', {}, `${fmt.plural(chosen.length, 'content')} selected — `
+      + `${fmt.plural(torrents, 'torrent')}, ${fmt.bytes(size)}`),
+    el('button', { class: 'small danger', onClick: removeIdleSelected }, 'Remove…'),
+    el('button', { class: 'ghost small', onClick: () => { idleSelected.clear(); renderIdle(); } },
+      'Clear'));
 }
 
 function idleHeader(key, label, num) {
@@ -410,16 +439,39 @@ function renderIdle() {
       + 'still owing seed time to a tracker.'
       + (short ? ` Daily history only goes back ${fmt.plural(data.history_days, 'day')} so far, `
         + 'so the upload is measured over that.' : '')),
+    idleSelectionBar(),
     rows.length ? el('div', { class: 'table-scroll' }, el('table', { class: 'grid idle' },
       el('colgroup', {},
-        el('col', {}), el('col', { class: 'w-size' }), el('col', { class: 'w-up' }),
-        el('col', { class: 'w-trackers' })),
+        el('col', { class: 'w-select' }), el('col', {}), el('col', { class: 'w-size' }),
+        el('col', { class: 'w-up' }), el('col', { class: 'w-trackers' })),
       el('thead', {}, el('tr', {},
+        el('th', {}, el('input', {
+          type: 'checkbox',
+          'aria-label': 'Select the rows shown',
+          checked: rows.length > 0 && rows.every((c) => idleSelected.has(idleKey(c))),
+          onChange: (e) => {
+            for (const c of rows) {
+              if (e.target.checked) idleSelected.add(idleKey(c));
+              else idleSelected.delete(idleKey(c));
+            }
+            renderIdle();
+          },
+        })),
         idleHeader('name', 'Content'),
         idleHeader('size', 'Size', true),
         idleHeader('uploaded', `Uploaded, ${days} days`, true),
         idleHeader('trackers', 'Trackers'))),
       el('tbody', {}, rows.map((c) => el('tr', {},
+        el('td', {}, el('input', {
+          type: 'checkbox',
+          'aria-label': `Select ${c.name}`,
+          checked: idleSelected.has(idleKey(c)),
+          onChange: (e) => {
+            if (e.target.checked) idleSelected.add(idleKey(c));
+            else idleSelected.delete(idleKey(c));
+            renderIdle();
+          },
+        })),
         el('td', { title: c.name },
           c.content_key
             ? el('a', {
