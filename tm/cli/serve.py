@@ -20,6 +20,7 @@ from tm.cli import EXIT_FAILURE, State, app
 from tm.config import Config
 from tm.content import Scanner
 from tm.crossseed.worker import CrossSeed
+from tm.health import TrackerHealthProbe
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
 from tm.library.disk import DiskScan
@@ -153,6 +154,7 @@ def serve(
         maintenance = Maintenance(store, cfg.database)
         library = LibrarySync(store)
         disk = DiskScan(store, cfg.disk)
+        health = TrackerHealthProbe(store, cfg.health)
         tmdb = TmdbLookup(store, poster_dir(cfg.database.path))
         sites = SiteStats(store, hub)
         indexer = IndexerService(store)
@@ -173,6 +175,7 @@ def serve(
             library=library,
             tmdb=tmdb,
             disk=disk,
+            health=health,
             sites=sites,
             crossseed=crossseed,
             risk=risk,
@@ -199,6 +202,7 @@ def serve(
                 ("site-stats", sites.run),
                 # Searches trackers and adds to instances: outbound too.
                 ("cross-seed", crossseed.run),
+                ("tracker-health", health.run),
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")

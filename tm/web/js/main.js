@@ -117,6 +117,7 @@ async function applyRoute(route) {
   if (route.view === 'trackers') {
     trackersPage.loadCoverage();
     trackersPage.loadIdle();
+    trackersPage.loadHealth();
   }
   if (route.view === 'settings') {
     // Each tab loads what it shows, when it is shown. Instances come with

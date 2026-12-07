@@ -464,6 +464,23 @@ async def set_policy(slug: str, body: PolicyBody, deps: DepsDep) -> dict[str, An
     return (await deps.store.get_tracker(slug)).model_dump()
 
 
+@read.get("/trackers/health")
+async def tracker_health(deps: DepsDep) -> dict[str, Any]:
+    """Whether each tracker's site and announce hosts answered, lately."""
+    enabled = deps.health is not None and deps.health.enabled
+    trackers = await deps.store.tracker_health(int(time.time()))
+    return {"enabled": enabled, **items([t.model_dump() for t in trackers])}
+
+
+@write.post("/trackers/health/run")
+async def run_tracker_health(deps: DepsDep) -> dict[str, bool]:
+    """Probe now rather than at the next tick."""
+    if deps.health is None or not deps.health.enabled:
+        raise ValidationError("tracker probes are off; see health.interval")
+    deps.health.trigger()
+    return {"ok": True}
+
+
 @read.get("/trackers/unattributed")
 async def unattributed(deps: DepsDep) -> dict[str, Any]:
     return items(

@@ -47,6 +47,8 @@ class Deps:
     sites: Any = None
     # Finds held content on other trackers; see tm.crossseed.worker.
     crossseed: Any = None
+    # Probes tracker sites and announce hosts; see tm.health.
+    health: Any = None
 
     async def aclose(self) -> None:
         """Release everything this owns, in dependency order.
