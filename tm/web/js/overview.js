@@ -19,6 +19,7 @@ import { api } from './api.js';
 import * as fmt from './format.js';
 import { distribution, meter, ratioLines, ratioOf, stackedBars, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
+import { health } from './trackers.js';
 
 const RANGES = [
   { key: '24h', label: '24 hours' },
@@ -111,6 +112,7 @@ function render(data) {
   const downloadedInRange = downPerHour.reduce((n, p) => n + p.value, 0);
 
   fill($('#overview-body'),
+    downTrackers(),
     heroCard(data, totals),
     tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange),
     throughputCard(perHour, downPerHour, uploadedInRange, downloadedInRange, data.range),
@@ -121,6 +123,23 @@ function render(data) {
     trackersCard(),
     ratiosCard(),
     systemCard(data));
+}
+
+// ── Trackers that look down ───────────────────────────────────────────────
+
+function downTrackers() {
+  const down = cached.trackers.filter((k) => health(k)?.down && k.torrents > 0);
+  if (!down.length) return null;
+  return el('div', { class: 'down-trackers' }, down.map((k) => {
+    const { since, days } = health(k);
+    return el('div', { class: 'down-tracker', role: 'alert' },
+      el('div', {},
+        el('b', {}, `${k.name || k.slug} looks down`),
+        el('div', {}, `Prowlarr has not reached it since ${since} (${fmt.plural(days, 'day')}). `
+          + `${k.torrents} of its torrents are still in qBittorrent.`)),
+      el('button', { class: 'small', onClick: () => onFilter({ tracker: k.slug }) },
+        'Show its torrents'));
+  }));
 }
 
 // ── Hero ──────────────────────────────────────────────────────────────────
