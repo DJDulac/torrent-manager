@@ -764,3 +764,206 @@ async def test_an_instance_replaced_under_the_same_id_starts_over(
 def clock_apart(monkeypatch: pytest.MonkeyPatch) -> None:
     """Rows created by the test are a minute younger than the fixture's."""
     monkeypatch.setattr("tm.store.instances.now", lambda: int(time.time()) + 60)
+
+
+# ── Announces that never reach a tracker ─────────────────────────────────
+
+ANNOUNCE = "https://tracker.example/abc/announce"
+
+
+async def read_announces(worker, store: Store, *, minutes_later: int = 0) -> None:
+    """One slow cycle, as if *minutes_later* had passed since the last one."""
+    if minutes_later:
+        await store.execute(
+            "UPDATE torrents SET announce_failing_since = announce_failing_since - ? "
+            "WHERE announce_failing_since > 0",
+            (minutes_later * 60,),
+        )
+    worker.last_tracker = worker.last_announces = -math.inf
+    await worker.poll()
+
+
+async def silent(store: Store) -> list[str]:
+    found = {t.hash for t in (await store.query_torrents(Filter(not_announced=True))).items}
+    rows = (await store.query_torrents(Filter())).items
+    # The live filter and the dashboard must agree with the query.
+    assert found == {t.hash for t in rows if Filter(not_announced=True).matches(t)}
+    assert (await store.stats()).not_announced == len(found)
+    assert sum(k.not_announced for k in await store.list_trackers()) <= len(found)
+    return sorted(found)
+
+
+@pytest.fixture
+def two(fake: FakeQbit) -> FakeQbit:
+    fake.torrents = {
+        "aaaa1111": {"infohash_v1": "aaaa1111", "name": "A", "size": 1, "state": "stalledUP"},
+        "bbbb1111": {"infohash_v1": "bbbb1111", "name": "B", "size": 1, "state": "stalledUP"},
+    }
+    fake.statuses = {"aaaa1111": [(ANNOUNCE, 1, "")], "bbbb1111": [(ANNOUNCE, 2, "")]}
+    return fake
+
+
+async def test_a_torrent_no_tracker_answers_for_is_flagged_after_the_grace(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    # One request for the lot, none per torrent.
+    assert not two.calls_to("torrents/trackers")
+    assert await silent(store) == []  # a restart contacts trackers in turn
+
+    await read_announces(worker, store, minutes_later=29)
+    assert await silent(store) == []
+    await read_announces(worker, store, minutes_later=2)
+    assert await silent(store) == ["aaaa1111"]
+
+    two.statuses["aaaa1111"] = [(ANNOUNCE, 2, "")]
+    await read_announces(worker, store)
+    assert await silent(store) == []
+
+
+async def test_the_flag_needs_a_second_reading(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    """Time alone proves nothing: tm may have been down meanwhile."""
+    worker = await worker_for(polling)
+    await worker.poll()
+    await store.persist(everything=True)
+    await store.execute(
+        "UPDATE torrents SET announce_failing_since = announce_failing_since - 7200, "
+        "trackers_at = trackers_at - 7200 WHERE announce_failing_since > 0"
+    )
+    assert await silent(store) == []
+
+
+async def test_a_second_reading_counts_before_it_is_written(
+    polling: Poller, store: Store, two: FakeQbit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    later = int(time.time()) + 31 * 60
+    monkeypatch.setattr("tm.store.deferred.now", lambda: later)
+    monkeypatch.setattr("tm.store.trackers.now", lambda: later)
+    changes = sum(c.total_changes for c in store._all)
+    await read_announces(worker, store)
+    assert await silent(store) == ["aaaa1111"]
+    assert sum(c.total_changes for c in store._all) == changes  # nothing new to write
+
+
+async def test_a_torrent_queued_since_no_longer_counts(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    """Its exact state is not written yet, the group being the same."""
+    worker = await worker_for(polling)
+    await worker.poll()
+    two.torrents["aaaa1111"]["state"] = "queuedUP"
+    await read_announces(worker, store, minutes_later=60)
+    assert await silent(store) == []
+
+
+async def test_one_working_announce_is_enough(polling: Poller, store: Store, two: FakeQbit) -> None:
+    two.statuses["aaaa1111"] = [(ANNOUNCE, 4, "timed out"), ("https://b.example/x", 2, "")]
+    worker = await worker_for(polling)
+    await worker.poll()
+    await read_announces(worker, store, minutes_later=60)
+    assert await silent(store) == []
+
+
+@pytest.mark.parametrize("state", ["stoppedUP", "queuedUP", "checkingUP", "missingFiles"])
+async def test_a_torrent_not_meant_to_announce_never_counts(
+    polling: Poller, store: Store, two: FakeQbit, state: str
+) -> None:
+    two.torrents["aaaa1111"]["state"] = state
+    worker = await worker_for(polling)
+    await worker.poll()
+    await read_announces(worker, store, minutes_later=60)
+    assert await silent(store) == []
+
+    # Resumed, it starts from zero.
+    two.torrents["aaaa1111"]["state"] = "stalledUP"
+    await read_announces(worker, store)
+    assert await silent(store) == []
+
+
+async def test_a_torrent_with_no_tracker_never_counts(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    two.statuses["aaaa1111"] = [("** [DHT] **", 2, "")]
+    worker = await worker_for(polling)
+    await worker.poll()
+    await read_announces(worker, store, minutes_later=60)
+    assert await silent(store) == []
+
+
+async def test_unregistered_and_stale_torrents_have_their_own_flag(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    two.statuses["aaaa1111"] = [(ANNOUNCE, 5, "Torrent removed by its uploader")]
+    two.statuses["bbbb1111"] = [(ANNOUNCE, 4, "connection timed out")]
+    worker = await worker_for(polling)
+    await worker.poll()
+    await read_announces(worker, store, minutes_later=60)
+    assert await silent(store) == ["bbbb1111"]
+    assert (await store.stats()).unregistered == 1
+    await worker._handle_failure(OSError("x"))
+    assert await silent(store) == []
+
+
+async def test_the_count_is_kept_per_tracker(polling: Poller, store: Store, two: FakeQbit) -> None:
+    from tm.models import Tracker
+
+    await store.upsert_tracker(Tracker(slug="ex", name="Example"))
+    tracker = await store.get_tracker("ex")
+    await store.add_tracker_host(tracker.id, "tracker.example")
+    worker = await worker_for(polling)
+    await worker.poll()
+    await read_announces(worker, store, minutes_later=60)
+    tracker = await store.get_tracker("ex")
+    assert (tracker.not_announced, tracker.torrents) == (1, 2)
+
+
+async def test_only_what_changed_is_rewritten(polling: Poller, store: Store, two: FakeQbit) -> None:
+    from tm.models import TorrentTracker
+
+    worker = await worker_for(polling)
+    await worker.poll()
+    instance_id = (await store.list_instances())[0].id
+
+    def announces(status: int) -> dict[str, list[TorrentTracker]]:
+        return {
+            h: [TorrentTracker(url=ANNOUNCE, host="tracker.example", status=s)]
+            for h, s in (("aaaa1111", status), ("bbbb1111", 2), ("unknown", 2))
+        }
+
+    assert await store.set_instance_trackers(instance_id, announces(1)) == 0
+    assert await store.set_instance_trackers(instance_id, announces(2)) == 1
+    assert await store.set_instance_trackers(instance_id, announces(2), force=True) == 2
+
+
+async def test_a_host_added_later_reattributes_unchanged_announces(
+    polling: Poller, store: Store, two: FakeQbit
+) -> None:
+    from tm.models import Tracker
+
+    two.statuses["bbbb1111"] = [(ANNOUNCE, 2, ""), ("https://other.example/x", 2, "")]
+    await store.upsert_tracker(Tracker(slug="ex", name="Example"))
+    tracker = await store.get_tracker("ex")
+    await store.add_tracker_host(tracker.id, "tracker.example")
+    worker = await worker_for(polling)
+    await worker.poll()
+    assert (await store.stats()).public_trackers == 1
+    await store.add_tracker_host(tracker.id, "other.example")
+    await read_announces(worker, store)
+    assert (await store.stats()).public_trackers == 0
+
+
+async def test_an_older_qbittorrent_is_asked_torrent_by_torrent(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    assert worker.bulk_trackers is False
+    asked = len(fake.calls_to("torrents/info"))
+    assert fake.calls_to("torrents/trackers")
+    await read_announces(worker, store)
+    assert len(fake.calls_to("torrents/info")) == asked  # not tried again

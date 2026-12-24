@@ -6,6 +6,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
+import aiosqlite
+
 from tm.models import Category, Policy, Torrent, TorrentRef, TorrentTracker, Tracker
 from tm.store.base import (
     NotFoundError,
@@ -15,7 +17,8 @@ from tm.store.base import (
     placeholders,
     split_tags,
 )
-from tm.store.deferred import live_sql
+from tm.store.deferred import TRACKERS_READ, live_sql
+from tm.store.filter import NOT_ANNOUNCED
 from tm.store.hosts import is_unregistered, normalise_host, registrable_domain
 from tm.store.torrents import TORRENT_SELECT, scan_torrent
 
@@ -38,6 +41,16 @@ TRACKER_SELECT = """
 
 #: qBittorrent's tracker status enum: 2 means "working".
 STATUS_WORKING = 2
+
+#: How many torrents one transaction rewrites, so that a restarted
+#: qBittorrent does not hold the write lock for its whole list.
+WRITE_BATCH = 200
+
+#: The first reading of a torrent's announces says that they were read at all,
+#: and is not held in memory like the others.
+FIRST_READ = """
+    UPDATE torrents SET trackers_at = ?
+    WHERE instance_id = ? AND infohash = ? AND trackers_at = 0"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,15 +237,17 @@ class TrackerQueries(StoreBase):
             f"""SELECT tracker_id, COUNT(*), COALESCE(SUM(size),0),
                       COALESCE(SUM({live_sql("uploaded")}),0),
                       COALESCE(SUM(CASE WHEN risk = 'at_risk'  THEN 1 ELSE 0 END),0),
-                      COALESCE(SUM(CASE WHEN risk = 'breached' THEN 1 ELSE 0 END),0)
+                      COALESCE(SUM(CASE WHEN risk = 'breached' THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM({NOT_ANNOUNCED}),0)
                FROM torrents t WHERE tracker_id IS NOT NULL GROUP BY tracker_id"""
         )
         totals = {row[0]: row[1:] for row in rows}
         for tracker in trackers:
             if tracker.id in totals:
-                count, size, uploaded, at_risk, breached = totals[tracker.id]
+                count, size, uploaded, at_risk, breached, silent = totals[tracker.id]
                 tracker.torrents, tracker.size_bytes, tracker.uploaded = count, size, uploaded
                 tracker.at_risk, tracker.breached = at_risk, breached
+                tracker.not_announced = silent
         answers = {
             row[0]: (int(row[1]), int(row[2]))
             for row in await self.fetch_all(
@@ -535,63 +550,129 @@ class TrackerQueries(StoreBase):
         The primary attribution is the first announce with a working
         status: that is the tracker whose rules actually bind you.
         """
-        # The first of two entries with the same URL counts.
-        read = {a.url: (normalise_host(a.host), a.status, a.message) for a in reversed(announces)}
-        key = (ref.instance, ref.hash)
-        changes = 0
         async with self.transaction() as conn:
-            # Only what differs is written: every torrent's announces are read
-            # again and again, and hardly ever say anything new.
-            cursor = await conn.execute(
-                "SELECT url, host FROM torrent_trackers WHERE instance_id = ? AND infohash = ?", key
-            )
-            gone = [
-                r[0] for r in await cursor.fetchall() if r[0] not in read or read[r[0]][0] != r[1]
-            ]
-            for sql, rows in (
-                (
-                    "DELETE FROM torrent_trackers WHERE instance_id = ? AND infohash = ? AND url = ?",
-                    [(*key, url) for url in gone],
-                ),
-                (
-                    """INSERT INTO torrent_trackers (instance_id, infohash, url, host, status, msg)
-                       VALUES (?,?,?,?,?,?)
-                       ON CONFLICT(instance_id, infohash, url) DO UPDATE SET
-                           status=excluded.status, msg=excluded.msg
-                       WHERE status != excluded.status OR msg != excluded.msg""",
-                    [(*key, url, *entry) for url, entry in read.items()],
-                ),
-            ):
-                if rows:
-                    changes += (await conn.executemany(sql, rows)).rowcount
-
-            tracker_id, message, foreign = await self._resolve_attribution(conn, announces)
-            for column, value in (
-                ("tracker_id", tracker_id or None),
-                ("tracker_msg", message),
-                ("unregistered", is_unregistered(message)),
-                ("public_trackers", bool(tracker_id and foreign)),
-            ):
-                # One by one: SQLite rewrites the index of a column that an
-                # UPDATE names, changed or not.
-                cursor = await conn.execute(
-                    f"""UPDATE torrents SET {column} = ?1
-                        WHERE instance_id = ?2 AND infohash = ?3 AND {column} IS NOT ?1""",
-                    (value, *key),
-                )
-                changes += cursor.rowcount
-            # The first time says that they were read at all, and is not held.
-            await conn.execute(
-                """UPDATE torrents SET trackers_at = ?
-                   WHERE instance_id = ? AND infohash = ? AND trackers_at = 0""",
-                (now(), *key),
-            )
+            changes = await self._write_announces(conn, ref, announces)
         self._hold_trackers_read(ref)
         if changes:
             self.bump_revision()
 
+    async def set_instance_trackers(
+        self, instance_id: int, announces: dict[str, list[TorrentTracker]], *, force: bool = False
+    ) -> int:
+        """Store the announce lists of a whole instance, rewriting only the
+        torrents whose list changed, or all of them with *force*. Returns how
+        many were rewritten."""
+        torrents = await self.fetch_all(
+            "SELECT infohash, trackers_at FROM torrents WHERE instance_id = ?", (instance_id,)
+        )
+        stored: dict[str, dict[str, tuple[int, str]]] = {row[0]: {} for row in torrents}
+        for torrent_hash, url, status, msg in await self.fetch_all(
+            "SELECT infohash, url, status, msg FROM torrent_trackers WHERE instance_id = ?",
+            (instance_id,),
+        ):
+            stored.setdefault(torrent_hash, {})[url] = (status, msg)
+        changed = [
+            torrent_hash
+            for torrent_hash, entries in announces.items()
+            if torrent_hash in stored
+            and (force or stored[torrent_hash] != {a.url: (a.status, a.message) for a in entries})
+        ]
+        for start in range(0, len(changed), WRITE_BATCH):
+            async with self.transaction() as conn:
+                for torrent_hash in changed[start : start + WRITE_BATCH]:
+                    ref = TorrentRef(instance=instance_id, hash=torrent_hash)
+                    await self._write_announces(conn, ref, announces[torrent_hash])
+        never_read = [row[0] for row in torrents if row[0] in announces and not row[1]]
+        await self.execute_many(FIRST_READ, [(now(), instance_id, h) for h in never_read])
+        for row in torrents:
+            if row[0] in announces:
+                self._hold_trackers_read(TorrentRef(instance=instance_id, hash=row[0]))
+        if changed:
+            self.bump_revision()
+        return len(changed)
+
+    async def refresh_announce_failures(self, instance_id: int) -> None:
+        """Note since when each torrent's announces all fail. One that is not
+        meant to announce, paused or queued, never counts."""
+        async with self.transaction() as conn:
+            cursor = await conn.execute(
+                f"""UPDATE torrents AS t SET announce_failing_since =
+                       CASE WHEN announce_failing_since = 0 THEN {TRACKERS_READ} ELSE 0 END
+                   WHERE instance_id = ?1 AND trackers_at > 0
+                     AND (announce_failing_since > 0) <> (
+                       state_group IN ('downloading', 'seeding')
+                       AND {live_sql("state")} NOT IN ('queuedDL', 'queuedUP')
+                       AND EXISTS (SELECT 1 FROM torrent_trackers tt
+                                   WHERE tt.instance_id = t.instance_id
+                                     AND tt.infohash = t.infohash)
+                       AND NOT EXISTS (SELECT 1 FROM torrent_trackers tt
+                                       WHERE tt.instance_id = t.instance_id
+                                         AND tt.infohash = t.infohash
+                                         AND tt.status = ?2))""",
+                (instance_id, STATUS_WORKING),
+            )
+            changed = cursor.rowcount
+        if changed:
+            self.bump_revision()
+
+    async def host_map(self) -> dict[str, int]:
+        """Which tracker each known announce host belongs to."""
+        return {
+            row[0]: row[1]
+            for row in await self.fetch_all("SELECT host, tracker_id FROM tracker_hosts")
+        }
+
+    async def _write_announces(
+        self, conn: aiosqlite.Connection, ref: TorrentRef, announces: list[TorrentTracker]
+    ) -> int:
+        """Write what differs of a torrent's announces and of what they say
+        of it, and return how many changes that made: every torrent's are read
+        again and again, and hardly ever say anything new."""
+        # The first of two entries with the same URL counts.
+        read = {a.url: (normalise_host(a.host), a.status, a.message) for a in reversed(announces)}
+        key = (ref.instance, ref.hash)
+        changes = 0
+        cursor = await conn.execute(
+            "SELECT url, host FROM torrent_trackers WHERE instance_id = ? AND infohash = ?", key
+        )
+        gone = [r[0] for r in await cursor.fetchall() if r[0] not in read or read[r[0]][0] != r[1]]
+        for sql, rows in (
+            (
+                "DELETE FROM torrent_trackers WHERE instance_id = ? AND infohash = ? AND url = ?",
+                [(*key, url) for url in gone],
+            ),
+            (
+                """INSERT INTO torrent_trackers (instance_id, infohash, url, host, status, msg)
+                   VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(instance_id, infohash, url) DO UPDATE SET
+                       status=excluded.status, msg=excluded.msg
+                   WHERE status != excluded.status OR msg != excluded.msg""",
+                [(*key, url, *entry) for url, entry in read.items()],
+            ),
+        ):
+            if rows:
+                changes += (await conn.executemany(sql, rows)).rowcount
+
+        tracker_id, message, foreign = await self._resolve_attribution(conn, announces)
+        for column, value in (
+            ("tracker_id", tracker_id or None),
+            ("tracker_msg", message),
+            ("unregistered", is_unregistered(message)),
+            ("public_trackers", bool(tracker_id and foreign)),
+        ):
+            # One by one: SQLite rewrites the index of a column that an
+            # UPDATE names, changed or not.
+            cursor = await conn.execute(
+                f"""UPDATE torrents SET {column} = ?1
+                    WHERE instance_id = ?2 AND infohash = ?3 AND {column} IS NOT ?1""",
+                (value, *key),
+            )
+            changes += cursor.rowcount
+        await conn.execute(FIRST_READ, (now(), *key))
+        return changes
+
     async def _resolve_attribution(
-        self, conn: object, announces: list[TorrentTracker]
+        self, conn: aiosqlite.Connection, announces: list[TorrentTracker]
     ) -> tuple[int, str, bool]:
         """Pick the tracker for a torrent, and say whether any announce
         belongs to none of the known trackers.
@@ -607,7 +688,7 @@ class TrackerQueries(StoreBase):
         foreign = False
 
         async def lookup(host: str) -> int:
-            cursor = await conn.execute(  # type: ignore[attr-defined]
+            cursor = await conn.execute(
                 "SELECT tracker_id FROM tracker_hosts WHERE host = ?", (normalise_host(host),)
             )
             row = await cursor.fetchone()
@@ -623,7 +704,7 @@ class TrackerQueries(StoreBase):
             if tracker_id == 0:
                 domain = registrable_domain(announce.host)
                 if domain:
-                    cursor = await conn.execute(  # type: ignore[attr-defined]
+                    cursor = await conn.execute(
                         """SELECT tracker_id FROM tracker_hosts
                            WHERE host = ? OR host LIKE ? LIMIT 1""",
                         (domain, f"%.{domain}"),
@@ -631,7 +712,7 @@ class TrackerQueries(StoreBase):
                     row = await cursor.fetchone()
                     if row:
                         tracker_id = int(row[0])
-                        await conn.execute(  # type: ignore[attr-defined]
+                        await conn.execute(
                             """INSERT INTO tracker_hosts (host, tracker_id) VALUES (?,?)
                                ON CONFLICT(host) DO NOTHING""",
                             (normalise_host(announce.host), tracker_id),
@@ -679,8 +760,8 @@ class TrackerQueries(StoreBase):
         needs a per-torrent call.
         """
         rows = await self.fetch_all(
-            """SELECT infohash, infohash_v2, trackers_read(instance_id, infohash, trackers_at) at
-               FROM torrents WHERE instance_id = ? AND at < ? ORDER BY at LIMIT ?""",
+            f"""SELECT infohash, infohash_v2, {TRACKERS_READ} at
+               FROM torrents t WHERE instance_id = ? AND at < ? ORDER BY at LIMIT ?""",
             (instance_id, before, limit),
         )
         return [(row[0], row[1] or "") for row in rows]

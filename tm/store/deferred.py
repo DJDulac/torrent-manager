@@ -51,7 +51,14 @@ if TYPE_CHECKING:
     #: are until the call returns: what is held is read from them again then.
     Reported = Torrent | ViewTorrent
 
-__all__ = ["CLOCKS_HOLD", "LIVE_COLUMNS", "DeferredWrites", "Held", "live_sql"]
+__all__ = [
+    "CLOCKS_HOLD",
+    "LIVE_COLUMNS",
+    "TRACKERS_READ",
+    "DeferredWrites",
+    "Held",
+    "live_sql",
+]
 
 TRANSFER_COLUMNS = (
     "dl_speed",
@@ -126,6 +133,10 @@ def live_sql(column: str) -> str:
     """The SQL for a live column as it is now, held in memory or not, where
     ``torrents`` is ``t``."""
     return f"live(t.instance_id, t.infohash, {LIVE_COLUMNS.index(column)}, t.{column})"
+
+
+#: The same for when a torrent's announces were last read.
+TRACKERS_READ = "trackers_read(t.instance_id, t.infohash, t.trackers_at)"
 
 
 class DeferredWrites(StoreBase):

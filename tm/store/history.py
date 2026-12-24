@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from tm.models import Sample, TorrentRef
 from tm.store.base import StoreBase, StoreError, now
 from tm.store.deferred import live_sql
+from tm.store.filter import NOT_ANNOUNCED
 
 if TYPE_CHECKING:
     from tm.store.deferred import Reported
@@ -62,6 +63,7 @@ class Stats:
     unregistered: int = 0
     stale: int = 0
     public_trackers: int = 0
+    not_announced: int = 0
     cross_seeded: int = 0
     instances: int = 0
     instances_up: int = 0
@@ -81,6 +83,7 @@ class Stats:
             "unregistered": self.unregistered,
             "stale": self.stale,
             "public_trackers": self.public_trackers,
+            "not_announced": self.not_announced,
             "cross_seeded": self.cross_seeded,
             "instances": self.instances,
             "instances_up": self.instances_up,
@@ -281,7 +284,8 @@ class HistoryQueries(StoreBase):
                       COALESCE(SUM({live_sql("dl_speed")}),0),
                       COALESCE(SUM(CASE WHEN unregistered THEN 1 ELSE 0 END),0),
                       COALESCE(SUM(CASE WHEN stale THEN 1 ELSE 0 END),0),
-                      COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0)
+                      COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM({NOT_ANNOUNCED}),0)
                FROM torrents t"""
         )
         if row is not None:
@@ -295,6 +299,7 @@ class HistoryQueries(StoreBase):
                 out.unregistered,
                 out.stale,
                 out.public_trackers,
+                out.not_announced,
             ) = row
         out.size_bytes = await self.disk_bytes()
 

@@ -19,7 +19,7 @@ from typing import Any
 
 from tm.models import Torrent
 from tm.store.base import StoreError, placeholders
-from tm.store.deferred import live_sql
+from tm.store.deferred import TRACKERS_READ, live_sql
 
 __all__ = ["DEFAULT_LIMIT", "MAX_LIMIT", "SORT_COLUMNS", "Filter", "decode_cursor", "encode_cursor"]
 
@@ -51,6 +51,20 @@ SORT_COLUMNS: dict[str, str] = {
 }
 
 
+#: How long every announce of a torrent must fail before it is flagged. A
+#: restarted qBittorrent takes a while to contact every tracker again.
+ANNOUNCE_GRACE = 1800
+
+#: A torrent no tracker knows is running. Both times are readings, so a
+#: failure counts only once a later reading confirms it, however long tm
+#: itself was down in between.
+NOT_ANNOUNCED = (
+    "(t.announce_failing_since > 0"
+    f" AND {TRACKERS_READ} - t.announce_failing_since >= {ANNOUNCE_GRACE}"
+    " AND t.unregistered = 0 AND t.stale = 0)"
+)
+
+
 @dataclass(slots=True)
 class Filter:
     """A zero Filter matches everything."""
@@ -69,6 +83,7 @@ class Filter:
     cross_seed: bool | None = None
     stale: bool | None = None
     public_trackers: bool | None = None
+    not_announced: bool | None = None
     #: Content carried by exactly one of your trackers.
     single_tracker: bool | None = None
     ratio_lt: float | None = None
@@ -130,6 +145,8 @@ class Filter:
             add("t.stale = ?", self.stale)
         if self.public_trackers is not None:
             add("t.public_trackers = ?", self.public_trackers)
+        if self.not_announced is not None:
+            add(f"{NOT_ANNOUNCED} = ?", self.not_announced)
         if self.single_tracker is not None:
             op = "IN" if self.single_tracker else "NOT IN"
             add(
@@ -213,6 +230,8 @@ class Filter:
         if self.stale is not None and self.stale != t.stale:
             return False
         if self.public_trackers is not None and self.public_trackers != t.public_trackers:
+            return False
+        if self.not_announced is not None and self.not_announced != t.not_announced:
             return False
         # single_tracker depends on the other torrents of the content, which
         # a single row cannot tell; a live update may let a spurious row in

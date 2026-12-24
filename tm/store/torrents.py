@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from tm.models import Torrent, TorrentRef, TrackerRef, state_group
 from tm.store.base import NotFoundError, StoreBase, now, placeholders, split_tags
 from tm.store.deferred import live_sql
-from tm.store.filter import Cursor, Filter, decode_cursor, encode_cursor
+from tm.store.filter import NOT_ANNOUNCED, Cursor, Filter, decode_cursor, encode_cursor
 
 if TYPE_CHECKING:
     from tm.store.deferred import Reported
@@ -20,13 +20,13 @@ __all__ = ["TorrentPage", "TorrentQueries"]
 
 #: The read shape: every column the API returns, plus the tracker join.
 #: cross_seed_count is filled separately, per page.
-TORRENT_COLUMNS = """
+TORRENT_COLUMNS = f"""
     SELECT t.instance_id, i.name, t.infohash, t.infohash_v2, t.name, t.size, t.progress,
            t.state, t.state_group, t.dl_speed, t.up_speed, t.downloaded, t.uploaded,
            t.ratio, t.eta_s, t.added_on, t.completion_on, t.seeding_time_s, t.category,
            t.tags, t.save_path, t.tracker_msg, t.unregistered, t.risk, t.risk_reason,
            t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,''),
-           COALESCE(ct.layout_key,''), t.public_trackers, t.engine"""
+           COALESCE(ct.layout_key,''), t.public_trackers, t.engine, {NOT_ANNOUNCED}"""
 
 _TORRENT_JOINS = """
     FROM torrents t
@@ -135,6 +135,7 @@ def scan_torrent(row: sqlite3.Row) -> Torrent:
         content_key=row[29] or "",
         public_trackers=bool(row[30]),
         engine=row[31] or "",
+        not_announced=bool(row[32]),
     )
     tracker_msg, tracker_slug, tracker_name = row[21] or "", row[26] or "", row[27] or ""
     if tracker_slug or tracker_msg:

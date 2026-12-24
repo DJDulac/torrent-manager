@@ -12,7 +12,7 @@ import { store } from './store.js';
 const FIELDS = ['q', 'instance', 'tracker', 'engine', 'group', 'risk', 'sort', 'open', 'content_key'];
 // The selects the filter bar binds, by filter field.
 const SELECTS = ['instance', 'tracker', 'engine', 'group', 'risk', 'flag'];
-const FLAGS = ['unregistered', 'cross_seed', 'stale', 'public_trackers', 'single_tracker'];
+const FLAGS = ['unregistered', 'cross_seed', 'stale', 'public_trackers', 'not_announced', 'single_tracker'];
 
 /** Read the filter out of a query string. */
 export function fromQuery(query) {
