@@ -18,8 +18,7 @@ from tm import metrics
 from tm.config import Content as ContentConfig
 from tm.content.keys import keys_from
 from tm.models import CONTENT_OK, CONTENT_RETRY, CONTENT_UNSUPPORTED, Content
-from tm.qbit import Config as QbitConfig
-from tm.qbit import Pool
+from tm.qbit import Pool, config_for
 from tm.sse import EVENT_CONTENT, Hub
 from tm.store import NotFoundError, ScanCandidate, Store
 from tm.torrentfile import parse_meta
@@ -146,13 +145,7 @@ class Scanner:
 
         client = await self.clients.get(
             instance.id,
-            QbitConfig(
-                base_url=instance.base_url,
-                username=instance.username,
-                password=instance.password,
-                tls_skip_verify=instance.tls_skip_verify,
-                timeout=self.timeout,
-            ),
+            config_for(instance, self.timeout),
         )
 
         started = time.perf_counter()

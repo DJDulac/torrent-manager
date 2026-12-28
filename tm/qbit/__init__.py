@@ -14,7 +14,8 @@ from tm.qbit.client import (
     UnauthorisedError,
     compare_versions,
 )
-from tm.qbit.pool import Pool
+from tm.qbit.hydranos import HydranosClient
+from tm.qbit.pool import Pool, config_for
 from tm.qbit.view import FIELD_MAP, View, qbit_id
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "Client",
     "Config",
     "ForbiddenError",
+    "HydranosClient",
     "Limits",
     "MainData",
     "NamedFile",
@@ -33,5 +35,6 @@ __all__ = [
     "UnauthorisedError",
     "View",
     "compare_versions",
+    "config_for",
     "qbit_id",
 ]

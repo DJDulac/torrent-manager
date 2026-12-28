@@ -80,6 +80,8 @@ class Config:
     password: str = ""
     tls_skip_verify: bool = False
     timeout: float = 20.0
+    #: qbittorrent or hydranos: which client class the pool builds.
+    kind: str = "qbittorrent"
 
 
 @dataclass(slots=True)
@@ -208,6 +210,7 @@ class Client:
             password=cfg.password,
             tls_skip_verify=cfg.tls_skip_verify,
             timeout=cfg.timeout if cfg.timeout > 0 else 20.0,
+            kind=cfg.kind,
         )
         self._log = tm_logging.get("qbit")
         self._lock = asyncio.Lock()

@@ -1,4 +1,4 @@
-"""``tm instance``: the qBittorrent servers being aggregated."""
+"""``tm instance``: the qBittorrent and Hydranos servers being aggregated."""
 
 from __future__ import annotations
 
@@ -10,11 +10,10 @@ import typer
 from tm.cli import EXIT_FAILURE, app
 from tm.cli.common import as_json, confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes, render, truncate
-from tm.models import Instance
-from tm.qbit import Config as QbitConfig
-from tm.qbit import Pool
+from tm.models import INSTANCE_KINDS, KIND_QBITTORRENT, Instance, InstanceKind
+from tm.qbit import Pool, config_for
 
-instance_app = typer.Typer(help="Manage qBittorrent instances.", no_args_is_help=True)
+instance_app = typer.Typer(help="Manage qBittorrent and Hydranos instances.", no_args_is_help=True)
 app.add_typer(instance_app, name="instance")
 
 
@@ -30,6 +29,7 @@ def list_instances(ctx: typer.Context) -> None:
             [
                 str(i.id),
                 truncate(i.name, 24),
+                i.kind,
                 truncate(i.base_url, 36),
                 "yes" if i.enabled else "no",
                 i.state + (" (key?)" if i.undecryptable else ""),
@@ -41,7 +41,7 @@ def list_instances(ctx: typer.Context) -> None:
         ]
         render(
             state.output,
-            ["ID", "NAME", "URL", "ON", "STATE", "TORRENTS", "SIZE", "LAST OK"],
+            ["ID", "NAME", "KIND", "URL", "ON", "STATE", "TORRENTS", "SIZE", "LAST OK"],
             rows,
             [as_json(i) for i in instances],
         )
@@ -49,11 +49,20 @@ def list_instances(ctx: typer.Context) -> None:
     run(body)
 
 
+def _kind(value: str) -> InstanceKind:
+    for kind in INSTANCE_KINDS:
+        if value.strip().lower() == kind:
+            return kind
+    typer.echo(f"--kind must be one of: {', '.join(INSTANCE_KINDS)}", err=True)
+    raise typer.Exit(EXIT_FAILURE)
+
+
 @instance_app.command("add")
 def add_instance(
     ctx: typer.Context,
     name: Annotated[str, typer.Option("--name", help="a short label")],
     url: Annotated[str, typer.Option("--url", help="base URL of the Web UI")],
+    kind: Annotated[str, typer.Option("--kind", help="qbittorrent or hydranos")] = KIND_QBITTORRENT,
     username: Annotated[str, typer.Option("--username", "-u")] = "",
     password: Annotated[str, typer.Option("--password", "-p", help="read from stdin if '-'")] = "",
     poll_interval: Annotated[int, typer.Option("--poll-interval", help="seconds; 0 = default")] = 0,
@@ -63,6 +72,7 @@ def add_instance(
 ) -> None:
     """Add an instance."""
     state = state_of(ctx)
+    checked = _kind(kind)
     if password == "-":
         password = sys.stdin.readline().rstrip("\n")
 
@@ -71,6 +81,7 @@ def add_instance(
             created = await store.create_instance(
                 Instance(
                     name=name,
+                    kind=checked,
                     base_url=url,
                     username=username,
                     password=password,
@@ -91,12 +102,14 @@ def edit_instance(
     ref: Annotated[str, typer.Argument(help="instance id or name")],
     name: Annotated[str, typer.Option("--name")] = "",
     url: Annotated[str, typer.Option("--url")] = "",
+    kind: Annotated[str, typer.Option("--kind", help="qbittorrent or hydranos")] = "",
     username: Annotated[str, typer.Option("--username", "-u")] = "",
     password: Annotated[str, typer.Option("--password", "-p", help="read from stdin if '-'")] = "",
     enable: Annotated[bool | None, typer.Option("--enable/--disable")] = None,
 ) -> None:
     """Change an instance. Omitted options are left alone."""
     state = state_of(ctx)
+    checked = _kind(kind) if kind else None
     if password == "-":
         password = sys.stdin.readline().rstrip("\n")
 
@@ -105,6 +118,7 @@ def edit_instance(
             existing = await store.resolve_instance(ref)
             existing.name = name or existing.name
             existing.base_url = url or existing.base_url
+            existing.kind = checked or existing.kind
             existing.username = username or existing.username
             # An empty password means "leave the stored one alone".
             existing.password = password
@@ -157,13 +171,7 @@ def test_instance(
             try:
                 client = await pool.get(
                     instance.id,
-                    QbitConfig(
-                        base_url=instance.base_url,
-                        username=instance.username,
-                        password=instance.password,
-                        tls_skip_verify=instance.tls_skip_verify,
-                        timeout=state.cfg.poll.timeout.total_seconds(),
-                    ),
+                    config_for(instance, state.cfg.poll.timeout.total_seconds()),
                 )
                 await client.login()
                 count = await client.torrent_count()

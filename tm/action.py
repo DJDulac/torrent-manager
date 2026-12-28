@@ -21,8 +21,7 @@ from tm import metrics, policy
 from tm.config import Actions as ActionsConfig
 from tm.config import Poll as PollConfig
 from tm.models import AuditEntry, Policy, TorrentRef, TorrentTracker
-from tm.qbit import AddOptions, Client, Limits, NamedFile, Pool
-from tm.qbit import Config as QbitConfig
+from tm.qbit import AddOptions, Client, Limits, NamedFile, Pool, config_for
 from tm.sse import EVENT_ACTION, Hub
 from tm.store import NotFoundError, Store
 from tm.store.hosts import host_from_announce
@@ -526,13 +525,7 @@ class Dispatcher:
             raise err
         client = await self.clients.get(
             instance.id,
-            QbitConfig(
-                base_url=instance.base_url,
-                username=instance.username,
-                password=instance.password,
-                tls_skip_verify=instance.tls_skip_verify,
-                timeout=self.poll.timeout.total_seconds(),
-            ),
+            config_for(instance, self.poll.timeout.total_seconds()),
         )
         return instance.name, client
 

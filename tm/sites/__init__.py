@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from tm import __version__
+from tm import version
 from tm.models import (
     ENGINE_CUSTOM,
     ENGINE_GAZELLE,
@@ -38,7 +38,7 @@ __all__ = [
     "read_stats",
 ]
 
-USER_AGENT = f"torrent-manager/{__version__}"
+USER_AGENT = f"torrent-manager/{version()}"
 TIMEOUT = 30.0
 #: How long a login form is left before it is submitted. Anti-bot checks
 #: (UNIT3D's honeypot) refuse a form sent back faster than a person could

@@ -26,8 +26,7 @@ from tm.models import (
     TorrentTracker,
     state_group,
 )
-from tm.qbit import BannedError, Client, QbitError, UnauthorisedError, qbit_id
-from tm.qbit import Config as QbitConfig
+from tm.qbit import BannedError, Client, QbitError, UnauthorisedError, config_for, qbit_id
 from tm.qbit import Pool as ClientPool
 from tm.qbit.view import FIELD_MAP, View
 from tm.qbit.view import Torrent as ViewTorrent
@@ -67,6 +66,7 @@ def to_model(view_torrent: ViewTorrent) -> Torrent:
         completion_on=view_torrent.completion_on,
         seeding_time=view_torrent.seeding_time,
         category=view_torrent.category,
+        engine=view_torrent.engine,
         tags=view_torrent.tags,
         save_path=view_torrent.save_path,
     )
@@ -207,13 +207,7 @@ class _Worker:
     async def _client(self) -> Client:
         return await self.poller.clients.get(
             self.instance.id,
-            QbitConfig(
-                base_url=self.instance.base_url,
-                username=self.instance.username,
-                password=self.instance.password,
-                tls_skip_verify=self.instance.tls_skip_verify,
-                timeout=self.poller.cfg.timeout.total_seconds(),
-            ),
+            config_for(self.instance, self.poller.cfg.timeout.total_seconds()),
         )
 
     async def poll(self) -> None:

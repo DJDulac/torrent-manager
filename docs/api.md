@@ -84,6 +84,7 @@ The main read. Server-side filtering, sorting and pagination — the browser nev
 | `state` | `state=stalledUP,downloading` | qBittorrent state strings |
 | `group` | `group=seeding` | Coarse buckets: `downloading`, `seeding`, `paused`, `checking`, `errored` |
 | `category` / `tag` | `tag=archive` | Exact match |
+| `engine` | `engine=hoard` | A Hydranos engine: `race`, `hoard` — see [hydranos.md](hydranos.md) |
 | `risk` | `risk=at_risk,breached` | See [trackers.md](trackers.md) |
 | `unregistered` | `unregistered=true` | Tracker message indicates removal |
 | `cross_seed` | `cross_seed=true` | Only hashes present on >1 instance |
@@ -202,7 +203,7 @@ Response, including the partial case (HTTP 207):
 
 ```http
 GET    /api/v1/instances                 list with live state, totals, version
-POST   /api/v1/instances                 create (tests connectivity first)
+POST   /api/v1/instances                 create (tests connectivity first); kind: qbittorrent | hydranos
 PUT    /api/v1/instances/{id}            update
 DELETE /api/v1/instances/{id}            removes the instance and its mirrored rows
 POST   /api/v1/instances/{id}/test       re-run the connectivity check

@@ -44,6 +44,11 @@
              aria-label="Search torrent names" autocomplete="off">
       <select id="f-instance" aria-label="Instance"><option value="">All instances</option></select>
       <select id="f-tracker" aria-label="Tracker"><option value="">All trackers</option></select>
+      <select id="f-engine" aria-label="Engine" hidden>
+        <option value="">All engines</option>
+        <option value="race">Race</option>
+        <option value="hoard">Hoard</option>
+      </select>
       <select id="f-group" aria-label="State">
         <option value="">Any state</option>
         <option value="downloading">Downloading</option>
@@ -283,7 +288,7 @@
       </nav>
       <div data-tab-panel="instances" hidden>
         <div class="card">
-          <h2>qBittorrent instances</h2>
+          <h2>Instances</h2>
           <p class="hint">Saving runs a connectivity check first: login, version probe, torrent
             count. A failing instance is reported here rather than in a log line.</p>
           <div class="table-scroll"><table class="grid" id="instance-table">

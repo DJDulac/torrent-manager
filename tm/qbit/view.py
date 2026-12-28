@@ -33,6 +33,7 @@ class Torrent:
     completion_on: int = 0
     seeding_time: int = 0
     category: str = ""
+    engine: str = ""
     tags: list[str] = field(default_factory=list)
     save_path: str = ""
     tracker_url: str = ""
@@ -63,6 +64,7 @@ FIELD_MAP: dict[str, str] = {
     "completion_on": "completion_on",
     "seeding_time": "seeding_time",
     "category": "category",
+    "engine": "engine",
     "tags": "tags",
     "save_path": "save_path",
 }
@@ -82,6 +84,7 @@ _API_ATTRS: dict[str, str] = {
     "completion_on": "completion_on",
     "seeding_time": "seeding_time",
     "category": "category",
+    "engine": "engine",
     "tags": "tags",
     "save_path": "save_path",
 }
@@ -135,6 +138,7 @@ def torrent_from(torrent_hash: str, fields: dict[str, Any]) -> Torrent:
         completion_on=_num(fields, "completion_on"),
         seeding_time=_num(fields, "seeding_time"),
         category=_str(fields, "category"),
+        engine=_str(fields, "engine"),
         save_path=_str(fields, "save_path"),
         tracker_url=_str(fields, "tracker"),
     )

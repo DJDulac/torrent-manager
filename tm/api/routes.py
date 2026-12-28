@@ -25,7 +25,9 @@ from tm.models import (
     AUTH_COOKIE,
     AUTH_PASSWORD,
     ENGINE_CUSTOM,
+    KIND_QBITTORRENT,
     Instance,
+    InstanceKind,
     Policy,
     Recipe,
     RecipeLogin,
@@ -35,7 +37,7 @@ from tm.models import (
     TrackerAccount,
     TrackerStats,
 )
-from tm.qbit import Config as QbitConfig
+from tm.qbit import config_for
 from tm.sites import PRESETS, USER_AGENT, headers_for
 from tm.sites.flaresolverr import FlareSolverr
 from tm.sse import parse_last_event_id
@@ -257,13 +259,7 @@ async def _client_for(deps: Deps, instance_id: int) -> Any:
         )
     return await deps.clients.get(
         instance.id,
-        QbitConfig(
-            base_url=instance.base_url,
-            username=instance.username,
-            password=instance.password,
-            tls_skip_verify=instance.tls_skip_verify,
-            timeout=deps.config.poll.timeout.total_seconds(),
-        ),
+        config_for(instance, deps.config.poll.timeout.total_seconds()),
     )
 
 
@@ -273,6 +269,7 @@ async def _client_for(deps: Deps, instance_id: int) -> Any:
 class InstanceBody(Body):
     name: str
     base_url: str
+    kind: InstanceKind = KIND_QBITTORRENT
     username: str = ""
     password: str = ""
     enabled: bool = True

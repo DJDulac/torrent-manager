@@ -13,7 +13,8 @@ from typing import Annotated
 
 import typer
 
-from tm import __version__, build_revision
+from tm import build_revision
+from tm import version as tm_version
 from tm.config import Config, ConfigError
 from tm.config import load as load_config
 from tm.logging import configure as configure_logging
@@ -57,7 +58,7 @@ app = typer.Typer(
 def _version_string() -> str:
     revision = build_revision()
     short = revision[:12] if revision != "none" else revision
-    return f"tm {__version__} (commit {short}, python {sys.version.split()[0]})"
+    return f"tm {tm_version()} (commit {short}, python {sys.version.split()[0]})"
 
 
 def _show_version(value: bool) -> None:

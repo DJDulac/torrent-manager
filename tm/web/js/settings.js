@@ -70,13 +70,14 @@ export function renderInstances(list) {
   }
   fill(tbody, list.map((i) => el('tr', {},
     el('td', {}, el('div', {}, i.name),
+      i.kind === 'hydranos' ? el('span', { class: 'badge muted' }, 'Hydranos') : null,
       i.undecryptable
         ? el('span', { class: 'badge danger', title: 'the stored password cannot be decrypted' },
           'undecryptable')
         : null),
     el('td', { class: 'mono' }, i.base_url),
     el('td', {}, stateBadge(i)),
-    el('td', {}, i.app_version ? `${i.app_version} (API ${i.api_version})` : '—'),
+    el('td', {}, i.app_version ? versionText(i.kind, i.app_version, i.api_version) : '—'),
     el('td', { class: 'num' }, String(i.torrents)),
     el('td', { class: 'num' }, i.poll_interval ? `${i.poll_interval}s` : 'default'),
     el('td', {},
@@ -86,6 +87,17 @@ export function renderInstances(list) {
       ' ',
       el('button', { class: 'small danger', onClick: () => deleteInstance(i) }, 'Remove')))));
 }
+
+/** qBittorrent says its own version; a Hydranos one is named in it. */
+function versionText(kind, app, apiVersion) {
+  return kind === 'hydranos' ? `${app} (qBittorrent API ${apiVersion})` : `${app} (API ${apiVersion})`;
+}
+
+const KIND_HINTS = {
+  qbittorrent: 'The address of its Web UI, and the Web UI login.',
+  hydranos: 'The address of its web UI (port 8199 by default). Log in with the admin '
+    + 'account, or any username with its API key as the password.',
+};
 
 function stateBadge(i) {
   if (!i.enabled) return el('span', { class: 'badge muted' }, 'disabled');
@@ -101,11 +113,19 @@ function stateBadge(i) {
 
 async function editInstance(existing) {
   const result = await openDialog({
-    title: existing ? `Edit ${existing.name}` : 'Add qBittorrent instance',
+    title: existing ? `Edit ${existing.name}` : 'Add instance',
     confirmLabel: existing ? 'Save' : 'Add',
     hint: 'Connectivity is checked before saving.',
     build: (body, { setEnabled }) => {
       const name = el('input', { type: 'text', value: existing ? existing.name : '' });
+      const kind = el('select', {},
+        el('option', { value: 'qbittorrent' }, 'qBittorrent'),
+        el('option', { value: 'hydranos' }, 'Hydranos'));
+      kind.value = existing ? existing.kind || 'qbittorrent' : 'qbittorrent';
+      const kindHint = el('p', { class: 'hint' });
+      const showKind = () => { kindHint.textContent = KIND_HINTS[kind.value]; };
+      kind.addEventListener('change', showKind);
+      showKind();
       const url = el('input', {
         type: 'url', placeholder: 'https://seedbox.example:8080',
         value: existing ? existing.base_url : '',
@@ -133,7 +153,9 @@ async function editInstance(existing) {
       fill(body,
         el('div', { class: 'field-row' },
           el('label', {}, 'Name', name),
-          el('label', {}, 'Base URL', url)),
+          el('label', {}, 'Client', kind)),
+        el('label', {}, 'Base URL', url),
+        kindHint,
         el('div', { class: 'field-row' },
           el('label', {}, 'Username', user),
           el('label', {}, 'Password', pass)),
@@ -152,6 +174,7 @@ async function editInstance(existing) {
 
       return () => ({
         name: name.value.trim(),
+        kind: kind.value,
         base_url: url.value.trim(),
         username: user.value,
         password: pass.value,
@@ -180,7 +203,8 @@ async function testInstance(i) {
     const res = await api.post(`instances/${i.id}/test`);
     if (res.ok) {
       toast('ok', `${i.name} reachable`,
-        `qBittorrent ${res.app_version} (API ${res.api_version}), ${fmt.plural(res.torrents, 'torrent')}.`);
+        `${i.kind === 'hydranos' ? '' : 'qBittorrent '}`
+        + `${versionText(i.kind, res.app_version, res.api_version)}, ${fmt.plural(res.torrents, 'torrent')}.`);
     } else {
       toast('error', `${i.name} unreachable`, res.error);
     }

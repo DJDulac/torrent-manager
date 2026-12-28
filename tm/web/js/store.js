@@ -224,6 +224,7 @@ class Store {
     if (f.q) params.q = f.q;
     if (f.instance) params.instance = f.instance;
     if (f.tracker) params.tracker = f.tracker;
+    if (f.engine) params.engine = f.engine;
     if (f.group) params.group = f.group;
     if (f.risk) params.risk = f.risk;
     if (f.unregistered) params.unregistered = 'true';

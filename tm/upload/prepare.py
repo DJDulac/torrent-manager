@@ -13,8 +13,7 @@ from typing import Any
 from tm import logging as tm_logging
 from tm import torrentfile
 from tm.models import ContentDraft, TorrentRef, TrackerRef, UploadTemplate
-from tm.qbit import Config as QbitConfig
-from tm.qbit import Pool
+from tm.qbit import Pool, config_for
 from tm.store import ContentGroupDetail, Store
 from tm.upload.template import (
     DEFAULT_DESCRIPTION,
@@ -259,13 +258,7 @@ class Service:
             raise UploadValidation(f"{instance.name}: stored password cannot be decrypted")
         client = await self.clients.get(
             instance.id,
-            QbitConfig(
-                base_url=instance.base_url,
-                username=instance.username,
-                password=instance.password,
-                tls_skip_verify=instance.tls_skip_verify,
-                timeout=self.timeout,
-            ),
+            config_for(instance, self.timeout),
         )
         return await client.export(ref.hash)
 

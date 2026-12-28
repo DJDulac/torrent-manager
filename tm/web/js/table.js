@@ -127,7 +127,9 @@ export class TorrentTable {
 
     setText(c.name, t.name);
     setAttr(c.nameCell, 'title', t.name);
-    setText(c.instance, t.instance_name);
+    // A Hydranos torrent's engine — race or hoard — beside its instance.
+    setText(c.instance, t.engine ? `${t.instance_name} · ${t.engine}` : t.instance_name);
+    setAttr(c.instance, 'title', t.engine ? `${t.instance_name}, engine ${t.engine}` : null);
     setText(c.tracker, t.tracker ? (t.tracker.name || t.tracker.slug) : '—');
     setText(c.size, fmt.bytes(t.size));
 

@@ -12,7 +12,7 @@ from typing import Annotated, Any
 import typer
 import uvicorn
 
-from tm import __version__, build_revision, metrics, secret
+from tm import build_revision, metrics, secret, version
 from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.auth import Manager
@@ -133,7 +133,7 @@ def serve(
         cfg.metrics.enabled = False
 
     log = get("serve")
-    metrics.set_build_info(__version__, build_revision(), sys.version.split()[0])
+    metrics.set_build_info(version(), build_revision(), sys.version.split()[0])
     metrics.mark_started()
 
     async def run() -> None:
@@ -165,13 +165,13 @@ def serve(
             hub=hub,
             clients=clients,
             config=cfg,
-            version=__version__,
+            version=version(),
             commit=build_revision(),
             started=datetime.now(),
             actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
             indexer=indexer,
             content=scanner,
-            upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
+            upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), version()),
             library=library,
             tmdb=tmdb,
             disk=disk,

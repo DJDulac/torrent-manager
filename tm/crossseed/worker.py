@@ -48,8 +48,7 @@ from tm.models import (
     TorrentRef,
     TrackerRef,
 )
-from tm.qbit import Client, Pool
-from tm.qbit import Config as QbitConfig
+from tm.qbit import Client, Pool, config_for
 from tm.sse import EVENT_CROSS_SEED, Hub
 from tm.store import NotFoundError, RunSource, Store
 from tm.torrentfile import parse_meta
@@ -196,13 +195,7 @@ class CrossSeed:
             raise RuntimeError(f"{instance.name}: its password cannot be decrypted")
         return await self.clients.get(
             instance.id,
-            QbitConfig(
-                base_url=instance.base_url,
-                username=instance.username,
-                password=instance.password,
-                tls_skip_verify=instance.tls_skip_verify,
-                timeout=self.timeout,
-            ),
+            config_for(instance, self.timeout),
         )
 
     # ── A run ────────────────────────────────────────────────────────────

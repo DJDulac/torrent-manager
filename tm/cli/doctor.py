@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 import yaml
 
-from tm import __version__, secret
+from tm import secret, version
 from tm.cli import EXIT_FAILURE, EXIT_WARNINGS, app
 from tm.cli.common import confirm, open_store, run, state_of
 from tm.cli.output import format_ago, format_bytes
@@ -142,7 +142,7 @@ def doctor(ctx: typer.Context) -> None:
         problems.append(label)
 
     async def body() -> None:
-        typer.echo(f"torrent-manager {__version__}, python {sys.version.split()[0]}")
+        typer.echo(f"torrent-manager {version()}, python {sys.version.split()[0]}")
         typer.echo(f"config: {locate(state.config_path) or '(defaults)'}")
         typer.echo("")
 

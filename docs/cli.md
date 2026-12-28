@@ -72,6 +72,7 @@ is never accepted as an argument — argv is visible in `ps` and lands in shell 
 ```console
 $ tm instance list
 $ tm instance add    --name seedbox-nl --url https://box.example:8080 --username admin
+$ tm instance add    --kind hydranos --name hoardbox --url http://hoardbox.lan:8199 -u admin
 $ tm instance edit   seedbox-nl --poll-interval 10s --enabled=false
 $ tm instance test   seedbox-nl
 $ tm instance remove seedbox-nl [--purge]

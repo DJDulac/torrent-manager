@@ -13,9 +13,23 @@ from contextlib import suppress
 
 import httpx
 
+from tm.models import KIND_HYDRANOS, Instance
 from tm.qbit.client import Client, Config
+from tm.qbit.hydranos import HydranosClient
 
-__all__ = ["Pool"]
+__all__ = ["Pool", "config_for"]
+
+
+def config_for(instance: Instance, timeout: float) -> Config:
+    """How to reach an instance, its kind included."""
+    return Config(
+        base_url=instance.base_url,
+        username=instance.username,
+        password=instance.password,
+        tls_skip_verify=instance.tls_skip_verify,
+        timeout=timeout,
+        kind=instance.kind,
+    )
 
 
 class Pool:
@@ -35,7 +49,8 @@ class Pool:
             existing = self._clients.get(instance_id)
             if existing is not None and existing[0] == cfg:
                 return existing[1]
-            client = Client(cfg, transport=self._transport)
+            kind = HydranosClient if cfg.kind == KIND_HYDRANOS else Client
+            client = kind(cfg, transport=self._transport)
             if existing is not None:
                 # The old client owns a connection pool and a cookie jar;
                 # dropping the reference without closing it leaks both.

@@ -30,6 +30,7 @@ CREATE TABLE instances (
   poll_interval_s INTEGER NOT NULL DEFAULT 3,
   allowed_paths   TEXT    NOT NULL DEFAULT '[]',  -- JSON array of save-path prefixes
   tls_skip_verify INTEGER NOT NULL DEFAULT 0,
+  kind            TEXT    NOT NULL DEFAULT 'qbittorrent', -- qbittorrent | hydranos
   -- runtime status, updated by the poller
   state           TEXT    NOT NULL DEFAULT 'unknown', -- ok | unreachable | unauthorised
   last_error      TEXT,
@@ -112,6 +113,7 @@ CREATE TABLE torrents (
   completion_on INTEGER,
   seeding_time_s INTEGER NOT NULL DEFAULT 0,
   category      TEXT    NOT NULL DEFAULT '',
+  engine        TEXT    NOT NULL DEFAULT '', -- Hydranos: race | hoard; empty on qBittorrent
   tags          TEXT    NOT NULL DEFAULT '', -- comma-separated, as qBittorrent gives it
   save_path     TEXT    NOT NULL DEFAULT '',
   tracker_id    INTEGER REFERENCES trackers(id) ON DELETE SET NULL,

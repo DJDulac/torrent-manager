@@ -129,11 +129,20 @@ class APIModel(BaseModel):
 # ── Instances ────────────────────────────────────────────────────────────
 
 
+#: The clients tm speaks to: qBittorrent itself, and Hydranos through its
+#: qBittorrent-compatible API (docs/hydranos.md).
+InstanceKind = Literal["qbittorrent", "hydranos"]
+KIND_QBITTORRENT: InstanceKind = "qbittorrent"
+KIND_HYDRANOS: InstanceKind = "hydranos"
+INSTANCE_KINDS: tuple[InstanceKind, ...] = get_args(InstanceKind)
+
+
 class Instance(APIModel):
-    """One qBittorrent server."""
+    """One BitTorrent client: a qBittorrent server, or a Hydranos one."""
 
     id: int = 0
     name: str = ""
+    kind: InstanceKind = KIND_QBITTORRENT
     base_url: str = ""
     username: str = ""
     # Never serialised: it is replayed to qBittorrent, not shown.
@@ -214,6 +223,8 @@ class Torrent(APIModel):
     completion_on: int = omit_empty(0)
     seeding_time: int = 0
     category: str = ""
+    #: The Hydranos engine holding it — race or hoard; empty on qBittorrent.
+    engine: str = omit_empty("")
     tags: list[str] = Field(default_factory=list)
     save_path: str = ""
     tracker: TrackerRef | None = omit_empty(None)

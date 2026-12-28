@@ -20,7 +20,7 @@ TORRENT_SELECT = """
            t.ratio, t.eta_s, t.added_on, t.completion_on, t.seeding_time_s, t.category,
            t.tags, t.save_path, t.tracker_msg, t.unregistered, t.risk, t.risk_reason,
            t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,''),
-           COALESCE(ct.layout_key,''), t.public_trackers
+           COALESCE(ct.layout_key,''), t.public_trackers, t.engine
     FROM torrents t
     JOIN instances i ON i.id = t.instance_id
     LEFT JOIN trackers k ON k.id = t.tracker_id
@@ -66,6 +66,7 @@ def scan_torrent(row: sqlite3.Row) -> Torrent:
         note=row[28] or "",
         content_key=row[29] or "",
         public_trackers=bool(row[30]),
+        engine=row[31] or "",
     )
     tracker_msg, tracker_slug, tracker_name = row[21] or "", row[26] or "", row[27] or ""
     if tracker_slug or tracker_msg:
@@ -120,6 +121,7 @@ class TorrentQueries(StoreBase):
                 t.category,
                 ",".join(t.tags),
                 t.save_path,
+                t.engine,
                 timestamp,
                 timestamp,
             )
@@ -129,9 +131,9 @@ class TorrentQueries(StoreBase):
             """
             INSERT INTO torrents (instance_id, infohash, infohash_v2, name, size, progress,
                 state, state_group, dl_speed, up_speed, downloaded, uploaded, ratio, eta_s,
-                added_on, completion_on, seeding_time_s, category, tags, save_path,
+                added_on, completion_on, seeding_time_s, category, tags, save_path, engine,
                 first_seen_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(instance_id, infohash) DO UPDATE SET
                 infohash_v2=excluded.infohash_v2, name=excluded.name, size=excluded.size,
                 progress=excluded.progress, state=excluded.state,
@@ -140,7 +142,8 @@ class TorrentQueries(StoreBase):
                 uploaded=excluded.uploaded, ratio=excluded.ratio, eta_s=excluded.eta_s,
                 added_on=excluded.added_on, completion_on=excluded.completion_on,
                 seeding_time_s=excluded.seeding_time_s, category=excluded.category,
-                tags=excluded.tags, save_path=excluded.save_path, stale=0,
+                tags=excluded.tags, save_path=excluded.save_path, engine=excluded.engine,
+                stale=0,
                 updated_at=excluded.updated_at""",
             rows,
         )
@@ -332,7 +335,7 @@ class TorrentQueries(StoreBase):
 
     async def distinct_values(self, column: str) -> list[str]:
         """Distinct categories or save paths, for the filter bar's pickers."""
-        if column not in ("category", "save_path", "state"):
+        if column not in ("category", "engine", "save_path", "state"):
             raise NotFoundError(f"not a facetable column: {column}")
         rows = await self.fetch_all(
             f"SELECT DISTINCT {column} FROM torrents WHERE {column} != '' ORDER BY {column}"

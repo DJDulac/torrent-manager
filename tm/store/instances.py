@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 from tm import secret
-from tm.models import INSTANCE_OK, INSTANCE_UNKNOWN, Instance
+from tm.models import INSTANCE_KINDS, INSTANCE_OK, INSTANCE_UNKNOWN, KIND_QBITTORRENT, Instance
 from tm.store.base import (
     DuplicateError,
     NotFoundError,
@@ -19,7 +19,7 @@ from tm.store.base import (
 __all__ = ["InstanceQueries"]
 
 INSTANCE_COLS = """id, name, base_url, username, password_enc, enabled, poll_interval_s,
-    allowed_paths, tls_skip_verify, state, last_error, last_ok_at, api_version, app_version"""
+    allowed_paths, tls_skip_verify, state, last_error, last_ok_at, api_version, app_version, kind"""
 
 
 class InstanceQueries(StoreBase):
@@ -45,6 +45,7 @@ class InstanceQueries(StoreBase):
             last_ok_at=row[11] or 0,
             api_version=row[12] or "",
             app_version=row[13] or "",
+            kind=row[14] if row[14] in INSTANCE_KINDS else KIND_QBITTORRENT,
         )
         try:
             instance.allowed_paths = json.loads(row[7]) or []
@@ -127,8 +128,8 @@ class InstanceQueries(StoreBase):
                 cursor = await conn.execute(
                     """INSERT INTO instances (name, base_url, username, password_enc, enabled,
                            poll_interval_s, allowed_paths, tls_skip_verify, state,
-                           created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                           created_at, updated_at, kind)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         instance.name,
                         instance.base_url.rstrip("/"),
@@ -141,6 +142,7 @@ class InstanceQueries(StoreBase):
                         INSTANCE_UNKNOWN,
                         timestamp,
                         timestamp,
+                        instance.kind,
                     ),
                 )
             except sqlite3.IntegrityError as err:
@@ -176,7 +178,8 @@ class InstanceQueries(StoreBase):
         try:
             affected = await self.execute(
                 """UPDATE instances SET name=?, base_url=?, username=?, enabled=?,
-                       poll_interval_s=?, allowed_paths=?, tls_skip_verify=?, updated_at=?
+                       poll_interval_s=?, allowed_paths=?, tls_skip_verify=?, kind=?,
+                       updated_at=?
                    WHERE id=?""",
                 (
                     instance.name,
@@ -186,6 +189,7 @@ class InstanceQueries(StoreBase):
                     instance.poll_interval,
                     paths,
                     instance.tls_skip_verify,
+                    instance.kind,
                     now(),
                     instance.id,
                 ),

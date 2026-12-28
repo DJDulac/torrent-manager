@@ -10,10 +10,41 @@ from __future__ import annotations
 import os
 import subprocess
 from functools import cache
+from pathlib import Path
 
-__version__ = "0.1.0"
+#: A release's version, stamped from its tag when it is built
+#: (tools/stamp_version.py); between releases, this placeholder.
+__version__ = "0.0.0"
+_PLACEHOLDER = "0.0.0"
 
-__all__ = ["__version__", "build_revision"]
+__all__ = ["__version__", "build_revision", "version"]
+
+
+def _git(*args: str) -> str:
+    """A git command's output, run in this package's folder; "" if it fails."""
+    try:
+        out = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+            cwd=Path(__file__).resolve().parent,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+@cache
+def version() -> str:
+    """The version to show: a release's stamped one, or, in a checkout, the
+    last release tag and how far past it — ``0.7.0-3-g1a2b3c4``, with
+    ``-dirty`` for uncommitted changes."""
+    if __version__ != _PLACEHOLDER:
+        return __version__
+    described = _git("describe", "--tags", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--dirty")
+    return described.removeprefix("v") or __version__
 
 
 @cache
@@ -29,14 +60,4 @@ def build_revision() -> str:
     stamped = os.environ.get("TM_BUILD_REVISION", "").strip()
     if stamped:
         return stamped
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "none"
-    return out.stdout.strip() if out.returncode == 0 else "none"
+    return _git("rev-parse", "HEAD") or "none"

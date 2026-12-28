@@ -42,6 +42,7 @@ SORT_COLUMNS: dict[str, str] = {
     "completion": "t.completion_on",
     "seeding_time": "t.seeding_time_s",
     "category": "t.category",
+    "engine": "t.engine",
     "save_path": "t.save_path",
     "risk": "t.risk",
     "instance": "i.name",
@@ -66,6 +67,7 @@ _SORT_ATTRS: dict[str, str] = {
     "completion": "completion_on",
     "seeding_time": "seeding_time",
     "category": "category",
+    "engine": "engine",
     "save_path": "save_path",
     "risk": "risk",
     "instance": "instance_name",
@@ -82,6 +84,8 @@ class Filter:
     states: list[str] = field(default_factory=list)
     groups: list[str] = field(default_factory=list)
     categories: list[str] = field(default_factory=list)
+    #: Hydranos engines: race, hoard.
+    engines: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     risks: list[str] = field(default_factory=list)
     unregistered: bool | None = None
@@ -136,6 +140,7 @@ class Filter:
         add_in("t.state", list(self.states))
         add_in("t.state_group", list(self.groups))
         add_in("t.category", list(self.categories))
+        add_in("t.engine", list(self.engines))
         add_in("t.risk", list(self.risks))
 
         for tag in self.tags:
@@ -219,6 +224,8 @@ class Filter:
         if self.groups and t.state_group not in self.groups:
             return False
         if self.categories and t.category not in self.categories:
+            return False
+        if self.engines and t.engine not in self.engines:
             return False
         if self.risks and t.risk not in self.risks:
             return False

@@ -175,8 +175,10 @@ A release is a tag, and nothing else: no commit bumps a version first. Pushing
 $ git tag v0.6.1 && git push github v0.6.1
 ```
 
-The version in the source is a placeholder between releases; a build from a checkout
-says `0.1.0`.
+The version in the source is a placeholder, `0.0.0`, between releases. A checkout says
+where it stands from git instead — the last release tag and the commits since,
+`0.7.0-3-g1a2b3c4`, `-dirty` with uncommitted changes — in `tm version`, the overview's
+System card and tm's own User-Agent.
 
 The `Dockerfile` builds the wheel into a virtualenv and copies only that into a slim
 Python image; `.dockerignore` is an allowlist — `pyproject.toml`, `README.md` and `tm/` —

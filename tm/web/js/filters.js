@@ -9,7 +9,9 @@
 import { $, on } from './dom.js';
 import { store } from './store.js';
 
-const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'open', 'content_key'];
+const FIELDS = ['q', 'instance', 'tracker', 'engine', 'group', 'risk', 'sort', 'open', 'content_key'];
+// The selects the filter bar binds, by filter field.
+const SELECTS = ['instance', 'tracker', 'engine', 'group', 'risk', 'flag'];
 const FLAGS = ['unregistered', 'cross_seed', 'stale', 'public_trackers', 'single_tracker'];
 
 /** Read the filter out of a query string. */
@@ -49,6 +51,7 @@ export function bindFilterBar(onChange) {
     q: $('#f-q'),
     instance: $('#f-instance'),
     tracker: $('#f-tracker'),
+    engine: $('#f-engine'),
     group: $('#f-group'),
     risk: $('#f-risk'),
     flag: $('#f-flag'),
@@ -60,12 +63,12 @@ export function bindFilterBar(onChange) {
     clearTimeout(typingTimer);
     typingTimer = setTimeout(() => commit(), 250);
   });
-  for (const key of ['instance', 'tracker', 'group', 'risk', 'flag']) {
+  for (const key of SELECTS) {
     on(inputs[key], 'change', () => commit());
   }
   on($('#f-reset'), 'click', () => {
     inputs.q.value = '';
-    for (const key of ['instance', 'tracker', 'group', 'risk', 'flag']) inputs[key].value = '';
+    for (const key of SELECTS) inputs[key].value = '';
     commit();
   });
 
@@ -74,6 +77,7 @@ export function bindFilterBar(onChange) {
     filter.q = inputs.q.value.trim();
     filter.instance = inputs.instance.value;
     filter.tracker = inputs.tracker.value;
+    filter.engine = inputs.engine.value;
     filter.group = inputs.group.value;
     filter.risk = inputs.risk.value;
     for (const flag of FLAGS) delete filter[flag];
@@ -86,6 +90,7 @@ export function bindFilterBar(onChange) {
     inputs.q.value = filter.q || '';
     inputs.instance.value = filter.instance || '';
     inputs.tracker.value = filter.tracker || '';
+    inputs.engine.value = filter.engine || '';
     inputs.group.value = filter.group || '';
     inputs.risk.value = filter.risk || '';
     inputs.flag.value = FLAGS.find((f) => filter[f]) || '';

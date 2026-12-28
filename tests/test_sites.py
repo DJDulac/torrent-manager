@@ -23,8 +23,8 @@ from tests.fake_sites import (
     FakeUnit3d,
     FakeXbtit,
 )
-from tm import __version__, secret
 from tm import auth as tm_auth
+from tm import secret, version
 from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.cli import EXIT_AUTH, EXIT_CONFIG, _register_subcommands, app
@@ -484,7 +484,7 @@ async def test_the_browser_identity_is_what_the_site_sees(store: Store, tracker:
     site.seen.clear()
     await store.save_site_session(tracker, {})
     await SiteStats(store, transport=site.transport(), login_delay=DELAY).refresh(tracker)
-    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{__version__}"}
+    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{version()}"}
 
 
 async def test_an_identity_is_one_line(store: Store) -> None:
@@ -1357,7 +1357,7 @@ async def test_a_tracker_can_present_its_own_identity(store: Store, tracker: int
     site.seen.clear()
     await store.set_account_identity(tracker, SiteIdentity())
     await worker.refresh(tracker)
-    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{__version__}"}
+    assert {ua for ua, _ in site.seen} == {f"torrent-manager/{version()}"}
 
     site.seen.clear()
     await store.set_account_identity(tracker, None)
@@ -1448,7 +1448,7 @@ def test_a_tracker_identity_from_the_command_line(tmp_path) -> None:
     assert chrome.exit_code == 0, chrome.output
     assert "identity:        its own" in chrome.stdout and "sec-ch-ua:" in chrome.stdout
     tms = tm("tracker", "account", "identity", "u3", "--own").stdout
-    assert f"torrent-manager/{__version__} (tm's own)" in tms
+    assert f"torrent-manager/{version()} (tm's own)" in tms
     back = tm("tracker", "account", "identity", "u3", "--common").stdout
     assert "identity:        common" in back and PRESETS["firefox"] in back
     assert tm("tracker", "account", "identity", "u3", "--preset", "opera").exit_code != 0

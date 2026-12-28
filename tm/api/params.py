@@ -88,6 +88,7 @@ def parse_filter(query: QueryParams) -> Filter:
         states=_multi(query, "state"),
         groups=_multi(query, "group"),
         categories=_multi(query, "category"),
+        engines=_multi(query, "engine"),
         tags=_multi(query, "tag"),
         risks=risks,
         unregistered=_opt_bool(query, "unregistered"),

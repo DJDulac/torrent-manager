@@ -69,6 +69,7 @@ function render(t, samples) {
       row('Added', fmt.datetime(t.added_on)),
       row('Completed', t.completion_on ? fmt.datetime(t.completion_on) : '—'),
       row('Category', t.category || '—'),
+      t.engine ? row('Engine', t.engine) : null,
       row('Tags', (t.tags || []).length ? t.tags.join(', ') : '—'),
       row('Save path', t.save_path || '—'),
       row('Infohash', el('span', { class: 'mono' }, t.hash)),

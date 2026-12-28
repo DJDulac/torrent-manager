@@ -1,7 +1,8 @@
 # Torrent Manager
 
 A Python service that gives one view — and one control plane — over torrents
-spread across several qBittorrent instances and several trackers.
+spread across several qBittorrent (or [Hydranos](docs/hydranos.md)) instances and several
+trackers.
 
 Instead of keeping five qBittorrent Web UIs open in five tabs, Torrent Manager polls
 every instance into a local SQLite cache, joins each torrent to the tracker it came
@@ -57,6 +58,7 @@ own. Its health check is `/api/v1/healthz`.
 | [Trackers & policies](docs/trackers.md) | Tracker identity, ratio goals, hit-and-run risk |
 | [Library](docs/library.md) | Categories, titles, WITH / IGNORED / WITHOUT, the Sharewood import, TMDB |
 | [Content identity](docs/content.md) | Grouping the same content, the piece-hash proof, the scan |
+| [Hydranos](docs/hydranos.md) | Adding a Hydranos server, its engines, what differs from qBittorrent |
 | [Cross-seed](docs/cross-seed.md) | Finding held content on other trackers, the recheck gate, SSH and hardlinks |
 | [Preparing an upload](docs/upload.md) | Per-tracker templates, the rewritten .torrent, what it will not do |
 | [CLI](docs/cli.md) | `tm` subcommands, flags, exit codes |
@@ -84,7 +86,7 @@ $ tm user set-password              # set the single login password
 $ tm serve                          # listen on 127.0.0.1:8080, start pollers
 ```
 
-Then open the UI and add your qBittorrent instances and your Prowlarr server from the
+Then open the UI and add your qBittorrent or Hydranos instances and your Prowlarr server from the
 Settings page. `tm doctor` answers "why isn't this working"; `tm demo seed` fills a
 throwaway database with fake data if you want to look around first.
 

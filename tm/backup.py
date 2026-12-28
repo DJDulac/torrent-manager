@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tm import __version__
+from tm import version
 
 __all__ = [
     "FORMAT",
@@ -155,7 +155,7 @@ def backup(
         manifest = {
             "format": FORMAT,
             "created_at": int(time.time()),
-            "tm_version": __version__,
+            "tm_version": version(),
             "schema_version": schema,
             "database": {
                 "name": DATABASE,

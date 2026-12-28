@@ -184,6 +184,9 @@ async function refreshReference() {
       label: (i) => i.name,
       keep: store.filter.instance,
     });
+    // Engines are Hydranos's: the picker shows only where one is set up,
+    // or when a link already filters by engine.
+    $('#f-engine').hidden = !instances.some((i) => i.kind === 'hydranos') && !store.filter.engine;
     populateOptions($('#f-tracker'), trackers, {
       value: (k) => k.slug,
       label: (k) => `${k.name} (${k.torrents})`,
